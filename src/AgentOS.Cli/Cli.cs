@@ -1,4 +1,9 @@
+using AgentOS.Abstractions;
+using AgentOS.Gateways.Inference;
+using AgentOS.Kernel.Admission;
+using AgentOS.Kernel.State;
 using AgentOS.Language.Ast;
+using AgentOS.Runtime.Services;
 using AgentOS.Language.Csm;
 using AgentOS.Language.Diagnostics;
 using AgentOS.Language.Evaluation;
@@ -11,9 +16,8 @@ namespace AgentOS.Cli;
 /// <summary>
 /// The <c>aos</c> CLI's actual logic (AOL §12.1), kept separate from <see cref="Program"/> so it
 /// can be tested in-process against <see cref="TextWriter"/>s instead of spawning a process.
-/// Implements <c>check</c>, <c>build</c>, <c>fmt</c> and <c>test</c>; <c>run --local</c>,
-/// <c>publish</c>/<c>deploy</c> and <c>explain</c> are not implemented — those need a runtime,
-/// which doesn't exist yet.
+/// Implements <c>check</c>, <c>build</c>, <c>fmt</c>, <c>test</c> and <c>run --local</c>.
+/// <c>publish</c>, <c>deploy</c> and <c>explain</c> are not implemented.
 /// </summary>
 public static class Cli
 {
@@ -26,9 +30,12 @@ public static class Cli
                                              canonical JSON (to <path> if given, else stdout).
           aos fmt <file.aol> [-o <path>]     Print the canonical form of a module (parse-only).
           aos test <file.aol>                Check, then run the module's 'test' declarations.
+          aos run --local <file.aol> --offering <id> --input <text> --recording <file>
+                                         Run the first achievement work item with a pinned,
+                                         recorded model response.
           aos --help                        Show this message.
 
-        Not yet implemented: run --local, publish, deploy, explain.
+        Not yet implemented: publish, deploy, explain.
         """;
 
     public static int Run(string[] args, TextWriter stdout, TextWriter stderr)
@@ -51,6 +58,7 @@ public static class Cli
             "build" => RunBuild(rest, stdout, stderr),
             "fmt" => RunFmt(rest, stdout, stderr),
             "test" => RunTest(rest, stdout, stderr),
+            "run" => RunLocal(rest, stdout, stderr),
             var other => Unknown(other, stderr),
         };
     }
@@ -141,6 +149,154 @@ public static class Cli
         }
         stdout.WriteLine($"{results.Count - failed}/{results.Count} passed");
         return failed == 0 ? 0 : 1;
+    }
+
+    private static int RunLocal(string[] args, TextWriter stdout, TextWriter stderr)
+    {
+        string? file = null;
+        string? offering = null;
+        string? input = null;
+        string? recordingPath = null;
+        var local = false;
+
+        for (int i = 0; i < args.Length; i++)
+        {
+            switch (args[i])
+            {
+                case "--local":
+                    local = true;
+                    break;
+                case "--offering":
+                    if (!TakeValue(args, ref i, out offering))
+                    {
+                        stderr.WriteLine("aos: --offering needs a value");
+                        return 2;
+                    }
+                    break;
+                case "--input":
+                    if (!TakeValue(args, ref i, out input))
+                    {
+                        stderr.WriteLine("aos: --input needs a value");
+                        return 2;
+                    }
+                    break;
+                case "--recording":
+                    if (!TakeValue(args, ref i, out recordingPath))
+                    {
+                        stderr.WriteLine("aos: --recording needs a path");
+                        return 2;
+                    }
+                    break;
+                default:
+                    if (args[i].StartsWith('-'))
+                    {
+                        stderr.WriteLine($"aos: unknown option '{args[i]}'");
+                        return 2;
+                    }
+                    if (file is not null)
+                    {
+                        stderr.WriteLine("aos: expected exactly one file argument");
+                        return 2;
+                    }
+                    file = args[i];
+                    break;
+            }
+        }
+
+        if (!local)
+        {
+            stderr.WriteLine("aos: run currently requires --local");
+            return 2;
+        }
+        if (file is null || offering is null || input is null || recordingPath is null)
+        {
+            stderr.WriteLine("aos: run --local needs a file, --offering, --input and --recording");
+            return 2;
+        }
+        if (!File.Exists(file))
+        {
+            stderr.WriteLine($"aos: file not found: {file}");
+            return 3;
+        }
+        if (!File.Exists(recordingPath))
+        {
+            stderr.WriteLine($"aos: file not found: {recordingPath}");
+            return 3;
+        }
+
+        var source = File.ReadAllText(file);
+        var (diagnostics, module, binder) = CheckFile(file, source);
+        if (diagnostics.Diagnostics.Count > 0)
+        {
+            PrintDiagnostics(diagnostics, file, stderr);
+        }
+        if (diagnostics.HasErrors || module is null || binder is null)
+        {
+            stderr.WriteLine("aos: run failed — fix the errors above");
+            return 1;
+        }
+
+        var compiled = Lowering.Lower(module, binder);
+        var declared = DeclaredWork.FirstAchievement(compiled);
+        if (declared is null)
+        {
+            stderr.WriteLine("aos: module has no achievement work item");
+            return 1;
+        }
+
+        var tenant = new TenantId("local");
+        var issuer = new Principal(new PrincipalId("aos-local"), CommandOrigin.System);
+        var catalog = new AdmissionCatalog(
+            [issuer.Id],
+            [
+                new Grant(tenant, issuer.Id, AdmissionActions.StartExecution),
+                new Grant(tenant, issuer.Id, AdmissionActions.PublishArtifact),
+            ]);
+        var store = new InMemoryExecutionStore();
+        var pipeline = new AdmissionPipeline(store, catalog);
+        var gateway = new RecordedInferenceGateway(new Dictionary<string, string>
+        {
+            [offering] = File.ReadAllText(recordingPath),
+        });
+        var executionId = new ExecutionId(Guid.NewGuid().ToString("n"));
+        var result = new LocalWorkRunner(pipeline, gateway).Run(
+            tenant,
+            issuer,
+            executionId,
+            new CorrelationId(executionId.Value),
+            new WorkStep(
+                declared.ApplicationName,
+                declared.WorkItemName,
+                declared.Assignee,
+                declared.Instruction,
+                input,
+                declared.ArtifactType,
+                offering));
+
+        if (!result.Completed || result.Publish?.State is null)
+        {
+            stderr.WriteLine($"aos: run failed — {result.Failure}");
+            return 1;
+        }
+
+        var artifact = result.Publish.State.Artifacts.Single(a => a.WorkItemName == declared.WorkItemName);
+        stdout.WriteLine($"execution {executionId.Value}");
+        stdout.WriteLine($"work {declared.WorkItemName} by {declared.Assignee}");
+        stdout.WriteLine($"offering {artifact.OfferingId}");
+        stdout.WriteLine(artifact.Content);
+        return 0;
+    }
+
+    private static bool TakeValue(string[] args, ref int index, out string? value)
+    {
+        if (index + 1 >= args.Length)
+        {
+            value = null;
+            return false;
+        }
+
+        value = args[++index];
+        return true;
     }
 
     /// <summary>Prints the canonical form of a module. Parse-only (no semantic check), so it works on files with checker errors, but refuses files that don't parse.</summary>

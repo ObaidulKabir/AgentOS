@@ -105,6 +105,19 @@ public sealed class AdmissionPipeline
                 EventFor(command, EventTypes.ExecutionCancelled, JsonSerializer.Serialize(new { reason = cancel.Reason })),
                 ExecutionPhase.Cancelled,
                 command.ExpectedRevision ?? throw new InvalidOperationException("State stage requires a revision.")),
+            PublishArtifactPayload publish => new PublishArtifactCommit(
+                command.Tenant,
+                command.ExecutionId,
+                record,
+                EventFor(command, EventTypes.ArtifactPublished, JsonSerializer.Serialize(new
+                {
+                    workItemName = publish.WorkItemName,
+                    artifactType = publish.ArtifactType,
+                    offeringId = publish.OfferingId,
+                    content = publish.Content,
+                })),
+                command.ExpectedRevision ?? throw new InvalidOperationException("State stage requires a revision."),
+                new PublishedArtifact(publish.WorkItemName, publish.ArtifactType, publish.OfferingId, publish.Content)),
             _ => throw new InvalidOperationException("Envelope stage should have rejected this payload."),
         };
 
@@ -200,8 +213,14 @@ public sealed class AdmissionPipeline
                 return CheckText(start.ApplicationName, "application-name", "Application name", MaxNameLength, out problem);
             case CommandTypes.CancelExecution when command.Payload is CancelExecutionPayload cancel:
                 return CheckText(cancel.Reason, "reason", "Cancel reason", MaxReasonLength, out problem);
+            case CommandTypes.PublishArtifact when command.Payload is PublishArtifactPayload publish:
+                return CheckText(publish.WorkItemName, "work-item-name", "Work item name", MaxNameLength, out problem)
+                    && CheckText(publish.ArtifactType, "artifact-type", "Artifact type", MaxNameLength, out problem)
+                    && CheckText(publish.OfferingId, "offering-id", "Offering id", MaxNameLength, out problem)
+                    && CheckText(publish.Content, "content", "Artifact content", MaxPayloadChars, out problem);
             case CommandTypes.StartExecution:
             case CommandTypes.CancelExecution:
+            case CommandTypes.PublishArtifact:
                 problem = new CheckProblem("payload-type-mismatch", "Payload does not match the command type.");
                 return false;
             default:
@@ -260,6 +279,21 @@ public sealed class AdmissionPipeline
                 return false;
             case CancelExecutionPayload when command.ExpectedRevision != visible.Revision:
                 problem = new CheckProblem("revision-mismatch", "Expected revision does not match the execution.");
+                return false;
+            case PublishArtifactPayload when visible is null:
+                problem = new CheckProblem("execution-missing", "Execution does not exist.");
+                return false;
+            case PublishArtifactPayload when visible.Phase != ExecutionPhase.Running:
+                problem = new CheckProblem("phase-disallows", "Execution is not running.");
+                return false;
+            case PublishArtifactPayload when command.ExpectedRevision is null:
+                problem = new CheckProblem("revision-required", "PublishArtifact requires the expected revision.");
+                return false;
+            case PublishArtifactPayload when command.ExpectedRevision != visible.Revision:
+                problem = new CheckProblem("revision-mismatch", "Expected revision does not match the execution.");
+                return false;
+            case PublishArtifactPayload publish when visible.Artifacts.Any(a => a.WorkItemName == publish.WorkItemName):
+                problem = new CheckProblem("artifact-exists", "This work item already has a published artifact.");
                 return false;
             default:
                 problem = default;
@@ -390,6 +424,7 @@ public sealed class AdmissionPipeline
     {
         CommandTypes.StartExecution => AdmissionActions.StartExecution,
         CommandTypes.CancelExecution => AdmissionActions.CancelExecution,
+        CommandTypes.PublishArtifact => AdmissionActions.PublishArtifact,
         _ => type,
     };
 

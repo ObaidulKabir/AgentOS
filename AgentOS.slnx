@@ -23,5 +23,6 @@
     <Project Path="tests/AgentOS.Cli.Tests/AgentOS.Cli.Tests.csproj" />
     <Project Path="tests/AgentOS.Kernel.Tests/AgentOS.Kernel.Tests.csproj" />
     <Project Path="tests/AgentOS.Language.Tests/AgentOS.Language.Tests.csproj" />
+    <Project Path="tests/AgentOS.Runtime.Services.Tests/AgentOS.Runtime.Services.Tests.csproj" />
   </Folder>
 </Solution>

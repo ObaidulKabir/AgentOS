@@ -136,6 +136,57 @@ public class AdmissionPipelineTests
     }
 
     [Fact]
+    public void PublishArtifactRecordsThePinnedOfferingAndRejectsASecondWrite()
+    {
+        var (pipeline, store) = Harness();
+        var started = pipeline.Submit(Start());
+        var id = new ExecutionId("exec-1");
+
+        var published = pipeline.Submit(Publish(key: "pub", revision: started.State!.Revision, content: "a short summary", offering: "pinned-1"));
+
+        Assert.True(published.Accepted);
+        var artifact = Assert.Single(published.State!.Artifacts);
+        Assert.Equal("summarize", artifact.WorkItemName);
+        Assert.Equal("Text", artifact.ArtifactType);
+        Assert.Equal("pinned-1", artifact.OfferingId);
+        Assert.Equal("a short summary", artifact.Content);
+        Assert.Equal(2, published.State.Revision);
+        Assert.Equal(
+            new[] { EventTypes.ExecutionStarted, EventTypes.ArtifactPublished },
+            store.ExecutionEvents(id).Select(e => e.Type).ToArray());
+        Assert.Contains("pinned-1", store.ExecutionEvents(id)[1].PayloadJson, StringComparison.Ordinal);
+
+        var replay = pipeline.Submit(Publish(key: "pub", revision: 2, commandId: "cmd-replay"));
+        Assert.True(replay.Duplicate);
+        Assert.Single(store.FindExecution(id)!.Artifacts);
+
+        var second = pipeline.Submit(Publish(key: "pub-2", revision: 2, content: "other"));
+        Assert.Equal("artifact-exists", second.Rule);
+        Assert.Single(store.FindExecution(id)!.Artifacts);
+
+        var cancelled = pipeline.Submit(Cancel(key: "stop", revision: second.State!.Revision));
+        Assert.True(cancelled.Accepted);
+        Assert.Single(cancelled.State!.Artifacts);
+
+        var afterStop = pipeline.Submit(Publish(key: "pub-3", revision: cancelled.State.Revision));
+        Assert.Equal("phase-disallows", afterStop.Rule);
+    }
+
+    [Fact]
+    public void PublishWithoutAGrantDoesNotRecordAnArtifact()
+    {
+        var (pipeline, store) = Harness();
+        pipeline.Submit(Start());
+
+        var denied = pipeline.Submit(Publish(key: "pub", revision: 1, issuer: Intruder));
+
+        Assert.Equal("forbidden", denied.RejectionCode);
+        Assert.Null(denied.State);
+        Assert.Empty(store.FindExecution(new ExecutionId("exec-1"))!.Artifacts);
+        Assert.Single(store.ExecutionEvents(new ExecutionId("exec-1")));
+    }
+
+    [Fact]
     public void CancelOfAMissingExecutionConflictsAfterPermission()
     {
         var (pipeline, _) = Harness();
@@ -337,6 +388,7 @@ public class AdmissionPipelineTests
             new Grant(Acme, Operator.Id, AdmissionActions.CancelExecution),
             new Grant(Other, Operator.Id, AdmissionActions.StartExecution),
             new Grant(Other, Operator.Id, AdmissionActions.CancelExecution),
+            new Grant(Acme, Operator.Id, AdmissionActions.PublishArtifact),
         ]);
 
     private static CommandEnvelope Start(
@@ -362,6 +414,26 @@ public class AdmissionPipelineTests
             typeVersion,
             payload ?? new StartExecutionPayload(application),
             target);
+
+    private static CommandEnvelope Publish(
+        string key,
+        long? revision,
+        string content = "a short summary",
+        string offering = "pinned-1",
+        string workItem = "summarize",
+        Principal? issuer = null,
+        string commandId = "cmd-pub") =>
+        Build(
+            key,
+            "exec-1",
+            Acme,
+            issuer ?? Operator,
+            commandId,
+            revision,
+            CommandTypes.PublishArtifact,
+            1,
+            new PublishArtifactPayload(workItem, "Text", offering, content),
+            target: null);
 
     private static CommandEnvelope Cancel(
         string key,
