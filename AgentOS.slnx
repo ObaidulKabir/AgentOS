@@ -1,0 +1,24 @@
+<Solution>
+  <Folder Name="/src/">
+    <Project Path="src/AgentOS.Abstractions/AgentOS.Abstractions.csproj" />
+    <Project Path="src/AgentOS.Agent.Sandbox/AgentOS.Agent.Sandbox.csproj" />
+    <Project Path="src/AgentOS.Agent/AgentOS.Agent.csproj" />
+    <Project Path="src/AgentOS.Api/AgentOS.Api.csproj" />
+    <Project Path="src/AgentOS.Cli/AgentOS.Cli.csproj" />
+    <Project Path="src/AgentOS.Client/AgentOS.Client.csproj" />
+    <Project Path="src/AgentOS.Compiler/AgentOS.Compiler.csproj" />
+    <Project Path="src/AgentOS.Console/AgentOS.Console.csproj" />
+    <Project Path="src/AgentOS.Context/AgentOS.Context.csproj" />
+    <Project Path="src/AgentOS.EventFabric/AgentOS.EventFabric.csproj" />
+    <Project Path="src/AgentOS.Gateways/AgentOS.Gateways.csproj" />
+    <Project Path="src/AgentOS.Kernel/AgentOS.Kernel.csproj" />
+    <Project Path="src/AgentOS.Language/AgentOS.Language.csproj" />
+    <Project Path="src/AgentOS.LanguageServer/AgentOS.LanguageServer.csproj" />
+    <Project Path="src/AgentOS.Quality/AgentOS.Quality.csproj" />
+    <Project Path="src/AgentOS.Resources/AgentOS.Resources.csproj" />
+    <Project Path="src/AgentOS.Runtime.Services/AgentOS.Runtime.Services.csproj" />
+  </Folder>
+  <Folder Name="/tests/">
+    <Project Path="tests/AgentOS.ArchitectureTests/AgentOS.ArchitectureTests.csproj" />
+  </Folder>
+</Solution>

@@ -1,0 +1,17 @@
+name: agentos-spike
+
+# Disposable PostgreSQL used by the M0 spikes and, later, by local dev/CI.
+# Never points at a developer's own PostgreSQL instance or credentials.
+services:
+  postgres:
+    image: postgres:17-alpine
+    environment:
+      POSTGRES_PASSWORD: agentos
+      POSTGRES_DB: agentos_spike
+    ports:
+      - "55432:5432"
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U postgres"]
+      interval: 2s
+      timeout: 3s
+      retries: 10

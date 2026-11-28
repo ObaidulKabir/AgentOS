@@ -1,0 +1,41 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+env:
+  DOTNET_NOLOGO: "true"
+  DOTNET_CLI_TELEMETRY_OPTOUT: "true"
+  CI: "true"
+
+jobs:
+  build-and-test:
+    # .NET CI runs on Linux regardless of developer OS; PostgreSQL-backed suites (the
+    # conformance and fault-injection harnesses under /spikes today) will add a
+    # `services: postgres:` block here once they move from manual spikes into the
+    # regular test matrix (docs/delivery/mvp-build-plan.md §8, workstreams W0/W2/W3).
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-dotnet@v4
+        with:
+          global-json-file: global.json
+
+      - name: Restore
+        run: dotnet restore AgentOS.sln
+
+      - name: Build
+        run: dotnet build AgentOS.sln --no-restore --configuration Release
+
+      - name: Architecture boundary tests
+        run: dotnet test tests/AgentOS.ArchitectureTests --no-build --configuration Release --logger "trx;LogFileName=architecture-tests.trx"
+
+      - name: Upload test results
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: test-results
+          path: "**/*.trx"
