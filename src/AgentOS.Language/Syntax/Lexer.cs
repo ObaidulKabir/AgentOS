@@ -43,28 +43,25 @@ public sealed class Lexer
         ["objective"] = SyntaxKind.ObjectiveKeyword, ["work"] = SyntaxKind.WorkKeyword,
         ["by"] = SyntaxKind.ByKeyword, ["after"] = SyntaxKind.AfterKeyword,
         ["accept"] = SyntaxKind.AcceptKeyword, ["soft"] = SyntaxKind.SoftKeyword,
-        ["competing"] = SyntaxKind.CompetingKeyword, ["select"] = SyntaxKind.SelectKeyword,
         ["best"] = SyntaxKind.BestKeyword, ["outcome"] = SyntaxKind.OutcomeKeyword,
-        ["plan"] = SyntaxKind.PlanKeyword, ["trigger"] = SyntaxKind.TriggerKeyword,
-        // "deadline" is a contextual keyword (AOL §Appendix B): reserved only inside the clause
-        // that uses it, an ordinary identifier everywhere else (e.g. `input deadline: Duration`).
-        // Not in the lexer's keyword table for that reason; the parser recognizes it by text
-        // where it needs to (not yet implemented — no deadline clause is parsed today).
-        ["limit"] = SyntaxKind.LimitKeyword,
-        ["holds"] = SyntaxKind.HoldsKeyword, ["check"] = SyntaxKind.CheckKeyword,
-        ["repair"] = SyntaxKind.RepairKeyword, ["every"] = SyntaxKind.EveryKeyword,
         ["space"] = SyntaxKind.SpaceKeyword, ["members"] = SyntaxKind.MembersKeyword,
-        ["protocol"] = SyntaxKind.ProtocolKeyword, ["share"] = SyntaxKind.ShareKeyword,
-        ["retain"] = SyntaxKind.RetainKeyword, ["promote"] = SyntaxKind.PromoteKeyword,
         ["when"] = SyntaxKind.WhenKeyword,
         ["contract"] = SyntaxKind.ContractKeyword, ["for"] = SyntaxKind.ForKeyword,
         ["advise"] = SyntaxKind.AdviseKeyword, ["independent"] = SyntaxKind.IndependentKeyword,
         ["calibrated"] = SyntaxKind.CalibratedKeyword, ["fallback"] = SyntaxKind.FallbackKeyword,
         ["inconclusive"] = SyntaxKind.InconclusiveKeyword,
         ["audit"] = SyntaxKind.AuditKeyword, ["remediate"] = SyntaxKind.RemediateKeyword,
-        ["revise"] = SyntaxKind.ReviseKeyword, ["max"] = SyntaxKind.MaxKeyword,
-        ["escalate"] = SyntaxKind.EscalateKeyword, ["request"] = SyntaxKind.RequestKeyword,
-        ["waiver"] = SyntaxKind.WaiverKeyword, ["fail"] = SyntaxKind.FailKeyword,
+        // The following AOL §Appendix B words are explicitly "contextual": reserved only
+        // inside the one clause that uses them, an ordinary identifier (or, as it turns out,
+        // function name — "max([...])", "select(...)") everywhere else. None of their clauses
+        // (deadline, remediate steps, plan/trigger, competing/select, context sharing) are
+        // implemented by this parser yet, so none of them are in this table: "deadline",
+        // "max", "revise", "escalate", "request", "waiver", "fail", "plan", "trigger", "limit",
+        // "holds", "check", "repair", "protocol", "share", "retain", "promote", "competing",
+        // "select". Each is added back only once its grammar position is implemented,
+        // following the same pattern as "members"/"warn"/"soft" above, which already are.
+        // "escalate", "request", "waiver", "fail" belong to 'remediate' blocks, not implemented
+        // yet either — see the contextual-keyword note below; they're grouped with it there.
         // "confidence" is not in AOL's reserved-keyword list at all (AOL §Appendix B) — it is an
         // ordinary identifier (e.g. the Claim.confidence field), recognized by text only in the
         // one clause that uses it as a word ("inconclusive below confidence 0.7"), which this
