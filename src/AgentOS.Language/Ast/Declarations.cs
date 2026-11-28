@@ -41,6 +41,9 @@ public enum ModelRequirementKind { Require, Prefer }
 public sealed record ModelRequirement(ModelRequirementKind Kind, string Name, Expr? Value, TextSpan Span);
 
 /// <summary>A named operating variant of an agent (<c>profile fast { ... }</c>, Domain Model §4.2).</summary>
+public sealed record TraitDecl(string Name, ModelBinding? Model, IReadOnlyList<AutonomyRule> Autonomy, TextSpan Span)
+    : Declaration(null, Span);
+
 public sealed record AgentProfileDecl(string Name, ModelBinding? Model, IReadOnlyList<AutonomyRule> Autonomy, TextSpan Span);
 
 public sealed record AgentDecl(

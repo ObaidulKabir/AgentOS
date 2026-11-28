@@ -45,6 +45,7 @@ public static class ModulePrinter
         AgentDecl a => PrintAgent(a),
         ContractDecl c => PrintContract(c),
         EvaluatorDecl e => PrintEvaluator(e),
+        TraitDecl t => PrintTrait(t),
         TestDecl t => PrintTest(t),
         ApplicationDecl a => PrintApplication(a),
         _ => throw new NotSupportedException($"Cannot print declaration {decl.GetType().Name}"),
@@ -100,6 +101,26 @@ public static class ModulePrinter
             sb.AppendLine($"  given {g.Name}" + (g.Type is null ? "" : $": {PrintTypeRef(g.Type)}") + $" = {ExprPrinter.Print(g.Value)}");
         foreach (var e in t.Expects)
             sb.AppendLine($"  expect {ExprPrinter.Print(e.Condition)}");
+        sb.AppendLine("}");
+        return sb.ToString();
+    }
+
+    private static string PrintTrait(TraitDecl t)
+    {
+        var sb = new StringBuilder();
+        sb.AppendLine($"trait {t.Name} {{");
+        if (t.Model is not null)
+        {
+            sb.AppendLine("  model {");
+            foreach (var r in t.Model.Requirements) sb.AppendLine("    " + PrintModelRequirement(r));
+            sb.AppendLine("  }");
+        }
+        if (t.Autonomy.Count > 0)
+        {
+            sb.AppendLine("  autonomy {");
+            PrintRules(sb, t.Autonomy, "    ");
+            sb.AppendLine("  }");
+        }
         sb.AppendLine("}");
         return sb.ToString();
     }

@@ -35,6 +35,7 @@ public sealed class Lowering
                 ContractDecl c => lowering.LowerContract(module.ModuleName, c),
                 EvaluatorDecl e => lowering.LowerEvaluator(module.ModuleName, e),
                 ApplicationDecl a => lowering.LowerApplication(module.ModuleName, a),
+                TraitDecl => null, // referenced by id from agents that compose with it; not a top-level CSM node of its own
                 TestDecl => null, // AOL §12.3: tests are excluded from the deployed package, not lowered
                 _ => null, // UnsupportedDecl and anything else the parser could not build
             };
@@ -97,16 +98,22 @@ public sealed class Lowering
             .Select(name => _binder.FindCapability(name) is not null ? Id(module, "capability", name) : name)
             .ToList();
 
+        var traitDecls = a.Traits.Select(name => _binder.FindTrait(name)).Where(t => t is not null).Select(t => t!).ToList();
+        var baseAgent = a.ExtendsAgent is { } baseName ? _binder.FindAgent(baseName) : null;
+        var effective = AutonomyMerge.MergeMostRestrictive(
+            [a.Autonomy, .. traitDecls.Select(t => t.Autonomy), baseAgent?.Autonomy ?? []]);
+
         return new AgentDefinitionCsm(
             Id(module, "agent", a.Name), a.Name,
             a.ExtendsAgent is null ? null : Id(module, "agent", a.ExtendsAgent),
             a.Traits,
             a.Role is null ? null : Slice(a.Role),
             providesIds, a.Uses,
-            a.Model?.Requirements.Select(r => new CsmModelRequirement(r.Kind.ToString(), r.Name, r.Value is null ? null : Slice(r.Value))).ToList()
-                ?? [],
+            LowerModel(a.Model),
             LowerRules(a.Autonomy),
-            a.Profiles.Select(p => new CsmProfile(p.Name, LowerModel(p.Model), LowerRules(p.Autonomy))).ToList());
+            a.Profiles.Select(p => new CsmProfile(p.Name, LowerModel(p.Model), LowerRules(p.Autonomy))).ToList(),
+            a.Traits.Select(name => Id(module, "trait", name)).ToList(),
+            LowerRules(effective));
     }
 
     private ApplicationVersionCsm LowerApplication(string module, ApplicationDecl app)

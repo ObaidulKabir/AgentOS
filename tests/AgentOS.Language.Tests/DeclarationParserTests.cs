@@ -203,8 +203,8 @@ public class DeclarationParserTests
     [Fact]
     public void UnrecognizedTopLevelConstruct_ReportsDiagnosticInsteadOfSilentlySkipping()
     {
-        // 'trait' is intentionally not implemented yet (see Parser's doc comment).
-        ParseModule("module m\ntrait Cites { }", out var d);
+        // 'union' is intentionally not implemented yet (see Parser's doc comment).
+        ParseModule("module m\nunion Verdict { Approved }", out var d);
         Assert.Contains(d.Diagnostics, diag => diag.Code == "AOL2003");
     }
 

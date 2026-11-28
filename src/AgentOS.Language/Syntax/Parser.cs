@@ -140,6 +140,7 @@ public sealed class Parser
             SyntaxKind.EnumKeyword => ParseEnumDecl(isPublic),
             SyntaxKind.CapabilityKeyword => ParseCapabilityDecl(isPublic),
             SyntaxKind.AgentKeyword => ParseAgentDecl(isPublic),
+            SyntaxKind.TraitKeyword => ParseTraitDecl(),
             SyntaxKind.ContractKeyword => ParseContractDecl(isPublic),
             SyntaxKind.EvaluatorKeyword => ParseEvaluatorDecl(isPublic),
             SyntaxKind.ApplicationKeyword => ParseApplicationDecl(isPublic),
@@ -321,6 +322,30 @@ public sealed class Parser
         Expr? def = null;
         if (Is(SyntaxKind.Equals)) { Advance(); def = ParseExpression(); }
         return new ParameterDecl(name, type, def);
+    }
+
+    // ----- trait -----
+
+    private TraitDecl ParseTraitDecl()
+    {
+        int start = Current.Span.Start;
+        Expect(SyntaxKind.TraitKeyword, "");
+        string name = Expect(SyntaxKind.Identifier, "as trait name").Text;
+        Expect(SyntaxKind.OpenBrace, "to start the trait body");
+        ModelBinding? model = null;
+        var autonomy = new List<AutonomyRule>();
+        while (!Is(SyntaxKind.CloseBrace) && !Is(SyntaxKind.EndOfFile))
+        {
+            if (Is(SyntaxKind.ModelKeyword)) { Advance(); model = ParseModelBinding(); }
+            else if (Is(SyntaxKind.AutonomyKeyword)) { Advance(); autonomy = ParseAutonomyBlock(); }
+            else
+            {
+                _diagnostics.ReportError("AOL2023", $"'{Current.Text}' is not supported in a trait (expected 'model' or 'autonomy')", Current.Span);
+                Advance();
+            }
+        }
+        Expect(SyntaxKind.CloseBrace, "to close the trait body");
+        return new TraitDecl(name, model, autonomy, SpanTo(start));
     }
 
     // ----- agent -----
@@ -1311,6 +1336,13 @@ public sealed class Parser
             case SyntaxKind.Identifier:
                 return new IdentifierExpr(Advance().Text, SpanTo(start));
             default:
+                // A reserved word is a legitimate plain identifier reference here too (not just
+                // after '.', see ExpectMemberName): by the time an expression is expected, the
+                // caller has already consumed whatever boundary keyword would otherwise end the
+                // enclosing construct, so a keyword reaching here can only be someone's variable
+                // name (e.g. 'output.citations' in an autonomy 'where' clause).
+                if (Lexer.KeywordKinds.Contains(Current.Kind))
+                    return new IdentifierExpr(Advance().Text, SpanTo(start));
                 _diagnostics.ReportError("AOL2014", $"Expected an expression, found {Current.Kind} '{Current.Text}'", Current.Span);
                 Advance();
                 return new NullLiteralExpr(SpanTo(start));

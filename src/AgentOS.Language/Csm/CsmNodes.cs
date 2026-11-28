@@ -59,7 +59,8 @@ public sealed record AgentDefinitionCsm(
     string Id, string Name, string? ExtendsAgentId, IReadOnlyList<string> Traits,
     string? RoleInstructionSource, IReadOnlyList<string> ProvidesCapabilityIds,
     IReadOnlyList<string> Uses, IReadOnlyList<CsmModelRequirement> ModelRequirements,
-    IReadOnlyList<CsmAutonomyRule> Autonomy, IReadOnlyList<CsmProfile> Profiles) : CsmNode(Id, "agent", Name);
+    IReadOnlyList<CsmAutonomyRule> Autonomy, IReadOnlyList<CsmProfile> Profiles,
+    IReadOnlyList<string> TraitIds, IReadOnlyList<CsmAutonomyRule> EffectiveAutonomy) : CsmNode(Id, "agent", Name);
 
 public sealed record CsmWorkItem(
     string Name, string CapabilityId, IReadOnlyList<string> ArgumentSources, string Assignee,

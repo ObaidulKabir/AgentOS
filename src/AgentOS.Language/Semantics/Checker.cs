@@ -37,6 +37,7 @@ public sealed class Checker
                 case AgentDecl a: CheckAgent(a); break;
                 case ContractDecl c: CheckContract(c); break;
                 case EvaluatorDecl e: CheckEvaluator(e); break;
+                case TraitDecl: break; // structural only; nothing further to resolve
                 case TestDecl t: CheckTestDecl(t); break;
                 case ApplicationDecl a: CheckApplication(a); break;
             }
@@ -168,8 +169,32 @@ public sealed class Checker
             if (!seenProfiles.Add(profile.Name))
                 _diagnostics.ReportError("AOL3025", $"Agent '{agent.Name}' declares profile '{profile.Name}' more than once", profile.Span);
 
-        if (agent.ExtendsAgent is { } baseAgent && Binder.FindAgent(baseAgent) is null)
-            _diagnostics.ReportError("AOL3007", $"Agent '{agent.Name}' extends undeclared agent '{baseAgent}'", agent.Span);
+        var traits = new List<TraitDecl>();
+        foreach (var traitName in agent.Traits)
+        {
+            var trait = Binder.FindTrait(traitName);
+            if (trait is null)
+                _diagnostics.ReportError("AOL3026", $"Agent '{agent.Name}' composes with trait '{traitName}', which is not declared in this module", agent.Span);
+            else
+                traits.Add(trait);
+        }
+
+        AgentDecl? baseAgentDecl = null;
+        if (agent.ExtendsAgent is { } baseName)
+        {
+            baseAgentDecl = Binder.FindAgent(baseName);
+            if (baseAgentDecl is null)
+                _diagnostics.ReportError("AOL3007", $"Agent '{agent.Name}' extends undeclared agent '{baseName}'", agent.Span);
+        }
+
+        var effective = AutonomyMerge.MergeMostRestrictive(
+            [agent.Autonomy, .. traits.Select(t => t.Autonomy), baseAgentDecl?.Autonomy ?? []]);
+
+        foreach (var profile in agent.Profiles)
+            foreach (var (key, baseRule, wideningRule) in AutonomyMerge.FindWideningRules(effective, profile.Autonomy))
+                _diagnostics.ReportError("AOL3027",
+                    $"Profile '{profile.Name}' on agent '{agent.Name}' would widen action '{key}' from '{baseRule.Verdict}' to '{wideningRule.Verdict}' (ADR-0005: profiles never widen autonomy)",
+                    wideningRule.Span);
     }
 
     private static readonly HashSet<string> KnownEventFamilies =

@@ -38,6 +38,7 @@ public sealed class Binder
                 CapabilityDecl c => c.Name,
                 ContractDecl c => c.Name,
                 EvaluatorDecl e => e.Name,
+                TraitDecl t => t.Name,
                 AgentDecl a => a.Name,
                 ApplicationDecl a => a.Name,
                 _ => null,
@@ -79,6 +80,9 @@ public sealed class Binder
 
     public ContractDecl? FindContract(string name) =>
         Declarations.GetValueOrDefault(name) as ContractDecl;
+
+    public TraitDecl? FindTrait(string name) =>
+        Declarations.GetValueOrDefault(name) as TraitDecl;
 
     public EvaluatorDecl? FindEvaluator(string name) =>
         Declarations.GetValueOrDefault(name) as EvaluatorDecl;
