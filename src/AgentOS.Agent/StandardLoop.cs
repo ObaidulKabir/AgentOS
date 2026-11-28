@@ -99,7 +99,8 @@ public sealed class StandardLoop
         }
         else
         {
-            var called = CallModel(start, tenant, issuer, executionId, correlationId, step, state, out inference, out var failed);
+            var agent = new Principal(new PrincipalId(step.Assignee), CommandOrigin.Agent);
+            var called = CallModel(start, tenant, agent, executionId, correlationId, step, state, out inference, out var failed);
             if (failed is not null || called is null)
             {
                 return failed ?? new LocalRunResult(false, start, null, null, "The model call did not finish.");
@@ -107,7 +108,7 @@ public sealed class StandardLoop
 
             state = called;
             BeforePublish?.Invoke();
-            publish = Submit(tenant, issuer, executionId, correlationId,
+            publish = Submit(tenant, agent, executionId, correlationId,
                 commandId: "publish-" + executionId.Value,
                 key: "publish:" + executionId.Value + ":" + step.WorkItemName,
                 type: CommandTypes.PublishArtifact,

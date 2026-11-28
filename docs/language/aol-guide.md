@@ -33,6 +33,10 @@ capability Summarize(text: Text) -> Text {
 agent Summarizer {
   role "You summarize the input."
   provides Summarize
+  autonomy {
+    allow call
+    allow publish
+  }
 }
 
 application SummarizeOnce {
@@ -46,6 +50,51 @@ application SummarizeOnce {
 ```
 
 `module` names the file. Each segment of the name has to be an ordinary word: `union` and `application` are reserved, so `learn.union` is not a module name. A `capability` is a typed operation. An `agent` provides that capability and carries the instruction in `role`. An `application` is what a run starts. Inside an `achievement` objective, `work` calls a capability and assigns it to an agent. `outcome` names the value the objective produces.
+
+The model call and the artifact publish are issued as that agent. An action the agent's `autonomy` block does not `allow` is denied, and a `deny` wins over an `allow`. This run needs `allow call` and `allow publish`. An `allow` with a `where` condition is not treated as an allow yet, because that condition is not evaluated at admission.
+
+Add `deny publish` beside the allows and the same run stops after the model call. The artifact is not published:
+
+```aol
+module demo.summarize
+
+capability Summarize(text: Text) -> Text {
+  effects none
+}
+
+agent Summarizer {
+  role "You summarize the input."
+  provides Summarize
+  autonomy {
+    allow call
+    allow publish
+    deny publish
+  }
+}
+
+application SummarizeOnce {
+  input text: Text
+
+  objective Produce achievement {
+    work summarize = Summarize(text) by Summarizer
+    outcome summary = summarize.output
+  }
+}
+```
+
+```text
+dotnet run --project src/AgentOS.Cli -- run --local summarize.aol --offering pinned-1 --input "hello world" --recording pinned.txt --execution demo-deny
+```
+
+```text
+aos: run failed — The agent's autonomy denies this action.
+```
+
+Leave the `autonomy` block out entirely and the call is denied before it starts:
+
+```text
+aos: run failed — The agent has no allow rule for this action.
+```
 
 ## Run it
 
@@ -79,6 +128,44 @@ event 6 Step.Completed
 ```
 
 `Execution.Started` opens the execution. `Step.Started` opens the one step for `summarize`. `ModelCall.IntentRecorded` is written before the recorded response is used. `ModelCall.Completed` stores that response. `Artifact.Published` is the work item's output. `Step.Completed` closes the step, and only after the artifact is there.
+
+An objective can declare several work items. They run in dependency order, even when a later item is written first. The item that passes `gather.output` receives the artifact `gather` published:
+
+```aol
+module learn.order
+
+capability GatherFindings(topic: Text) -> Text { effects none }
+capability ComposeBrief(findings: Text) -> Text { effects none }
+
+agent Researcher {
+  role "You gather findings."
+  provides GatherFindings
+  autonomy {
+    allow call
+    allow publish
+  }
+}
+
+agent Writer {
+  role "You write the brief."
+  provides ComposeBrief
+  autonomy {
+    allow call
+    allow publish
+  }
+}
+
+application MarketOnce {
+  input topic: Text
+
+  objective Produce achievement {
+    work compose = ComposeBrief(gather.output) by Writer
+    work gather = GatherFindings(topic) by Researcher
+  }
+}
+```
+
+`gather` runs, then `compose`. Both calls use the one pinned recording, so both artifacts are that recorded text. The second call's input is the first artifact. Each item adds its own step, model call, and artifact to the trace.
 
 Change `pinned.txt` to `a different summary` and run the same command again:
 
@@ -434,4 +521,4 @@ These words are reserved or described in the architecture, and the compiler reje
 - A language server, and the CLI commands `publish`, `deploy`, and `explain`.
 - The expression function `matches` (regular expressions).
 
-The local runtime is narrower than the language. [Run it](#run-it) executes the first achievement work item of the first achievement objective as one step around a recorded model call. Later work items, reactions, contracts, and budgets are checked, and they are not executed by that command.
+The local runtime is narrower than the language. [Run it](#run-it) executes the achievement work items of the first achievement objective, in dependency order, each as one step around the same recorded model call. Reactions, contracts, and budgets are checked, and they are not executed by that command.

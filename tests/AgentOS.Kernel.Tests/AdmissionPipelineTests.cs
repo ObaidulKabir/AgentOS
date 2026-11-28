@@ -46,7 +46,7 @@ public class AdmissionPipelineTests
             },
             result.Trace.Select(t => t.Stage).ToArray());
         Assert.Equal(
-            new[] { AdmissionStage.Autonomy, AdmissionStage.Policy, AdmissionStage.Budget },
+            new[] { AdmissionStage.Policy, AdmissionStage.Budget },
             result.Trace.Where(t => t.Outcome == StageOutcome.Deferred).Select(t => t.Stage).ToArray());
     }
 
@@ -210,6 +210,60 @@ public class AdmissionPipelineTests
         var again = pipeline.Submit(StepCommand(CommandTypes.BeginStep, "begin-again", closed.State.Revision, new BeginStepPayload("summarize", 1)));
         Assert.Equal("step-exists", again.Rule);
     }
+
+    [Fact]
+    public void AnAgentPublishIsDeniedUnlessAutonomyAllowsIt()
+    {
+        var agent = new Principal(new PrincipalId("Summarizer"), CommandOrigin.Agent);
+        var (denied, deniedStore) = AgentPipeline();
+        var started = denied.Submit(Start());
+        var blocked = denied.Submit(AgentPublish(agent, "pub-denied", started.State!.Revision));
+
+        Assert.Equal("default-deny", blocked.Rule);
+        Assert.Equal("autonomy", blocked.RejectionCode);
+        Assert.Empty(blocked.State!.Artifacts);
+        Assert.Contains(
+            EventTypes.CommandRejected,
+            deniedStore.ExecutionEvents(new ExecutionId("exec-1")).Select(e => e.Type));
+
+        var (allowed, _) = AgentPipeline(new AutonomyConstraint(agent.Id, "publish", AutonomyVerdict.Allow));
+        var open = allowed.Submit(Start());
+        var published = allowed.Submit(AgentPublish(agent, "pub-allowed", open.State!.Revision));
+        Assert.True(published.Accepted, published.Message);
+        Assert.Single(published.State!.Artifacts);
+
+        var (conflicted, _) = AgentPipeline(
+            new AutonomyConstraint(agent.Id, "publish", AutonomyVerdict.Allow),
+            new AutonomyConstraint(agent.Id, "publish", AutonomyVerdict.Deny));
+        var running = conflicted.Submit(Start());
+        var deniedByRule = conflicted.Submit(AgentPublish(agent, "pub-deny", running.State!.Revision));
+        Assert.Equal("autonomy-deny", deniedByRule.Rule);
+        Assert.Empty(deniedByRule.State!.Artifacts);
+
+        var (approval, _) = AgentPipeline(new AutonomyConstraint(agent.Id, "publish", AutonomyVerdict.RequireApproval));
+        var waiting = approval.Submit(Start());
+        var parked = approval.Submit(AgentPublish(agent, "pub-approval", waiting.State!.Revision));
+        Assert.Equal("require-approval", parked.Rule);
+        Assert.Empty(parked.State!.Artifacts);
+    }
+
+    private static (AdmissionPipeline Pipeline, InMemoryExecutionStore Store) AgentPipeline(params AutonomyConstraint[] rules)
+    {
+        var agent = new PrincipalId("Summarizer");
+        var store = new InMemoryExecutionStore();
+        var pipeline = new AdmissionPipeline(store, new AdmissionCatalog(
+            [Operator.Id, agent],
+            [
+                new Grant(Acme, Operator.Id, AdmissionActions.StartExecution),
+                new Grant(Acme, agent, AdmissionActions.PublishArtifact),
+            ],
+            rules), new FixedClock(When), new SequentialIds());
+        return (pipeline, store);
+    }
+
+    private static CommandEnvelope AgentPublish(Principal agent, string key, long revision) =>
+        Build(key, "exec-1", Acme, agent, "cmd-" + key, revision, CommandTypes.PublishArtifact, 1,
+            new PublishArtifactPayload("summarize", "Text", "pinned-1", "a short summary"), target: null);
 
     [Fact]
     public void PublishWithoutAGrantDoesNotRecordAnArtifact()

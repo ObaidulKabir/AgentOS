@@ -79,7 +79,28 @@ public sealed class AdmissionPipeline
         }
 
         trace.Add(new StageTrace(AdmissionStage.StateValidity, "state-allows", StageOutcome.Passed));
-        trace.Add(new StageTrace(AdmissionStage.Autonomy, "autonomy-deferred-until-m2", StageOutcome.Deferred));
+
+        if (command.Issuer.Origin == CommandOrigin.Agent)
+        {
+            var decision = _catalog.AutonomyFor(command.Issuer.Id, AutonomyKey(command.Type));
+            if (decision != AutonomyDecision.Allow)
+            {
+                var (rule, message) = decision switch
+                {
+                    AutonomyDecision.Deny => ("autonomy-deny", "The agent's autonomy denies this action."),
+                    AutonomyDecision.RequireApproval => ("require-approval", "This action requires approval, which is not routed yet."),
+                    _ => ("default-deny", "The agent has no allow rule for this action."),
+                };
+                return Reject(epoch, command, AdmissionStage.Autonomy, rule, "autonomy", message, trace, appendToExecution: true);
+            }
+
+            trace.Add(new StageTrace(AdmissionStage.Autonomy, "autonomy-allows", StageOutcome.Passed));
+        }
+        else
+        {
+            trace.Add(new StageTrace(AdmissionStage.Autonomy, "not-agent-origin", StageOutcome.Passed));
+        }
+
         trace.Add(new StageTrace(AdmissionStage.Policy, "policy-deferred-until-m2", StageOutcome.Deferred));
         trace.Add(new StageTrace(AdmissionStage.Budget, "budget-deferred-until-m2", StageOutcome.Deferred));
         trace.Add(new StageTrace(AdmissionStage.ApprovalRouting, "no-approval-required", StageOutcome.Passed));
@@ -562,6 +583,16 @@ public sealed class AdmissionPipeline
             payloadJson,
             _clock.GetUtcNow());
     }
+
+    private static string AutonomyKey(string type) => type switch
+    {
+        CommandTypes.PublishArtifact => "publish",
+        CommandTypes.BeginModelCall or CommandTypes.CompleteModelCall => "call",
+        CommandTypes.BeginStep or CommandTypes.CompleteStep => "step",
+        CommandTypes.StartExecution => "start",
+        CommandTypes.CancelExecution => "cancel",
+        _ => type,
+    };
 
     private static string ActionFor(string type) => type switch
     {

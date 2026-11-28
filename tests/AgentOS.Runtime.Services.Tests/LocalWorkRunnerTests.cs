@@ -162,20 +162,133 @@ public class LocalWorkRunnerTests
         Assert.Equal(6, store.ExecutionEvents(executionId).Count);
     }
 
+    [Fact]
+    public void ALaterWorkItemReceivesTheEarlierArtifact()
+    {
+        const string source = """
+            module demo.brief
+
+            capability GatherFindings(topic: Text) -> Text { effects none }
+            capability ComposeBrief(findings: Text) -> Text { effects none }
+
+            agent Researcher {
+              role "You gather findings."
+              provides GatherFindings
+            }
+
+            agent Writer {
+              role "You write the brief."
+              provides ComposeBrief
+            }
+
+            application MarketOnce {
+              input topic: Text
+              objective Produce achievement {
+                work compose = ComposeBrief(gather.output) by Writer
+                work gather = GatherFindings(topic) by Researcher
+              }
+            }
+            """;
+        var plan = Plan(source);
+        Assert.Equal(["gather", "compose"], plan.Select(item => item.WorkItemName).ToArray());
+
+        var gateway = new RecordingGateway();
+        var (runner, store, _) = Runner(gateway);
+        var executionId = new ExecutionId("exec-two");
+        var result = runner.RunSequence(Tenant, Issuer, executionId, new CorrelationId("corr"), Planned(plan), "a topic");
+
+        Assert.True(result.Completed, result.Failure);
+        Assert.Equal(["gather", "compose"], gateway.Requests.Select(r => r.WorkItemName).ToArray());
+        Assert.Equal("a topic", gateway.Requests[0].InputText);
+        Assert.Equal("'You gather findings.'", gateway.Requests[0].Instruction);
+        Assert.Equal("out:gather", gateway.Requests[1].InputText);
+        Assert.Equal("'You write the brief.'", gateway.Requests[1].Instruction);
+        Assert.Equal("out:gather", store.FindExecution(executionId)!.Artifacts.Single(a => a.WorkItemName == "gather").Content);
+        Assert.Equal("out:compose", store.FindExecution(executionId)!.Artifacts.Single(a => a.WorkItemName == "compose").Content);
+        Assert.Equal(11, store.ExecutionEvents(executionId).Count);
+    }
+
+    [Fact]
+    public void ACrashOnTheSecondItemResumesWithoutRepeatingTheFirst()
+    {
+        var plan = Plan("""
+            module demo.brief
+
+            capability GatherFindings(topic: Text) -> Text { effects none }
+            capability ComposeBrief(findings: Text) -> Text { effects none }
+
+            agent Researcher {
+              role "You gather findings."
+              provides GatherFindings
+            }
+
+            agent Writer {
+              role "You write the brief."
+              provides ComposeBrief
+            }
+
+            application MarketOnce {
+              input topic: Text
+              objective Produce achievement {
+                work gather = GatherFindings(topic) by Researcher
+                work compose = ComposeBrief(gather.output) by Writer
+              }
+            }
+            """);
+        var gateway = new RecordedInferenceGateway(new Dictionary<string, string> { ["pinned-1"] = "a short summary" });
+        var (runner, store, pipeline) = Runner(gateway);
+        var publishes = 0;
+        runner.BeforePublish = () =>
+        {
+            publishes++;
+            if (publishes == 2)
+            {
+                throw new InvalidOperationException("killed on the second publish");
+            }
+        };
+        var executionId = new ExecutionId("exec-two-crash");
+        var planned = Planned(plan);
+
+        Assert.Throws<InvalidOperationException>(() =>
+            runner.RunSequence(Tenant, Issuer, executionId, new CorrelationId("corr"), planned, "a topic"));
+        Assert.Equal(2, gateway.CallCount);
+        Assert.Single(store.FindExecution(executionId)!.Artifacts);
+
+        var resumed = new LocalWorkRunner(pipeline, gateway).RunSequence(
+            Tenant, Issuer, executionId, new CorrelationId("corr"), planned, "a topic");
+
+        Assert.True(resumed.Completed, resumed.Failure);
+        Assert.Equal(2, gateway.CallCount);
+        Assert.Equal(2, store.FindExecution(executionId)!.Artifacts.Count);
+        Assert.Equal("a short summary", store.FindExecution(executionId)!.Artifacts.Single(a => a.WorkItemName == "compose").Content);
+    }
+
     private static readonly TenantId Tenant = new("local");
     private static readonly Principal Issuer = new(new PrincipalId("aos-local"), CommandOrigin.System);
 
-    private static (LocalWorkRunner Runner, InMemoryExecutionStore Store, AdmissionPipeline Pipeline) Runner(RecordedInferenceGateway gateway)
+    private static (LocalWorkRunner Runner, InMemoryExecutionStore Store, AdmissionPipeline Pipeline) Runner(IInferenceGateway gateway)
     {
         var store = new InMemoryExecutionStore();
-        var catalog = new AdmissionCatalog(
-            [Issuer.Id],
-            [
-                new Grant(Tenant, Issuer.Id, AdmissionActions.StartExecution),
-                new Grant(Tenant, Issuer.Id, AdmissionActions.PublishArtifact),
-                new Grant(Tenant, Issuer.Id, AdmissionActions.ModelCall),
-                new Grant(Tenant, Issuer.Id, AdmissionActions.RecordStep),
-            ]);
+        var known = new List<PrincipalId> { Issuer.Id };
+        var grants = new List<Grant>
+        {
+            new(Tenant, Issuer.Id, AdmissionActions.StartExecution),
+            new(Tenant, Issuer.Id, AdmissionActions.PublishArtifact),
+            new(Tenant, Issuer.Id, AdmissionActions.ModelCall),
+            new(Tenant, Issuer.Id, AdmissionActions.RecordStep),
+        };
+        var autonomy = new List<AutonomyConstraint>();
+        foreach (var name in new[] { "Summarizer", "Researcher", "Writer" })
+        {
+            var agent = new PrincipalId(name);
+            known.Add(agent);
+            grants.Add(new Grant(Tenant, agent, AdmissionActions.ModelCall));
+            grants.Add(new Grant(Tenant, agent, AdmissionActions.PublishArtifact));
+            autonomy.Add(new AutonomyConstraint(agent, "call", AutonomyVerdict.Allow));
+            autonomy.Add(new AutonomyConstraint(agent, "publish", AutonomyVerdict.Allow));
+        }
+
+        var catalog = new AdmissionCatalog(known, grants, autonomy);
         var pipeline = new AdmissionPipeline(store, catalog);
         var runner = new LocalWorkRunner(pipeline, gateway);
         return (runner, store, pipeline);
@@ -183,6 +296,40 @@ public class LocalWorkRunnerTests
 
     private static WorkStep Step(DeclaredWorkItem declared, string input, string offering) =>
         new(declared.ApplicationName, declared.WorkItemName, declared.Assignee, declared.Instruction, input, declared.ArtifactType, offering);
+
+    private static IReadOnlyList<DeclaredWorkItem> Plan(string source)
+    {
+        var diagnostics = new DiagnosticBag();
+        var module = Parser.Parse(source, diagnostics);
+        var checker = new Checker(module, diagnostics);
+        checker.Check();
+        Assert.False(diagnostics.HasErrors, string.Join("; ", diagnostics.Diagnostics.Select(d => d.ToString())));
+        var plan = DeclaredWork.AchievementPlan(Lowering.Lower(module, checker.Binder));
+        Assert.NotNull(plan);
+        return plan;
+    }
+
+    private static PlannedWork[] Planned(IReadOnlyList<DeclaredWorkItem> plan) =>
+        plan.Select(item => new PlannedWork(
+            item.ApplicationName,
+            item.WorkItemName,
+            item.Assignee,
+            item.Instruction,
+            item.ArtifactType,
+            "pinned-1",
+            item.DependsOn,
+            item.ArgumentSources)).ToArray();
+
+    private sealed class RecordingGateway : IInferenceGateway
+    {
+        public List<InferenceRequest> Requests { get; } = [];
+
+        public InferenceResponse Complete(InferenceRequest request)
+        {
+            Requests.Add(request);
+            return new InferenceResponse(request.OfferingId, "out:" + request.WorkItemName);
+        }
+    }
 
     private static DeclaredWorkItem Compile()
     {

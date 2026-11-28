@@ -162,13 +162,19 @@ public class PostgresExecutionStoreTests
     }
 
     private static AdmissionPipeline Pipeline(PostgresExecutionStore store) => new(store, new AdmissionCatalog(
-        [Operator.Id],
+        [Operator.Id, new PrincipalId("Summarizer")],
         [
             new Grant(Acme, Operator.Id, AdmissionActions.StartExecution),
             new Grant(Acme, Operator.Id, AdmissionActions.PublishArtifact),
             new Grant(Acme, Operator.Id, AdmissionActions.ModelCall),
             new Grant(Acme, Operator.Id, AdmissionActions.RecordStep),
+            new Grant(Acme, new PrincipalId("Summarizer"), AdmissionActions.ModelCall),
+            new Grant(Acme, new PrincipalId("Summarizer"), AdmissionActions.PublishArtifact),
             new Grant(Other, Operator.Id, AdmissionActions.StartExecution),
+        ],
+        [
+            new AutonomyConstraint(new PrincipalId("Summarizer"), "call", AutonomyVerdict.Allow),
+            new AutonomyConstraint(new PrincipalId("Summarizer"), "publish", AutonomyVerdict.Allow),
         ]));
 
     private static CommandEnvelope Start(ExecutionId execution, TenantId? tenant = null, string key = "start:once") => new(

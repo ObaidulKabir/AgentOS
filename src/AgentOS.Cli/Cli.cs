@@ -249,8 +249,13 @@ public static class Cli
         }
 
         var compiled = Lowering.Lower(module, binder);
-        var declared = DeclaredWork.FirstAchievement(compiled);
-        if (declared is null)
+        var plan = DeclaredWork.AchievementPlan(compiled);
+        if (plan is null)
+        {
+            stderr.WriteLine("aos: work items have a dependency cycle");
+            return 1;
+        }
+        if (plan.Count == 0)
         {
             stderr.WriteLine("aos: module has no achievement work item");
             return 1;
@@ -258,14 +263,43 @@ public static class Cli
 
         var tenant = new TenantId("local");
         var issuer = new Principal(new PrincipalId("aos-local"), CommandOrigin.System);
-        var catalog = new AdmissionCatalog(
-            [issuer.Id],
-            [
-                new Grant(tenant, issuer.Id, AdmissionActions.StartExecution),
-                new Grant(tenant, issuer.Id, AdmissionActions.PublishArtifact),
-                new Grant(tenant, issuer.Id, AdmissionActions.ModelCall),
-                new Grant(tenant, issuer.Id, AdmissionActions.RecordStep),
-            ]);
+        var known = new List<PrincipalId> { issuer.Id };
+        var grants = new List<Grant>
+        {
+            new(tenant, issuer.Id, AdmissionActions.StartExecution),
+            new(tenant, issuer.Id, AdmissionActions.PublishArtifact),
+            new(tenant, issuer.Id, AdmissionActions.ModelCall),
+            new(tenant, issuer.Id, AdmissionActions.RecordStep),
+        };
+        var autonomy = new List<AutonomyConstraint>();
+        foreach (var name in plan.Select(item => item.Assignee).Distinct())
+        {
+            var agentId = new PrincipalId(name);
+            known.Add(agentId);
+            grants.Add(new Grant(tenant, agentId, AdmissionActions.ModelCall));
+            grants.Add(new Grant(tenant, agentId, AdmissionActions.PublishArtifact));
+            var definition = compiled.Nodes.OfType<AgentDefinitionCsm>().FirstOrDefault(agent => agent.Name == name);
+            foreach (var rule in definition?.EffectiveAutonomy ?? [])
+            {
+                if (!Enum.TryParse<AgentOS.Kernel.Admission.AutonomyVerdict>(rule.Verdict, out var verdict))
+                {
+                    continue;
+                }
+
+                if (verdict == AgentOS.Kernel.Admission.AutonomyVerdict.Allow && rule.WhereSource is not null)
+                {
+                    continue;
+                }
+
+                var key = rule.Action.Split(' ', 2)[0];
+                if (key.Length > 0)
+                {
+                    autonomy.Add(new AutonomyConstraint(agentId, key, verdict));
+                }
+            }
+        }
+
+        var catalog = new AdmissionCatalog(known, grants, autonomy);
         var ownsStore = store is null;
         if (!TryOpenStore(store, stderr, out store))
         {
@@ -274,7 +308,7 @@ public static class Cli
 
         try
         {
-            return RunAgainstStore(store!, catalog, tenant, issuer, declared, offering, input, recordingPath, execution, stdout, stderr);
+            return RunAgainstStore(store!, catalog, tenant, issuer, plan, offering, input, recordingPath, execution, stdout, stderr);
         }
         finally
         {
@@ -290,7 +324,7 @@ public static class Cli
         AdmissionCatalog catalog,
         TenantId tenant,
         Principal issuer,
-        DeclaredWorkItem declared,
+        IReadOnlyList<DeclaredWorkItem> plan,
         string offering,
         string input,
         string recordingPath,
@@ -304,32 +338,43 @@ public static class Cli
             [offering] = File.ReadAllText(recordingPath),
         });
         var executionId = new ExecutionId(string.IsNullOrWhiteSpace(execution) ? Guid.NewGuid().ToString("n") : execution);
-        var result = new LocalWorkRunner(pipeline, gateway).Run(
+        var result = new LocalWorkRunner(pipeline, gateway).RunSequence(
             tenant,
             issuer,
             executionId,
             new CorrelationId(executionId.Value),
-            new WorkStep(
-                declared.ApplicationName,
-                declared.WorkItemName,
-                declared.Assignee,
-                declared.Instruction,
-                input,
-                declared.ArtifactType,
-                offering));
+            plan.Select(item => new PlannedWork(
+                item.ApplicationName,
+                item.WorkItemName,
+                item.Assignee,
+                item.Instruction,
+                item.ArtifactType,
+                offering,
+                item.DependsOn,
+                item.ArgumentSources)).ToArray(),
+            input);
 
         var state = result.Publish?.State ?? result.Start.State;
-        var artifact = state?.Artifacts.FirstOrDefault(a => a.WorkItemName == declared.WorkItemName);
-        if (!result.Completed || artifact is null)
+        if (!result.Completed || state is null)
         {
             stderr.WriteLine($"aos: run failed — {result.Failure}");
             return 1;
         }
 
         stdout.WriteLine($"execution {executionId.Value}");
-        stdout.WriteLine($"work {declared.WorkItemName} by {declared.Assignee}");
-        stdout.WriteLine($"offering {artifact.OfferingId}");
-        stdout.WriteLine(artifact.Content);
+        foreach (var item in plan)
+        {
+            var artifact = state.Artifacts.FirstOrDefault(a => a.WorkItemName == item.WorkItemName);
+            if (artifact is null)
+            {
+                stderr.WriteLine($"aos: run failed — {item.WorkItemName} did not publish an artifact");
+                return 1;
+            }
+
+            stdout.WriteLine($"work {item.WorkItemName} by {item.Assignee}");
+            stdout.WriteLine($"offering {artifact.OfferingId}");
+            stdout.WriteLine(artifact.Content);
+        }
         foreach (var happened in store.ExecutionEvents(executionId))
         {
             stdout.WriteLine($"event {happened.Sequence} {happened.Type}");

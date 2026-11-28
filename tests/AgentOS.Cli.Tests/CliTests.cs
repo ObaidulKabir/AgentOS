@@ -190,6 +190,10 @@ public class CliTests
             agent Summarizer {
               role "You summarize the input."
               provides Summarize
+              autonomy {
+                allow call
+                allow publish
+              }
             }
 
             application SummarizeOnce {
@@ -239,6 +243,10 @@ public class CliTests
             agent Summarizer {
               role "You summarize the input."
               provides Summarize
+              autonomy {
+                allow call
+                allow publish
+              }
             }
 
             application SummarizeOnce {

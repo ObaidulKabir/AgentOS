@@ -51,9 +51,24 @@ public sealed record AdmissionResult(
 
 /// <summary>
 /// Who may issue which action in which tenant. Grants are not inferred from being a known
-/// principal. Actions are not yet resource-scoped; M2 adds autonomy, policy and budget on top.
+/// principal. Agent-origin commands are also checked against <see cref="AutonomyConstraint"/>
+/// rules. Policy and budget are still deferred.
 /// </summary>
 public sealed record Grant(TenantId Tenant, PrincipalId Principal, string Action);
+
+/// <summary>
+/// One unconditional autonomy rule for an agent. An allow that depends on a <c>where</c>
+/// expression is not represented here: the host must not install an allow it cannot evaluate.
+/// A deny is installed even when it has a condition, because dropping it would widen the boundary.
+/// </summary>
+public sealed record AutonomyConstraint(PrincipalId Agent, string ActionKey, AutonomyVerdict Verdict);
+
+public enum AutonomyVerdict
+{
+    Allow,
+    Deny,
+    RequireApproval,
+}
 
 public static class AdmissionActions
 {
@@ -64,23 +79,58 @@ public static class AdmissionActions
     public const string RecordStep = "step.record";
 }
 
+public enum AutonomyDecision
+{
+    Allow,
+    Deny,
+    RequireApproval,
+    DefaultDeny,
+}
+
 public sealed class AdmissionCatalog
 {
     private readonly HashSet<PrincipalId> _known;
     private readonly HashSet<Grant> _grants;
+    private readonly List<AutonomyConstraint> _autonomy;
 
-    public AdmissionCatalog(IEnumerable<PrincipalId> knownPrincipals, IEnumerable<Grant> grants)
+    public AdmissionCatalog(
+        IEnumerable<PrincipalId> knownPrincipals,
+        IEnumerable<Grant> grants,
+        IEnumerable<AutonomyConstraint>? autonomy = null)
     {
         ArgumentNullException.ThrowIfNull(knownPrincipals);
         ArgumentNullException.ThrowIfNull(grants);
         _known = knownPrincipals.ToHashSet();
         _grants = grants.ToHashSet();
+        _autonomy = autonomy?.ToList() ?? [];
     }
 
     public bool IsKnown(PrincipalId principal) => _known.Contains(principal);
 
     public bool HasGrant(TenantId tenant, PrincipalId principal, string action) =>
         _grants.Contains(new Grant(tenant, principal, action));
+
+    /// <summary>Deny wins. An agent with no matching allow is denied.</summary>
+    public AutonomyDecision AutonomyFor(PrincipalId agent, string actionKey)
+    {
+        var rules = _autonomy.Where(rule => rule.Agent == agent && rule.ActionKey == actionKey).ToArray();
+        if (rules.Any(rule => rule.Verdict == AutonomyVerdict.Deny))
+        {
+            return AutonomyDecision.Deny;
+        }
+
+        if (rules.Any(rule => rule.Verdict == AutonomyVerdict.RequireApproval))
+        {
+            return AutonomyDecision.RequireApproval;
+        }
+
+        if (rules.Any(rule => rule.Verdict == AutonomyVerdict.Allow))
+        {
+            return AutonomyDecision.Allow;
+        }
+
+        return AutonomyDecision.DefaultDeny;
+    }
 }
 
 public interface IEventIdGenerator

@@ -1,9 +1,9 @@
 namespace AgentOS.Language.Csm;
 
 /// <summary>
-/// The first achievement work item in a compiled module. Later items, and any dependencies
-/// between them, are left for the planner. This is the M1 walking-skeleton slice: one
-/// declared work item.
+/// One achievement work item. <see cref="DependsOn"/> is the explicit <c>after</c> list plus
+/// names inferred from arguments such as <c>gather.output</c>. <see cref="ArgumentSources"/>
+/// are those arguments as written, so a later item can be given an earlier artifact.
 /// </summary>
 public sealed record DeclaredWorkItem(
     string ApplicationName,
@@ -11,36 +11,108 @@ public sealed record DeclaredWorkItem(
     string Assignee,
     string Instruction,
     string ArtifactType,
-    string CapabilityId);
+    string CapabilityId,
+    IReadOnlyList<string> DependsOn,
+    IReadOnlyList<string> ArgumentSources);
 
 public static class DeclaredWork
 {
     public static DeclaredWorkItem? FirstAchievement(CompiledModule module)
     {
         ArgumentNullException.ThrowIfNull(module);
+        return Items(module).FirstOrDefault();
+    }
+
+    /// <summary>
+    /// Achievement work items of the first achievement objective, roots first.
+    /// Returns null when the items contain a cycle the checker should already have rejected.
+    /// </summary>
+    public static IReadOnlyList<DeclaredWorkItem>? AchievementPlan(CompiledModule module)
+    {
+        ArgumentNullException.ThrowIfNull(module);
+        var items = Items(module);
+        if (items.Count == 0)
+        {
+            return items;
+        }
+
+        var ordered = Order(items);
+        return ordered.Count == items.Count ? ordered : null;
+    }
+
+    private static List<DeclaredWorkItem> Items(CompiledModule module)
+    {
         var application = module.Nodes.OfType<ApplicationVersionCsm>().FirstOrDefault();
-        if (application is null)
+        var objective = application?.Objectives.FirstOrDefault(o => o.Kind == "Achievement");
+        if (application is null || objective is null)
         {
-            return null;
+            return [];
         }
 
-        var objective = application.Objectives.FirstOrDefault(o => o.Kind == "Achievement");
-        var work = objective?.WorkItems.FirstOrDefault();
-        if (work is null)
+        return objective.WorkItems.Select(work =>
         {
-            return null;
+            var agent = module.Nodes.OfType<AgentDefinitionCsm>().FirstOrDefault(a => a.Name == work.Assignee);
+            var capability = module.Nodes.OfType<CapabilityCsm>()
+                .FirstOrDefault(c => c.Id == work.CapabilityId || c.Name == work.CapabilityId);
+            return new DeclaredWorkItem(
+                application.Name,
+                work.Name,
+                work.Assignee,
+                agent?.RoleInstructionSource ?? "",
+                capability?.ReturnType.Name ?? "Text",
+                work.CapabilityId,
+                work.DependsOn,
+                work.ArgumentSources);
+        }).ToList();
+    }
+
+    private static List<DeclaredWorkItem> Order(List<DeclaredWorkItem> items)
+    {
+        var byName = items.ToDictionary(i => i.WorkItemName);
+        var remaining = items.ToDictionary(
+            i => i.WorkItemName,
+            i => i.DependsOn.Count(name => byName.ContainsKey(name)));
+        var waiting = new Dictionary<string, List<string>>();
+        foreach (var item in items)
+        {
+            foreach (var name in item.DependsOn)
+            {
+                if (!byName.ContainsKey(name))
+                {
+                    continue;
+                }
+
+                if (!waiting.TryGetValue(name, out var list))
+                {
+                    list = [];
+                    waiting[name] = list;
+                }
+
+                list.Add(item.WorkItemName);
+            }
         }
 
-        var agent = module.Nodes.OfType<AgentDefinitionCsm>().FirstOrDefault(a => a.Name == work.Assignee);
-        var capability = module.Nodes.OfType<CapabilityCsm>()
-            .FirstOrDefault(c => c.Id == work.CapabilityId || c.Name == work.CapabilityId);
+        var ready = new Queue<string>(items.Where(i => remaining[i.WorkItemName] == 0).Select(i => i.WorkItemName));
+        var ordered = new List<DeclaredWorkItem>();
+        while (ready.Count > 0)
+        {
+            var name = ready.Dequeue();
+            ordered.Add(byName[name]);
+            if (!waiting.TryGetValue(name, out var next))
+            {
+                continue;
+            }
 
-        return new DeclaredWorkItem(
-            application.Name,
-            work.Name,
-            work.Assignee,
-            agent?.RoleInstructionSource ?? "",
-            capability?.ReturnType.Name ?? "Text",
-            work.CapabilityId);
+            foreach (var dependent in next)
+            {
+                remaining[dependent]--;
+                if (remaining[dependent] == 0)
+                {
+                    ready.Enqueue(dependent);
+                }
+            }
+        }
+
+        return ordered;
     }
 }
