@@ -196,13 +196,69 @@ public class UnionMatchTests
     }
 
     [Fact]
-    public void Evaluator_DoesNotYetSupportMatchExpressions()
+    public void Evaluator_MatchesOnTaggedMapByCaseField()
     {
-        // Documents the honest scope limit rather than silently mishandling it.
+        // A union value at runtime is a map with a "case" key (Evaluator.EvalMatch's doc comment).
+        var result = EvalExpr("""
+            match v { Approved -> 'ok', Rejected(reason) -> reason, NeedsInfo(questions) -> size(questions) }
+            """, new Dictionary<string, object?> { ["case"] = "Rejected", ["reason"] = "too short" });
+        Assert.Equal("too short", result);
+    }
+
+    [Fact]
+    public void Evaluator_BindsArmFieldsByNameFromTheTaggedMap()
+    {
+        var result = EvalExpr(
+            "match v { Approved -> 0, NeedsInfo(questions) -> size(questions), Rejected(reason) -> 1 }",
+            new Dictionary<string, object?> { ["case"] = "NeedsInfo", ["questions"] = new List<object?> { "a", "b", "c" } });
+        Assert.Equal(3L, result);
+    }
+
+    [Fact]
+    public void Evaluator_SubjectWithNoCaseField_ThrowsClearError()
+    {
+        var ex = Assert.Throws<AgentOS.Language.Evaluation.EvaluationException>(() =>
+            EvalExpr("match v { Approved -> 1 }", new Dictionary<string, object?> { ["x"] = 1L }));
+        Assert.Contains("no string 'case' field", ex.Message);
+    }
+
+    [Fact]
+    public void Evaluator_SubjectThatIsNotAMap_ThrowsClearError()
+    {
+        var ex = Assert.Throws<AgentOS.Language.Evaluation.EvaluationException>(() =>
+            EvalExpr("match v { Approved -> 1 }", 5L));
+        Assert.Contains("needs a tagged record", ex.Message);
+    }
+
+    [Fact]
+    public void Evaluator_CaseWithNoMatchingArm_ThrowsClearError()
+    {
+        var ex = Assert.Throws<AgentOS.Language.Evaluation.EvaluationException>(() =>
+            EvalExpr("match v { Approved -> 1 }", new Dictionary<string, object?> { ["case"] = "Rejected" }));
+        Assert.Contains("no arm for case 'Rejected'", ex.Message);
+    }
+
+    [Fact]
+    public void Evaluator_NestedMatch_CanReferenceOuterArmBinding()
+    {
+        var outer = new Dictionary<string, object?>
+        {
+            ["case"] = "Rejected",
+            ["reason"] = new Dictionary<string, object?> { ["case"] = "NeedsInfo", ["questions"] = new List<object?> { "x" } },
+        };
+        var result = EvalExpr(
+            "match v { Approved -> 0, Rejected(reason) -> match reason { Approved -> -1, NeedsInfo(questions) -> size(questions) } }",
+            outer);
+        Assert.Equal(1L, result);
+    }
+
+    private static object? EvalExpr(string source, object? subjectValue)
+    {
         var diagnostics = new DiagnosticBag();
-        var tokens = new Lexer("match 1 { A -> 1 }", diagnostics).Tokenize();
+        var tokens = new Lexer(source, diagnostics).Tokenize();
         var expr = new Parser(tokens, diagnostics).ParseExpression();
-        Assert.Throws<AgentOS.Language.Evaluation.EvaluationException>(() =>
-            AgentOS.Language.Evaluation.Evaluator.Evaluate(expr, AgentOS.Language.Evaluation.EvalContext.Empty));
+        Assert.Empty(diagnostics.Diagnostics);
+        var context = AgentOS.Language.Evaluation.EvalContext.Empty.WithVariable("v", subjectValue);
+        return AgentOS.Language.Evaluation.Evaluator.Evaluate(expr, context);
     }
 }

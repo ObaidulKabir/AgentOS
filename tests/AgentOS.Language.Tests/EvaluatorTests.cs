@@ -41,6 +41,22 @@ public class EvaluatorTests
     }
 
     [Fact]
+    public void MapLiteral_BareKey_IsEvaluatedAsAnExpression_NotAnImplicitStringLiteral()
+    {
+        // Real CEL semantics, not JS/Python object-literal sugar: {case: 'x'} evaluates the
+        // identifier 'case' as a key, which is unbound here — a fixed string key needs quotes.
+        var ex = Assert.Throws<EvaluationException>(() => Eval("{case: 'x'}"));
+        Assert.Contains("Unbound identifier 'case'", ex.Message);
+    }
+
+    [Fact]
+    public void MapLiteral_QuotedKey_ProducesAFixedStringKey()
+    {
+        var map = Assert.IsType<Dictionary<string, object?>>(Eval("{'case': 'x'}"));
+        Assert.Equal("x", map["case"]);
+    }
+
+    [Fact]
     public void Decimal_Addition()
     {
         Assert.Equal(4.0m, Eval("2.5 + 1.5"));

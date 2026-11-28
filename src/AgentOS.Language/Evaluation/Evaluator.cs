@@ -44,6 +44,7 @@ public static class Evaluator
         IndexExpr e => EvalIndex(e, context),
         MemberAccessExpr e => EvalMemberAccess(e, context),
         CallExpr e => EvalCall(e, context),
+        MatchExpr e => EvalMatch(e, context),
         RangeExpr => throw new EvaluationException("A range (a..b) is only meaningful as the right-hand side of 'in'", expr.Span),
         _ => throw new EvaluationException($"Unsupported expression node {expr.GetType().Name}", expr.Span),
     };
@@ -258,6 +259,35 @@ public static class Evaluator
             return Functions.Invoke(id.Name, e.Arguments.Select(a => Evaluate(a, context)).ToList(), e.Span);
 
         throw new EvaluationException("Only a plain function name or a member call can be invoked", e.Span);
+    }
+
+    /// <summary>
+    /// A union value (AOL §5.4) at runtime is a tagged map: a <see cref="Dictionary{String,Object}"/>
+    /// with a string <c>"case"</c> key naming which case it is, and its other keys holding the
+    /// case's fields by name. This reuses the existing map runtime type rather than introducing a
+    /// separate union-value representation, and needs no compile-time knowledge of a declared
+    /// union's field order: each arm's bindings are looked up by name directly on the map, so
+    /// <c>Rejected(reason) -> reason</c> binds <c>reason</c> to <c>subject["reason"]</c>.
+    /// </summary>
+    private static object? EvalMatch(MatchExpr e, EvalContext context)
+    {
+        var subject = Evaluate(e.Subject, context);
+        if (subject is not Dictionary<string, object?> record)
+            throw new EvaluationException($"'match' needs a tagged record (a map with a 'case' field), found {Describe(subject)}", e.Span);
+        if (!record.TryGetValue("case", out var caseTagValue) || caseTagValue is not string caseTag)
+            throw new EvaluationException("'match' subject has no string 'case' field naming which case it is", e.Span);
+
+        var arm = e.Arms.FirstOrDefault(a => a.CaseName == caseTag)
+            ?? throw new EvaluationException($"'match' has no arm for case '{caseTag}'", e.Span);
+
+        var armContext = context;
+        foreach (var binding in arm.Bindings)
+        {
+            if (!record.TryGetValue(binding, out var value))
+                throw new EvaluationException($"Case '{caseTag}' has no field '{binding}' to bind", e.Span);
+            armContext = armContext.WithVariable(binding, value);
+        }
+        return Evaluate(arm.Body, armContext);
     }
 
     private static object? EvalMacro(string macro, Expr targetExpr, IReadOnlyList<Expr> args, EvalContext context, Syntax.TextSpan span)

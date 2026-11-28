@@ -151,9 +151,18 @@ test "findings with an uncited claim fail the source-citation check" {
 }
 
 
-// A small, self-contained union example (AOL §5.4) — not otherwise part of this application's
-// own narrative, but declared here so the feature has a real file to compile against. No
-// 'test' exercises 'match' over it: the evaluator does not run match expressions yet (parsing,
-// checking, exhaustiveness checking, printing and CSM lowering all do), so there is nothing
-// honest to put in a passing test here until that's implemented.
+// A small, self-contained union/match example (AOL §5.4) — not otherwise part of this
+// application's own narrative, but exercised here so the feature has a real file to compile
+// and run against. At runtime a union value is a tagged map (a "case" field naming the case,
+// its other fields by name) — there is no separate construction syntax, so a test builds one
+// as an ordinary map literal.
 union EditorialVerdict { Approved, Rejected(reason: Text), NeedsRevision(notes: List<Text>) }
+
+test "match on a rejected verdict reaches its own arm and binds the reason" {
+  given verdict = { 'case': 'Rejected', 'reason': 'too speculative' }
+  expect match verdict {
+    Approved -> false,
+    Rejected(reason) -> reason == 'too speculative',
+    NeedsRevision(notes) -> false
+  }
+}

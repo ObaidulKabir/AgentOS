@@ -22,6 +22,12 @@ public sealed record QuantityLiteralExpr(decimal Number, string Unit, TextSpan S
 public sealed record IdentifierExpr(string Name, TextSpan Span) : Expr(Span);
 
 public sealed record ListExpr(IReadOnlyList<Expr> Elements, TextSpan Span) : Expr(Span);
+
+/// <summary>A map entry's key is a full expression, evaluated at runtime like any other (real
+/// CEL semantics) — it is NOT implicitly a string literal the way a bare key is in JS/Python
+/// object literals. <c>{case: 'x'}</c> evaluates <c>case</c> as an identifier lookup; a fixed
+/// string key needs a string literal: <c>{'case': 'x'}</c>. See <c>Evaluation.Evaluator.Evaluate</c>'s
+/// <c>MapExpr</c> case.</summary>
 public sealed record MapEntry(Expr Key, Expr Value);
 public sealed record MapExpr(IReadOnlyList<MapEntry> Entries, TextSpan Span) : Expr(Span);
 
