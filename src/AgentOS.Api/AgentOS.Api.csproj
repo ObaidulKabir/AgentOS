@@ -8,6 +8,7 @@
 
   <ItemGroup>
     <ProjectReference Include="..\AgentOS.Kernel\AgentOS.Kernel.csproj" />
+    <ProjectReference Include="..\AgentOS.Persistence\AgentOS.Persistence.csproj" />
   </ItemGroup>
 
 </Project>

@@ -233,6 +233,14 @@ public sealed class Parser
         var cases = new List<UnionCase>();
         while (!Is(SyntaxKind.CloseBrace) && !Is(SyntaxKind.EndOfFile))
         {
+            if (!Is(SyntaxKind.Identifier))
+            {
+                _diagnostics.ReportError("AOL2001",
+                    $"Expected a union case name, found '{Current.Text}'", Current.Span);
+                Advance();
+                continue;
+            }
+
             string caseName = Expect(SyntaxKind.Identifier, "as a union case name").Text;
             var fields = new List<FieldDecl>();
             if (Is(SyntaxKind.OpenParen))

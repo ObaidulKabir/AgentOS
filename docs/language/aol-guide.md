@@ -1,0 +1,378 @@
+# AOL, as it works today
+
+AOL is the language you use to describe an Agent OS application: the data, the agents, what they are allowed to do, and how their work is accepted. This guide is the language the compiler implements now. The [language architecture](../architecture/02-aol-language.md) is the larger design. Where the two differ, this guide follows the compiler.
+
+A program is one module in a `.aol` file. The compiler parses it, checks names and autonomy, and can evaluate the expressions inside `test` declarations. It does not call a model to do that.
+
+The longer program these examples are drawn from is [`samples/MarketBrief/MarketBrief.aol`](../../samples/MarketBrief/MarketBrief.aol).
+
+## Try an example
+
+From the repository root:
+
+```text
+dotnet run --project src/AgentOS.Cli -- check path/to/file.aol
+dotnet run --project src/AgentOS.Cli -- fmt path/to/file.aol
+dotnet run --project src/AgentOS.Cli -- test path/to/file.aol
+dotnet run --project src/AgentOS.Cli -- build path/to/file.aol
+```
+
+`check` parses and reports errors. `fmt` prints the canonical form. `test` runs every `test` declaration. `build` prints the canonical specification (CSM) as JSON. `//` comments are ignored.
+
+`publish`, `deploy`, and `explain` are not implemented. An `import` is recorded, and names from another file are not resolved yet. Declare everything you use in the same module.
+
+## The smallest program
+
+```aol
+module demo.summarize
+
+capability Summarize(text: Text) -> Text {
+  effects none
+}
+
+agent Summarizer {
+  role "You summarize the input."
+  provides Summarize
+}
+
+application SummarizeOnce {
+  input text: Text
+
+  objective Produce achievement {
+    work summarize = Summarize(text) by Summarizer
+    outcome summary = summarize.output
+  }
+}
+```
+
+`module` names the file. Each segment of the name has to be an ordinary word: `union` and `application` are reserved, so `learn.union` is not a module name. A `capability` is a typed operation. An `agent` provides that capability and carries the instruction in `role`. An `application` is what a run starts. Inside an `achievement` objective, `work` calls a capability and assigns it to an agent. `outcome` names the value the objective produces.
+
+This is also the program `aos run --local` can execute. It runs only the first achievement work item, through a pinned recorded model response:
+
+```text
+dotnet run --project src/AgentOS.Cli -- run --local file.aol --offering <id> --input <text> --recording <file>
+```
+
+## Data
+
+Built-in scalars are `Bool`, `Int`, `Decimal`, `Text`, `Id`, `Url`, `Timestamp`, `Date`, `Duration`, `Money`, `Tokens`, `Percentage`, `Score`, and `Bytes`. Built-in generics are `List`, `Set`, `Map`, and `Ref`. A trailing `?` marks an optional type, as in `Text?`.
+
+A `type` is a record, or an alias of another type. `where` is a refinement: a condition the value must satisfy. In an alias the refined value is called `value`. An `artifact` is a record the application publishes. An `enum` is a closed set of names.
+
+```aol
+module learn.types
+
+type Claim {
+  statement: Text
+  sources: List<Url> where size(sources) >= 1
+  confidence: Score
+}
+
+type ShortTitle = Text where size(value) <= 120
+
+artifact Brief {
+  title: ShortTitle
+  sections: List<Text> where size(sections) >= 1
+}
+
+enum Region { EU, UK, US }
+```
+
+A field may have a default: `confidence: Score = 1.0`.
+
+## Unions and match
+
+A union is a value that is one of several cases. A case may carry fields. There is no separate constructor. At runtime a union value is a map whose `case` field names the case, with the other fields beside it.
+
+`match` must list every case. Each arm can bind the case fields and ends in an expression.
+
+```aol
+module learn.verdicts
+
+union EditorialVerdict {
+  Approved,
+  Rejected(reason: Text),
+  NeedsRevision(notes: List<Text>)
+}
+
+test "a rejected verdict binds its reason" {
+  given verdict = { 'case': 'Rejected', 'reason': 'too speculative' }
+  expect match verdict {
+    Approved -> false,
+    Rejected(reason) -> reason == 'too speculative',
+    NeedsRevision(notes) -> false
+  }
+}
+```
+
+## Capabilities and agents
+
+`effects` says what the capability touches. The allowed classes are `none`, `read.internal`, `read.external`, `write.internal`, and `write.external`.
+
+An agent may `provide` several capabilities and `use` tools. `model` states requirements with `require` and preferences with `prefer`. A comparison such as `contextWindow >= 128k tokens` is one requirement. `128k` is the number 128000, and `tokens` is the unit.
+
+`autonomy` is default-deny in spirit: write the `allow` and `deny` rules that govern the agent. A `where` clause narrows a rule. `require approval` is a third verdict. When several rules apply, the more restrictive one wins. A profile cannot widen that result. A profile may tighten a model requirement. It may not turn a `deny` into an `allow`.
+
+```aol
+module learn.agents
+
+import std.tools.web.Search
+
+capability GatherFindings(topic: Text) -> Text {
+  effects read.external
+}
+
+agent Researcher {
+  role """
+    You research a market topic and record specific, verifiable claims.
+    Every claim must cite at least one source URL.
+    """
+  provides GatherFindings
+  uses Search
+
+  model {
+    require toolUse
+    require contextWindow >= 128k tokens
+    prefer lowerCost
+  }
+
+  profile fast {
+    model { require tier >= standard }
+  }
+
+  autonomy {
+    allow spend <= 2 USD per assignment
+    deny delegate
+    deny publish where size(output.citations) == 0
+  }
+}
+```
+
+`agent Senior extends Researcher` names a base agent. The child's effective autonomy is the more restrictive of the two. `extends` does not copy `provides`.
+
+## Traits
+
+A trait holds a `model` block, an `autonomy` block, or both. An agent composes one or more traits with `with`. The trait must be declared in the same module. Effective autonomy is the more restrictive of the agent's own rules and every trait it composes.
+
+```aol
+module learn.traits
+
+trait Cites {
+  autonomy { deny publish where size(output.citations) == 0 }
+}
+
+agent Researcher with Cites {
+  role "You cite every claim."
+  autonomy { allow spend <= 2 USD per assignment }
+}
+```
+
+## Evaluators and contracts
+
+An evaluator is a check. It is either a host extension or a model judgment. A model evaluator needs a `rubric`.
+
+A contract is a gate for one artifact type. `require` must pass. `advise` is recorded and does not fail the gate. `independent by modelFamily` says the check must not share a model family with the producer. The other forms are `independent by provider`, `independent by human`, and `independent L2`.
+
+`remediate` lists what may happen after a failure, in order. A step may carry `max`. `request waiver from editor` is checked against a role declared with `requires role editor` on an application in the same module.
+
+```aol
+module learn.gates
+
+type Findings { claims: List<Text> }
+
+artifact Brief {
+  title: Text
+  sections: List<Text>
+}
+
+evaluator CitationCoverage(subject: Brief, findings: Findings) -> Score
+  implemented by dotnet "Acme.Research.Quality.CitationCoverageEvaluator"
+  effects none
+
+evaluator Consistency(subject: Brief, findings: Findings) -> Score
+  judged by model {
+    rubric = """
+      Score from 0 to 1 how well every factual sentence in the brief
+      is supported by the findings.
+      """
+    model { require tier >= advanced }
+  }
+
+evaluator Readability(subject: Brief) -> Score
+  implemented by dotnet "Acme.Research.Quality.ReadabilityEvaluator"
+  effects none
+
+contract BriefAcceptance(findings: Findings) for Brief {
+  require CitationCoverage(subject, findings) == 1.0
+  require Consistency(subject, findings) >= 0.8
+    independent by modelFamily
+  advise Readability(subject) >= 0.6
+
+  remediate {
+    revise max 2
+    retry max 1
+    escalate model max 1
+    reassign
+    request waiver from editor
+    request human review
+    fail
+  }
+}
+
+capability ComposeBrief(findings: Findings) -> Brief {
+  effects none
+}
+
+agent Writer {
+  role "You write a concise market brief."
+  provides ComposeBrief
+  profile fast {
+    model { require tier >= standard }
+  }
+}
+
+application MarketBrief {
+  requires role editor
+  input findings: Findings
+
+  objective ProduceBrief achievement {
+    work compose = ComposeBrief(findings) by Writer
+      accept BriefAcceptance(findings)
+    outcome brief = compose.output
+  }
+}
+```
+
+`subject` inside a contract is the artifact being judged. The contract's own parameters, such as `findings`, are named in the contract header and passed at `accept`.
+
+## The application
+
+An application collects the inputs a run receives, optional outputs and config, one budget, collaboration spaces, objectives, policies, and reactions.
+
+A budget limit uses `<=` or `>=`. `warn at 80%` is a threshold, not a limit. `80%` is a percentage quantity. Other quantity units are `USD`, `EUR`, `GBP`, `tokens`, `min`, `sec`, `hour`, `hours`, `day`, `days`, and `ms`.
+
+A space lists its members. The pattern name, such as `directed`, is recorded.
+
+A work item may depend on another. Writing `gather.output` in a later call makes that dependency. `after gather` says it explicitly. `after gather soft` is accepted and stored as an ordinary `after`. The checker rejects a cycle.
+
+Objective kinds are `achievement`, `maintenance`, `optimization`, and `reactive`. The local runner executes the first achievement work item only.
+
+A policy is a named `allow` / `deny` block, the same shape as autonomy.
+
+A reaction listens for an event. The family before the first dot must be one the runtime knows, such as `Budget` or `Execution`. `Budget.*` listens for every event in that family. The body may only issue commands:
+
+| Command | Form |
+|---|---|
+| Switch profile | `switch Writer to profile fast` |
+| Notify | `notify editor` |
+| Activate an objective | `activate ProduceBrief` |
+| Assign work | `assign compose to Writer` |
+| Revision | `request revision of compose` |
+| Lifecycle | `cancel`, `suspend`, `resume`, `reoptimize` |
+
+`switch`, `activate`, `assign`, and `request revision` must name agents, profiles, objectives, and work items that exist in the module.
+
+```aol
+module learn.market
+
+capability GatherFindings(topic: Text) -> Text { effects read.external }
+capability ComposeBrief(findings: Text) -> Text { effects none }
+
+agent Researcher {
+  role "You research the topic."
+  provides GatherFindings
+}
+
+agent Writer {
+  role "You write the brief."
+  provides ComposeBrief
+  profile fast { model { require tier >= standard } }
+  autonomy { allow spend <= 3 USD per assignment }
+}
+
+application MarketBrief {
+  requires role editor
+  requires source notes: Text
+
+  input topic: Text
+  input deadline: Duration = 30 min
+  config currency: Text = "USD"
+  output brief: Text = topic
+
+  budget {
+    money <= 10 USD
+    wallTime <= deadline
+    warn at 80%
+  }
+
+  space Team directed {
+    members Researcher, Writer
+  }
+
+  policy Spend {
+    deny spend where amount > 10 USD
+  }
+
+  objective ProduceBrief achievement {
+    work gather = GatherFindings(topic) by Researcher
+    work compose = ComposeBrief(gather.output) by Writer
+      after gather
+    outcome brief = compose.output
+  }
+
+  on Budget.ThresholdReached where event.scope == execution {
+    switch Writer to profile fast
+    notify editor
+  }
+}
+```
+
+## Expressions and tests
+
+Expressions follow CEL. They are used in refinements, autonomy, reactions, contracts, and tests. A `test` checks the specification. It does not run an agent. `given` binds a name, optionally with a type. `expect` asserts an expression. `fixture("path.json")` loads a JSON file into lists, maps, strings, numbers, booleans, and null. The path is relative to the working directory when you run `aos test`.
+
+```aol
+module learn.expressions
+
+test "collections, strings, ranges, and quantities" {
+  given claims = ['cited', 'cited', 'open']
+  given title = 'Market brief'
+  given item = { 'name': 'brief' }
+  expect size(claims) in 1..10
+  expect claims.all(c, size(c) >= 1)
+  expect claims.exists(c, c == 'open')
+  expect claims.exists_one(c, c == 'open')
+  expect claims.filter(c, c == 'cited').size() == 2
+  expect claims.map(c, size(c)).sum() == 14
+  expect distinct(claims).size() == 2
+  expect title.startsWith('Market') && title.contains('brief')
+  expect (size(title) > 0 ? 'yes' : 'no') == 'yes'
+  expect (item?.missing ?? 'none') == 'none'
+  expect 2 USD + 3 USD == 5 USD
+}
+```
+
+Operators, from tightest to loosest: unary `!` and `-`, then `*`, `/`, `%`, then `+` and `-`, then comparisons and `in`, then `&&`, then `||`, then `??`, then `condition ? whenTrue : whenFalse`. `==` and `!=` are equality. `in` tests a range (`3 in 3..50` is true at both ends) or membership.
+
+List and map macros take a loop variable and a body: `claims.all(c, size(c) >= 1)`. The macros are `all`, `exists`, `exists_one`, `filter`, and `map`. A macro body can see a variable from an outer macro.
+
+Functions are `size`, `contains`, `startsWith`, `endsWith`, `sum`, `min`, `max`, and `distinct`. Call them as `size(title)` or `title.size()`. `size` counts a string, a list, or a map. `min` and `max` need a non-empty list of numbers. Quantities add and scale only when the unit matches: `2 USD * 3` stays in USD, and `2 USD + 30 min` is an error.
+
+Lists are `[1, 2, 3]`. Maps are `{ 'case': 'Rejected' }`. A bare key is an expression, not an implicit string, so quote keys that should be fixed text. Member access is `item.name`. A missing optional member is `item.missing?.name`. Index with `claims[0]`.
+
+## What is not in the compiler yet
+
+These words are reserved or described in the architecture, and the compiler rejects them or ignores the extra meaning:
+
+- Agent `context` and `behavior` sections.
+- An application `context` section.
+- Contract clauses `calibrated`, `fallback`, `inconclusive`, and `audit`.
+- Objective `plan`, `trigger`, and `deadline`.
+- Competing work (`competing`, `select`, `best`).
+- A real `soft` dependency. The word is accepted and stored as a normal `after`.
+- Package files (`package`, `version`, `edition`, `depends`).
+- Resolving an `import` against another file.
+- A language server, and the CLI commands `publish`, `deploy`, and `explain`.
+- The expression function `matches` (regular expressions).
+
+The local runtime is narrower than the language. `aos run --local` runs the first achievement work item of the first achievement objective, with one recorded model call. Later work items, reactions, contracts, and budgets are checked, and they are not executed by that command.

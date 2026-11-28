@@ -12,11 +12,24 @@ env:
 
 jobs:
   build-and-test:
-    # .NET CI runs on Linux regardless of developer OS; PostgreSQL-backed suites (the
-    # conformance and fault-injection harnesses under /spikes today) will add a
-    # `services: postgres:` block here once they move from manual spikes into the
-    # regular test matrix (docs/delivery/mvp-build-plan.md §8, workstreams W0/W2/W3).
+    # .NET CI runs on Linux regardless of developer OS. The execution-log tests use the
+    # PostgreSQL service below. Fault-injection harnesses still run outside this job.
     runs-on: ubuntu-latest
+    services:
+      postgres:
+        image: postgres:17-alpine
+        env:
+          POSTGRES_PASSWORD: agentos
+          POSTGRES_DB: agentos_spike
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd "pg_isready -U postgres"
+          --health-interval 2s
+          --health-timeout 5s
+          --health-retries 20
+    env:
+      AGENTOS_POSTGRES: Host=localhost;Port=5432;Username=postgres;Password=agentos;Database=agentos_spike
     steps:
       - uses: actions/checkout@v4
 
