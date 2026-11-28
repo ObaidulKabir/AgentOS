@@ -75,10 +75,12 @@ public sealed record CsmObjective(string Name, string Kind, IReadOnlyList<CsmWor
 
 public sealed record CsmInput(string Name, CsmTypeRef Type, string? DefaultValueSource);
 public sealed record CsmBudgetLimit(string Dimension, string LimitSource);
+public sealed record CsmRequires(string Kind, string Name, CsmTypeRef? Type);
 
 public sealed record ApplicationVersionCsm(
     string Id, string Name, IReadOnlyList<CsmInput> Inputs, IReadOnlyList<CsmBudgetLimit> BudgetLimits,
-    IReadOnlyList<CsmObjective> Objectives, IReadOnlyList<CsmReaction> Reactions, IReadOnlyList<CsmPolicy> Policies)
+    IReadOnlyList<CsmObjective> Objectives, IReadOnlyList<CsmReaction> Reactions, IReadOnlyList<CsmPolicy> Policies,
+    IReadOnlyList<CsmRequires> Requires)
     : CsmNode(Id, "application", Name);
 
 /// <summary>The compiled result of one module: every CSM node it declares, keyed by stable id.</summary>

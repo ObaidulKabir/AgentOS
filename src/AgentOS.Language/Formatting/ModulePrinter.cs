@@ -291,6 +291,10 @@ public static class ModulePrinter
             sb.AppendLine($"  output {o.Name}: {PrintTypeRef(o.Type)} = {ExprPrinter.Print(o.ValueRef)}");
         foreach (var c in app.Configs)
             sb.AppendLine($"  config {c.Name}: {PrintTypeRef(c.Type)}" + (c.DefaultValue is null ? "" : $" = {ExprPrinter.Print(c.DefaultValue)}"));
+        foreach (var r in app.Requires)
+            sb.AppendLine(r.Kind == RequiresKind.Role
+                ? $"  requires role {r.Name}"
+                : $"  requires source {r.Name}: {PrintTypeRef(r.Type!)}");
 
         if (app.Budget is not null)
         {

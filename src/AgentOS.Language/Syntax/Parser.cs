@@ -855,6 +855,7 @@ public sealed class Parser
         var objectives = new List<ObjectiveDecl>();
         var reactions = new List<ReactionDecl>();
         var policies = new List<PolicyDecl>();
+        var requires = new List<RequiresDecl>();
 
         while (!Is(SyntaxKind.CloseBrace) && !Is(SyntaxKind.EndOfFile))
         {
@@ -865,6 +866,9 @@ public sealed class Parser
                     break;
                 case SyntaxKind.PolicyKeyword:
                     policies.Add(ParsePolicy());
+                    break;
+                case SyntaxKind.RequiresKeyword:
+                    requires.Add(ParseRequiresDecl());
                     break;
                 case SyntaxKind.InputKeyword:
                     inputs.Add(ParseInputDecl());
@@ -886,14 +890,37 @@ public sealed class Parser
                     break;
                 default:
                     _diagnostics.ReportError("AOL2009",
-                        $"'{Current.Text}' is not a supported application member yet (context/requires are not implemented)", Current.Span);
+                        $"'{Current.Text}' is not a supported application member yet (context is not implemented)", Current.Span);
                     Advance();
                     break;
             }
         }
         Expect(SyntaxKind.CloseBrace, "to close the application body");
 
-        return new ApplicationDecl(name, inputs, outputs, configs, budget, spaces, objectives, reactions, policies, ConsumeDocCommentBefore(), SpanTo(start));
+        return new ApplicationDecl(name, inputs, outputs, configs, budget, spaces, objectives, reactions, policies, requires,
+            ConsumeDocCommentBefore(), SpanTo(start));
+    }
+
+    private RequiresDecl ParseRequiresDecl()
+    {
+        int start = Current.Span.Start;
+        Expect(SyntaxKind.RequiresKeyword, "");
+
+        if (Is(SyntaxKind.RoleKeyword))
+        {
+            Advance();
+            string roleName = Expect(SyntaxKind.Identifier, "as a role name").Text;
+            return new RequiresDecl(RequiresKind.Role, roleName, null, SpanTo(start));
+        }
+
+        string kindWord = Expect(SyntaxKind.Identifier, "after 'requires' (expected 'source' or 'role')").Text;
+        if (kindWord != "source")
+            _diagnostics.ReportError("AOL2024", $"Expected 'source' or 'role' after 'requires', found '{kindWord}'", Current.Span);
+
+        string name = Expect(SyntaxKind.Identifier, "as the required source's binding name").Text;
+        Expect(SyntaxKind.Colon, "after the binding name");
+        var type = ParseTypeRef();
+        return new RequiresDecl(RequiresKind.Source, name, type, SpanTo(start));
     }
 
     private InputDecl ParseInputDecl()

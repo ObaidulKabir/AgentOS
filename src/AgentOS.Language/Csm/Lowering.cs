@@ -132,8 +132,9 @@ public sealed class Lowering
             r.EventType, r.Where is null ? null : Slice(r.Where),
             r.Commands.Select(c => new CsmCommand(c.Kind, c.Args)).ToList())).ToList();
         var policies = app.Policies.Select(p => new CsmPolicy(p.Name, LowerRules(p.Rules))).ToList();
+        var requires = app.Requires.Select(r => new CsmRequires(r.Kind.ToString(), r.Name, r.Type is null ? null : LowerTypeRef(r.Type))).ToList();
 
-        return new ApplicationVersionCsm(Id(module, "application", app.Name), app.Name, inputs, budgetLimits, objectives, reactions, policies);
+        return new ApplicationVersionCsm(Id(module, "application", app.Name), app.Name, inputs, budgetLimits, objectives, reactions, policies, requires);
     }
 
     private CsmObjective LowerObjective(string module, ObjectiveDecl o)

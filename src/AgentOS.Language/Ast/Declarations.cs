@@ -126,8 +126,14 @@ public sealed record ReactionDecl(string EventType, Expr? Where, IReadOnlyList<C
 /// <summary><c>policy name { allow|deny|require approval ... [where expr] }</c> (Domain Model §11.2).</summary>
 public sealed record PolicyDecl(string Name, IReadOnlyList<AutonomyRule> Rules, TextSpan Span);
 
+public enum RequiresKind { Source, Role }
+
+/// <summary><c>requires source docs: DocumentStore</c> or <c>requires role editor</c> (AOL §4.7, Domain Model §3.3): an environment binding the application needs, resolved at deployment, not at compile time — only the name (and, for a source, its declared type) is checked here.</summary>
+public sealed record RequiresDecl(RequiresKind Kind, string Name, TypeRef? Type, TextSpan Span);
+
 public sealed record ApplicationDecl(
     string Name, IReadOnlyList<InputDecl> Inputs, IReadOnlyList<OutputDecl> Outputs,
     IReadOnlyList<ConfigDecl> Configs, BudgetDecl? Budget, IReadOnlyList<SpaceDecl> Spaces,
     IReadOnlyList<ObjectiveDecl> Objectives, IReadOnlyList<ReactionDecl> Reactions, IReadOnlyList<PolicyDecl> Policies,
+    IReadOnlyList<RequiresDecl> Requires,
     string? DocComment, TextSpan Span) : Declaration(DocComment, Span);

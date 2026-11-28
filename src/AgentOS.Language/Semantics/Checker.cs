@@ -44,6 +44,7 @@ public sealed class Checker
             }
         }
         CheckAllMatchExpressions();
+        CheckRemediationWaiverRoles();
     }
 
     private void CheckUnion(UnionDecl u)
@@ -353,10 +354,36 @@ public sealed class Checker
 
     private void CheckApplication(ApplicationDecl app)
     {
+        foreach (var r in app.Requires)
+            if (r.Type is not null) Binder.Resolve(r.Type);
+
         foreach (var objective in app.Objectives)
             CheckObjective(objective);
         foreach (var reaction in app.Reactions)
             CheckReaction(app, reaction);
+    }
+
+    /// <summary>
+    /// Cross-checks a contract's <c>request waiver from &lt;role&gt;</c> remediation step (AOL
+    /// §Appendix A) against roles actually declared via <c>requires role</c> (AOL §4.7).
+    /// Contracts are standalone module-level declarations any application can use, so this looks
+    /// across every application's declared roles, not just one. If the module declares no roles
+    /// at all, this is skipped — the feature is unused, not violated.
+    /// </summary>
+    private void CheckRemediationWaiverRoles()
+    {
+        var declaredRoles = _module.Declarations.OfType<ApplicationDecl>()
+            .SelectMany(a => a.Requires)
+            .Where(r => r.Kind == RequiresKind.Role)
+            .Select(r => r.Name)
+            .ToHashSet();
+        if (declaredRoles.Count == 0) return;
+
+        foreach (var contract in _module.Declarations.OfType<ContractDecl>())
+            foreach (var step in contract.Remediation)
+                if (step.Kind == "request waiver" && step.Role is { } role && !declaredRoles.Contains(role))
+                    _diagnostics.ReportWarning("AOL3031",
+                        $"Contract '{contract.Name}' requests a waiver from role '{role}', which no application declares via 'requires role'", step.Span);
     }
 
     /// <summary>Reaction commands must refer to things that exist (AOL §8.2): agents, their profiles, objectives, work items.</summary>

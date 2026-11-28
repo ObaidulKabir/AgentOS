@@ -104,6 +104,8 @@ contract BriefAcceptance(findings: ResearchFindings) for Brief {
 }
 
 application MarketBrief {
+  requires role editor
+
   input topic: Text
   input deadline: Duration = 30 min
 
