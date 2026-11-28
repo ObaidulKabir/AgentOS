@@ -142,6 +142,32 @@ public class CsmLoweringTests
     }
 
     [Fact]
+    public void CanonicalJson_PreservesDerivedNodeFields_NotJustIdKindName()
+    {
+        // Regression test: CompiledModule.Nodes is IReadOnlyList<CsmNode>, so a naive
+        // JsonSerializer.Serialize(module) call serializes each element by that DECLARED base
+        // type, silently dropping every derived node's own fields down to Id/Kind/Name alone.
+        // CanonicalJson.Serialize must serialize each node by its runtime type instead.
+        var json = CanonicalJson.Serialize(Compile(MarketBriefSource));
+        using var doc = System.Text.Json.JsonDocument.Parse(json);
+        var nodes = doc.RootElement.GetProperty("Nodes").EnumerateArray().ToList();
+
+        var capability = nodes.Single(n => n.GetProperty("Kind").GetString() == "capability"
+            && n.GetProperty("Name").GetString() == "GatherFindings");
+        Assert.True(capability.TryGetProperty("Parameters", out _), "capability JSON is missing 'Parameters' — only base CsmNode fields were serialized");
+        Assert.True(capability.TryGetProperty("ReturnType", out _));
+        Assert.True(capability.TryGetProperty("Effects", out _));
+
+        var agent = nodes.Single(n => n.GetProperty("Kind").GetString() == "agent" && n.GetProperty("Name").GetString() == "Researcher");
+        Assert.True(agent.TryGetProperty("ProvidesCapabilityIds", out var provides));
+        Assert.Equal("acme.research.brief/capability:GatherFindings", provides.EnumerateArray().Single().GetString());
+
+        var app = nodes.Single(n => n.GetProperty("Kind").GetString() == "application");
+        Assert.True(app.TryGetProperty("Objectives", out var objectives));
+        Assert.Equal(1, objectives.GetArrayLength());
+    }
+
+    [Fact]
     public void CanonicalJson_ContainsNoWhitespaceFormatting()
     {
         var json = CanonicalJson.Serialize(Compile("module m\ntype X { a: Int }"));

@@ -20,6 +20,7 @@
   </Folder>
   <Folder Name="/tests/">
     <Project Path="tests/AgentOS.ArchitectureTests/AgentOS.ArchitectureTests.csproj" />
+    <Project Path="tests/AgentOS.Cli.Tests/AgentOS.Cli.Tests.csproj" />
     <Project Path="tests/AgentOS.Language.Tests/AgentOS.Language.Tests.csproj" />
   </Folder>
 </Solution>

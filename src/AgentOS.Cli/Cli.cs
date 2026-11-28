@@ -1,0 +1,153 @@
+using AgentOS.Language.Ast;
+using AgentOS.Language.Csm;
+using AgentOS.Language.Diagnostics;
+using AgentOS.Language.Semantics;
+using AgentOS.Language.Syntax;
+
+namespace AgentOS.Cli;
+
+/// <summary>
+/// The <c>aos</c> CLI's actual logic (AOL §12.1), kept separate from <see cref="Program"/> so it
+/// can be tested in-process against <see cref="TextWriter"/>s instead of spawning a process.
+/// Implements <c>check</c> and <c>build</c> only so far; <c>fmt</c>, <c>test</c>,
+/// <c>run --local</c>, <c>publish</c>/<c>deploy</c> and <c>explain</c> are not implemented —
+/// `fmt` needs a pretty-printer this project doesn't have yet, and the rest need pieces
+/// (spec-test declarations, a runtime) that don't exist yet either.
+/// </summary>
+public static class Cli
+{
+    private const string Usage = """
+        aos: AgentOS CLI
+
+        Usage:
+          aos check <file.aol>              Parse and check a module; print diagnostics.
+          aos build <file.aol> [-o <path>]   Check, then lower to the CSM and print its
+                                             canonical JSON (to <path> if given, else stdout).
+          aos --help                        Show this message.
+
+        Not yet implemented: fmt, test, run --local, publish, deploy, explain.
+        """;
+
+    public static int Run(string[] args, TextWriter stdout, TextWriter stderr)
+    {
+        if (args.Length == 0)
+        {
+            stderr.WriteLine(Usage);
+            return 2;
+        }
+        if (args[0] is "--help" or "-h")
+        {
+            stdout.WriteLine(Usage);
+            return 0;
+        }
+
+        var rest = args[1..];
+        return args[0] switch
+        {
+            "check" => RunCheck(rest, stdout, stderr),
+            "build" => RunBuild(rest, stdout, stderr),
+            var other => Unknown(other, stderr),
+        };
+    }
+
+    private static int Unknown(string command, TextWriter stderr)
+    {
+        stderr.WriteLine($"aos: unknown command '{command}'");
+        stderr.WriteLine(Usage);
+        return 2;
+    }
+
+    private static int RunCheck(string[] args, TextWriter stdout, TextWriter stderr)
+    {
+        if (!TryReadSourceFile(args, stderr, out var path, out var source))
+            return path is null ? 2 : 3;
+
+        var (diagnostics, _, _) = CheckFile(path!, source!);
+        PrintDiagnostics(diagnostics, path!, stdout);
+        return diagnostics.HasErrors ? 1 : 0;
+    }
+
+    private static int RunBuild(string[] args, TextWriter stdout, TextWriter stderr)
+    {
+        string? outputPath = null;
+        var positional = new List<string>();
+        for (int i = 0; i < args.Length; i++)
+        {
+            if (args[i] == "-o")
+            {
+                if (i + 1 >= args.Length) { stderr.WriteLine("aos: -o needs a path"); return 2; }
+                outputPath = args[++i];
+            }
+            else positional.Add(args[i]);
+        }
+
+        if (!TryReadSourceFile(positional.ToArray(), stderr, out var path, out var source))
+            return path is null ? 2 : 3;
+
+        var (diagnostics, module, binder) = CheckFile(path!, source!);
+        PrintDiagnostics(diagnostics, path!, stderr);
+        if (diagnostics.HasErrors)
+        {
+            stderr.WriteLine("aos: build failed — fix the errors above");
+            return 1;
+        }
+
+        var compiled = Lowering.Lower(module!, binder!, source!);
+        var json = CanonicalJson.Serialize(compiled);
+
+        if (outputPath is null)
+        {
+            stdout.WriteLine(json);
+        }
+        else
+        {
+            File.WriteAllText(outputPath, json);
+            stderr.WriteLine($"aos: wrote {compiled.Nodes.Count} node(s) to {outputPath}");
+        }
+        return 0;
+    }
+
+    private static bool TryReadSourceFile(string[] args, TextWriter stderr, out string? path, out string? source)
+    {
+        path = null;
+        source = null;
+        if (args.Length != 1)
+        {
+            stderr.WriteLine("aos: expected exactly one file argument");
+            return false;
+        }
+        path = args[0];
+        if (!File.Exists(path))
+        {
+            stderr.WriteLine($"aos: file not found: {path}");
+            return false;
+        }
+        source = File.ReadAllText(path);
+        return true;
+    }
+
+    private static (DiagnosticBag Diagnostics, ModuleFile? Module, Binder? Binder) CheckFile(string path, string source)
+    {
+        var diagnostics = new DiagnosticBag();
+        var module = Parser.Parse(source, diagnostics);
+        var checker = new Checker(module, diagnostics);
+        checker.Check();
+        return (diagnostics, module, checker.Binder);
+    }
+
+    private static void PrintDiagnostics(DiagnosticBag diagnostics, string path, TextWriter writer)
+    {
+        foreach (var d in diagnostics.Diagnostics)
+        {
+            string severity = d.Severity switch
+            {
+                DiagnosticSeverity.Error => "error",
+                DiagnosticSeverity.Warning => "warning",
+                _ => "info",
+            };
+            writer.WriteLine($"{path}({d.Span.Line},{d.Span.Column}): {severity} {d.Code}: {d.Message}");
+        }
+        if (diagnostics.Diagnostics.Count == 0)
+            writer.WriteLine($"{path}: no diagnostics");
+    }
+}

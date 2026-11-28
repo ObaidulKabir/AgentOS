@@ -19,9 +19,25 @@ public static class CanonicalJson
 
     public static string Serialize(CompiledModule module)
     {
-        var node = JsonSerializer.SerializeToNode(module, SerializeOptions)
-            ?? throw new InvalidOperationException("Serializing a CompiledModule produced null");
-        var sorted = SortKeysRecursively(node);
+        // CompiledModule.Nodes is declared as IReadOnlyList<CsmNode>: serializing the module in
+        // one call would make System.Text.Json use that DECLARED base type for every element,
+        // silently dropping every derived node kind's own fields (Fields, Parameters, Objectives,
+        // ...) down to just Id/Kind/Name. Each node is serialized with its own runtime type
+        // instead, which is what actually captures what Lowering produced.
+        var nodesArray = new JsonArray();
+        foreach (var n in module.Nodes)
+        {
+            var nodeJson = JsonSerializer.SerializeToNode(n, n.GetType(), SerializeOptions)
+                ?? throw new InvalidOperationException($"Serializing node '{n.Id}' produced null");
+            nodesArray.Add(nodeJson);
+        }
+        var root = new JsonObject
+        {
+            ["ModuleName"] = module.ModuleName,
+            ["Nodes"] = nodesArray,
+        };
+
+        var sorted = SortKeysRecursively(root);
         return sorted.ToJsonString(new JsonSerializerOptions { WriteIndented = false });
     }
 

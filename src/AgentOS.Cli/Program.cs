@@ -1,7 +1,3 @@
-﻿// AgentOS CLI (aos) — placeholder scaffold.
-// Commands planned per docs/architecture/02-aol-language.md §12.1:
-//   check, fmt, test, build, run --local, publish, deploy, explain
-// Not yet implemented.
-
-Console.WriteLine("aos: AgentOS CLI (scaffold — no commands implemented yet)");
-return 0;
+﻿// AgentOS CLI (aos) entry point. Actual logic lives in Cli.cs, kept testable against plain
+// TextWriters instead of this process's real Console streams.
+return AgentOS.Cli.Cli.Run(args, Console.Out, Console.Error);
