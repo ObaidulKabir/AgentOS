@@ -1,0 +1,31 @@
+# Agent OS — Architecture Documentation
+
+Agent OS is a declarative, event-driven, objective-oriented operating environment for developing, executing, coordinating and governing intelligent applications.
+
+## Documents
+
+| # | Document | Status | Roadmap phase |
+|---|---|---|---|
+| 00 | [Architecture & Vision Charter](architecture/00-charter.md) | v1.0 — Foundational direction established | — |
+| 01 | [Domain Model Specification](architecture/01-domain-model.md) | v0.2 — All 11 core decisions locked | Phase 1 |
+| 02 | [AOL Language Architecture](architecture/02-aol-language.md) | v0.4 — 8 of 12 decisions locked | Phases 2–3 |
+| 03 | [Runtime Architecture](architecture/03-runtime.md) (kernel, AEE, state & event infrastructure) | v0.4 — 11 of 13 decisions locked; build-vs-adopt resolved | Phases 4–5 |
+| 04 | [Context OS Architecture](architecture/04-context-os.md) | v0.4 — 11 of 13 decisions locked | Phase 7 (MVP subset from Phase 4) |
+| 05 | [Intelligent Resource & Quality Architecture](architecture/05-resource-quality.md) (incl. ModelLattice integration) | v0.4 — All 13 core decisions locked | Phases 8–10 |
+| — | [Architecture Decision Records](architecture/decisions/README.md) | ADR-0001 to ADR-0036 accepted (0035, 0036 pending validation spikes) | — |
+
+## Delivery
+
+| Document | Status |
+|---|---|
+| [MVP Build Plan](delivery/mvp-build-plan.md) | v0.1 — Milestone M0 scaffolded 2026-11-28: repo, solution, CI, architecture tests and telemetry plumbing in place; both validation spikes run at toy scale and passing (see `spikes/`) |
+
+## Repository
+
+The codebase scaffold from the [MVP Build Plan](delivery/mvp-build-plan.md) §5 lives at the repository root: `src/` (project shells for every workstream), `tests/AgentOS.ArchitectureTests` (enforces the port-boundary rule below), `db/migrations` (convention, no runner yet), `infra/` (the disposable PostgreSQL compose file the spikes and future tests use), and `spikes/` (the two M0 validation spikes, each with its own `README.md`, `SPIKE-FINDINGS.md` and regenerable `REPORT.md`).
+
+## Conventions
+
+- Every normative section is marked **[LOCKED]**, **[PROPOSED]** or **[OPEN]**. Only an ADR can change a locked decision or lock a proposed one.
+- Later documents refine the charter and the domain model; they must not silently change them. Each document ends with an open-questions table and a traceability table back to the charter.
+- Diagrams use Mermaid so they stay in version control as text.
