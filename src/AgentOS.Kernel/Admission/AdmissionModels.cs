@@ -59,6 +59,7 @@ public static class AdmissionActions
 {
     public const string StartExecution = "execution.start";
     public const string CancelExecution = "execution.cancel";
+    public const string PublishArtifact = "artifact.publish";
 }
 
 public sealed class AdmissionCatalog

@@ -169,4 +169,46 @@ public class CliTests
             if (File.Exists(outPath)) File.Delete(outPath);
         }
     }
+
+    [Fact]
+    public void RunLocal_PublishesTheRecordedModelResponse()
+    {
+        var recording = Path.Combine(Path.GetTempPath(), $"aos-cli-test-rec-{Guid.NewGuid():N}.txt");
+        File.WriteAllText(recording, "a short summary");
+        const string source = """
+            module demo.summarize
+
+            capability Summarize(text: Text) -> Text {
+              effects none
+            }
+
+            agent Summarizer {
+              role "You summarize the input."
+              provides Summarize
+            }
+
+            application SummarizeOnce {
+              input text: Text
+
+              objective Produce achievement {
+                work summarize = Summarize(text) by Summarizer
+                outcome summary = summarize.output
+              }
+            }
+            """;
+        try
+        {
+            var (exitCode, stdout, stderr) = RunWithTempFile(
+                source, "run", "--local", "--offering", "pinned-1", "--input", "hello world", "--recording", recording);
+            Assert.Equal(0, exitCode);
+            Assert.Contains("offering pinned-1", stdout);
+            Assert.Contains("a short summary", stdout);
+            Assert.Contains("work summarize by Summarizer", stdout);
+            Assert.DoesNotContain("run failed", stderr);
+        }
+        finally
+        {
+            if (File.Exists(recording)) File.Delete(recording);
+        }
+    }
 }

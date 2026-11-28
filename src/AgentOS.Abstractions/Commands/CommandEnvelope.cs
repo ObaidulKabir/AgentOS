@@ -24,12 +24,14 @@ public static class CommandTypes
 {
     public const string StartExecution = "StartExecution";
     public const string CancelExecution = "CancelExecution";
+    public const string PublishArtifact = "PublishArtifact";
 }
 
 public static class EventTypes
 {
     public const string ExecutionStarted = "Execution.Started";
     public const string ExecutionCancelled = "Execution.Cancelled";
+    public const string ArtifactPublished = "Artifact.Published";
     public const string CommandRejected = "CommandRejected";
 }
 
@@ -39,6 +41,12 @@ public abstract record CommandPayload;
 public sealed record StartExecutionPayload(string ApplicationName) : CommandPayload;
 
 public sealed record CancelExecutionPayload(string Reason) : CommandPayload;
+
+/// <summary>
+/// Publishes the output of one work item. The offering id is the pinned model that produced
+/// <see cref="Content"/>; admission records it and does not call the model itself.
+/// </summary>
+public sealed record PublishArtifactPayload(string WorkItemName, string ArtifactType, string OfferingId, string Content) : CommandPayload;
 
 /// <summary>
 /// A request to change authoritative state (Domain Model §12.4). Carrying one of these does not
