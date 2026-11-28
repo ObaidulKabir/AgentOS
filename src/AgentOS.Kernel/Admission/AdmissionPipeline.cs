@@ -1,0 +1,397 @@
+using System.Text.Json;
+using AgentOS.Abstractions;
+using AgentOS.Kernel.State;
+
+namespace AgentOS.Kernel.Admission;
+
+/// <summary>
+/// The only way to change execution state (ADR-0004). Stages 1–5 and apply are enforced.
+/// Autonomy, policy and budget record a deferred pass so the stage list stays the real one;
+/// they start rejecting in M2. Approval routing is a no-op until a stage asks for approval.
+/// Admission never calls a model or another service.
+/// </summary>
+public sealed class AdmissionPipeline
+{
+    public const int MaxIdempotencyKeyLength = 256;
+    public const int MaxNameLength = 256;
+    public const int MaxReasonLength = 1024;
+    public const int MaxPayloadChars = 65_536;
+    public const int SupportedTypeVersion = 1;
+
+    private readonly IExecutionStore _store;
+    private readonly AdmissionCatalog _catalog;
+    private readonly TimeProvider _clock;
+    private readonly IEventIdGenerator _ids;
+
+    public AdmissionPipeline(IExecutionStore store, AdmissionCatalog catalog, TimeProvider? clock = null, IEventIdGenerator? ids = null)
+    {
+        _store = store ?? throw new ArgumentNullException(nameof(store));
+        _catalog = catalog ?? throw new ArgumentNullException(nameof(catalog));
+        _clock = clock ?? TimeProvider.System;
+        _ids = ids ?? new GuidEventIdGenerator();
+    }
+
+    public AdmissionResult Submit(CommandEnvelope command)
+    {
+        ArgumentNullException.ThrowIfNull(command);
+        using var activity = Telemetry.ActivitySource.StartActivity("kernel.admission");
+        activity?.SetTag("command.type", command.Type);
+        activity?.SetTag("tenant", command.Tenant.Value);
+
+        // Captured once. A lease loss after this point fails the commit closed.
+        var epoch = _store.Epoch;
+        var trace = new List<StageTrace>();
+
+        var earlier = Earlier(command);
+        if (earlier is not null)
+        {
+            return earlier;
+        }
+
+        if (!TryCheckEnvelope(command, out var problem))
+        {
+            return Reject(epoch, command, AdmissionStage.Envelope, problem.Rule, "invalid", problem.Message, trace, appendToExecution: false);
+        }
+
+        trace.Add(new StageTrace(AdmissionStage.Envelope, "envelope-valid", StageOutcome.Passed));
+        trace.Add(new StageTrace(AdmissionStage.Deduplication, "first-delivery", StageOutcome.Passed));
+
+        if (command.Issuer is null || !_catalog.IsKnown(command.Issuer.Id))
+        {
+            return Reject(epoch, command, AdmissionStage.Authentication, "issuer-unknown", "unauthenticated", "Issuer is not a known principal.", trace, appendToExecution: false);
+        }
+
+        trace.Add(new StageTrace(AdmissionStage.Authentication, "issuer-known", StageOutcome.Passed));
+
+        // Permission uses the catalog only. It must not read the execution, so a missing grant
+        // looks the same whether or not the target exists (ADR-0004: permission before state).
+        var action = ActionFor(command.Type);
+        if (!_catalog.HasGrant(command.Tenant, command.Issuer.Id, action))
+        {
+            return Reject(epoch, command, AdmissionStage.Permission, "no-grant", "forbidden", "Issuer has no grant for this action in this tenant.", trace, appendToExecution: false);
+        }
+
+        trace.Add(new StageTrace(AdmissionStage.Permission, "grant-matched", StageOutcome.Passed));
+
+        if (!TryCheckState(command, out var stateProblem))
+        {
+            return Reject(epoch, command, AdmissionStage.StateValidity, stateProblem.Rule, "conflict", stateProblem.Message, trace, appendToExecution: true);
+        }
+
+        trace.Add(new StageTrace(AdmissionStage.StateValidity, "state-allows", StageOutcome.Passed));
+        trace.Add(new StageTrace(AdmissionStage.Autonomy, "autonomy-deferred-until-m2", StageOutcome.Deferred));
+        trace.Add(new StageTrace(AdmissionStage.Policy, "policy-deferred-until-m2", StageOutcome.Deferred));
+        trace.Add(new StageTrace(AdmissionStage.Budget, "budget-deferred-until-m2", StageOutcome.Deferred));
+        trace.Add(new StageTrace(AdmissionStage.ApprovalRouting, "no-approval-required", StageOutcome.Passed));
+
+        return Apply(epoch, command, trace);
+    }
+
+    private AdmissionResult Apply(long epoch, CommandEnvelope command, List<StageTrace> trace)
+    {
+        var record = Remember(command, accepted: true, AdmissionStage.Apply, "applied", rejectionCode: null, "Admitted.");
+        CommitRequest request = command.Payload switch
+        {
+            StartExecutionPayload start => new CreateExecutionCommit(
+                command.Tenant,
+                command.ExecutionId,
+                record,
+                EventFor(command, EventTypes.ExecutionStarted, JsonSerializer.Serialize(new { applicationName = start.ApplicationName })),
+                start.ApplicationName),
+            CancelExecutionPayload cancel => new ApplyTransitionCommit(
+                command.Tenant,
+                command.ExecutionId,
+                record,
+                EventFor(command, EventTypes.ExecutionCancelled, JsonSerializer.Serialize(new { reason = cancel.Reason })),
+                ExecutionPhase.Cancelled,
+                command.ExpectedRevision ?? throw new InvalidOperationException("State stage requires a revision.")),
+            _ => throw new InvalidOperationException("Envelope stage should have rejected this payload."),
+        };
+
+        var outcome = _store.Commit(epoch, request);
+        return outcome.Kind switch
+        {
+            CommitOutcomeKind.Committed => Accepted(record, outcome.State, trace),
+            CommitOutcomeKind.Duplicate => FromRecord(outcome.Record!, command.ExecutionId),
+            CommitOutcomeKind.StaleEpoch => Stale(trace),
+            CommitOutcomeKind.Conflict => ConflictAtApply(trace),
+            _ => throw new InvalidOperationException($"Unexpected commit outcome {outcome.Kind}."),
+        };
+    }
+
+    private AdmissionResult? Earlier(CommandEnvelope command)
+    {
+        if (!command.Tenant.IsPresent || string.IsNullOrWhiteSpace(command.IdempotencyKey))
+        {
+            return null;
+        }
+
+        var existing = _store.FindIdempotency(command.Tenant, command.IdempotencyKey);
+        return existing is null ? null : FromRecord(existing, command.ExecutionId);
+    }
+
+    private AdmissionResult FromRecord(IdempotencyRecord record, ExecutionId? executionId = null)
+    {
+        ExecutionState? state = null;
+        if (record.Accepted && executionId is { } id)
+        {
+            state = _store.FindExecution(id);
+        }
+
+        return new AdmissionResult(
+            record.Accepted,
+            Duplicate: true,
+            record.DecidingStage,
+            record.Rule,
+            record.RejectionCode,
+            record.Message,
+            state,
+            [new StageTrace(AdmissionStage.Deduplication, "idempotency-key", StageOutcome.Passed)]);
+    }
+
+    private bool TryCheckEnvelope(CommandEnvelope command, out CheckProblem problem)
+    {
+        if (!command.Id.IsPresent || !command.Tenant.IsPresent || !command.ExecutionId.IsPresent || !command.CorrelationId.IsPresent)
+        {
+            problem = new CheckProblem("missing-identity", "Command id, tenant, execution id and correlation id are required.");
+            return false;
+        }
+
+        if (command.Issuer is null || !command.Issuer.Id.IsPresent || !Enum.IsDefined(command.Issuer.Origin))
+        {
+            problem = new CheckProblem("missing-issuer", "A command needs an issuer principal.");
+            return false;
+        }
+
+        if (string.IsNullOrWhiteSpace(command.IdempotencyKey) || command.IdempotencyKey.Length > MaxIdempotencyKeyLength)
+        {
+            problem = new CheckProblem("bad-idempotency-key", "Idempotency key must be 1 to 256 characters.");
+            return false;
+        }
+
+        if (command.TypeVersion != SupportedTypeVersion)
+        {
+            problem = new CheckProblem("unknown-type-version", $"Command type version {command.TypeVersion} is not supported.");
+            return false;
+        }
+
+        if (command.ExpectedRevision is < 0)
+        {
+            problem = new CheckProblem("negative-revision", "Expected revision cannot be negative.");
+            return false;
+        }
+
+        if (command.Target is null
+            || command.Target.Kind != SubjectKinds.Execution
+            || command.Target.Id != command.ExecutionId.Value)
+        {
+            problem = new CheckProblem("target-mismatch", "Target must be this command's execution.");
+            return false;
+        }
+
+        return PayloadMatches(command, out problem);
+    }
+
+    private static bool PayloadMatches(CommandEnvelope command, out CheckProblem problem)
+    {
+        switch (command.Type)
+        {
+            case CommandTypes.StartExecution when command.Payload is StartExecutionPayload start:
+                return CheckText(start.ApplicationName, "application-name", "Application name", MaxNameLength, out problem);
+            case CommandTypes.CancelExecution when command.Payload is CancelExecutionPayload cancel:
+                return CheckText(cancel.Reason, "reason", "Cancel reason", MaxReasonLength, out problem);
+            case CommandTypes.StartExecution:
+            case CommandTypes.CancelExecution:
+                problem = new CheckProblem("payload-type-mismatch", "Payload does not match the command type.");
+                return false;
+            default:
+                problem = new CheckProblem("unknown-command-type", $"Command type '{command.Type}' is not known.");
+                return false;
+        }
+    }
+
+    private static bool CheckText(string? value, string emptyRule, string label, int maxField, out CheckProblem problem)
+    {
+        if (string.IsNullOrWhiteSpace(value))
+        {
+            problem = new CheckProblem(emptyRule, $"{label} is required.");
+            return false;
+        }
+
+        if (value.Length > MaxPayloadChars)
+        {
+            problem = new CheckProblem("payload-too-large", $"{label} exceeds the {MaxPayloadChars} character payload limit.");
+            return false;
+        }
+
+        if (value.Length > maxField)
+        {
+            problem = new CheckProblem("field-too-long", $"{label} exceeds {maxField} characters.");
+            return false;
+        }
+
+        problem = default;
+        return true;
+    }
+
+    private bool TryCheckState(CommandEnvelope command, out CheckProblem problem)
+    {
+        // A row owned by another tenant is not visible. Cancel looks like a missing execution.
+        // Start still fails later as "already exists", and the message does not name the owner.
+        var row = _store.FindExecution(command.ExecutionId);
+        var visible = row is not null && row.Tenant == command.Tenant ? row : null;
+
+        switch (command.Payload)
+        {
+            case StartExecutionPayload when row is not null:
+                problem = new CheckProblem("execution-exists", "An execution with this id already exists.");
+                return false;
+            case StartExecutionPayload when command.ExpectedRevision is not null && command.ExpectedRevision != 0:
+                problem = new CheckProblem("revision-mismatch", "StartExecution expects no revision, or revision 0.");
+                return false;
+            case CancelExecutionPayload when visible is null:
+                problem = new CheckProblem("execution-missing", "Execution does not exist.");
+                return false;
+            case CancelExecutionPayload when visible.Phase != ExecutionPhase.Running:
+                problem = new CheckProblem("phase-disallows", "Execution is not running.");
+                return false;
+            case CancelExecutionPayload when command.ExpectedRevision is null:
+                problem = new CheckProblem("revision-required", "CancelExecution requires the expected revision.");
+                return false;
+            case CancelExecutionPayload when command.ExpectedRevision != visible.Revision:
+                problem = new CheckProblem("revision-mismatch", "Expected revision does not match the execution.");
+                return false;
+            default:
+                problem = default;
+                return true;
+        }
+    }
+
+    private AdmissionResult Reject(
+        long epoch,
+        CommandEnvelope command,
+        AdmissionStage stage,
+        string rule,
+        string code,
+        string message,
+        List<StageTrace> trace,
+        bool appendToExecution)
+    {
+        trace.Add(new StageTrace(stage, rule, StageOutcome.Rejected));
+        if (!CanRecord(command))
+        {
+            return new AdmissionResult(false, false, stage, rule, code, message, null, trace);
+        }
+
+        var record = Remember(command, accepted: false, stage, rule, code, message);
+        var outcome = _store.Commit(epoch, new RecordRejectionCommit(
+            command.Tenant,
+            command.ExecutionId,
+            record,
+            EventFor(command, EventTypes.CommandRejected, JsonSerializer.Serialize(new
+            {
+                commandId = command.Id.Value,
+                commandType = command.Type,
+                stage = stage.ToString(),
+                rule,
+                code,
+            })),
+            appendToExecution));
+
+        return outcome.Kind switch
+        {
+            CommitOutcomeKind.Committed => new AdmissionResult(
+                false,
+                false,
+                stage,
+                rule,
+                code,
+                message,
+                appendToExecution ? outcome.State : null,
+                trace),
+            CommitOutcomeKind.Duplicate => FromRecord(outcome.Record!, command.ExecutionId),
+            CommitOutcomeKind.StaleEpoch => Stale(trace),
+            CommitOutcomeKind.Conflict => ConflictAtApply(trace),
+            _ => throw new InvalidOperationException($"Unexpected commit outcome {outcome.Kind}."),
+        };
+    }
+
+    private static bool CanRecord(CommandEnvelope command) =>
+        command.Tenant.IsPresent
+        && command.ExecutionId.IsPresent
+        && command.Issuer is { Id.IsPresent: true }
+        && command.Target is not null
+        && !string.IsNullOrWhiteSpace(command.IdempotencyKey)
+        && command.IdempotencyKey.Length <= MaxIdempotencyKeyLength;
+
+    private AdmissionResult Accepted(IdempotencyRecord record, ExecutionState? state, List<StageTrace> trace)
+    {
+        trace.Add(new StageTrace(AdmissionStage.Apply, "applied", StageOutcome.Passed));
+        return new AdmissionResult(true, false, record.DecidingStage, record.Rule, null, record.Message, state, trace);
+    }
+
+    private static AdmissionResult Stale(List<StageTrace> trace)
+    {
+        trace.Add(new StageTrace(AdmissionStage.Apply, "stale-epoch", StageOutcome.Rejected));
+        return new AdmissionResult(
+            false,
+            false,
+            AdmissionStage.Apply,
+            "stale-epoch",
+            "conflict",
+            "The owning kernel epoch changed before the decision could commit.",
+            null,
+            trace);
+    }
+
+    private static AdmissionResult ConflictAtApply(List<StageTrace> trace)
+    {
+        trace.Add(new StageTrace(AdmissionStage.Apply, "concurrent-modification", StageOutcome.Rejected));
+        return new AdmissionResult(
+            false,
+            false,
+            AdmissionStage.Apply,
+            "concurrent-modification",
+            "conflict",
+            "Execution state changed before the command could commit. Retry it.",
+            null,
+            trace);
+    }
+
+    private static IdempotencyRecord Remember(
+        CommandEnvelope command,
+        bool accepted,
+        AdmissionStage stage,
+        string rule,
+        string? rejectionCode,
+        string message) =>
+        new(command.Tenant, command.IdempotencyKey, accepted, stage, rule, rejectionCode, message);
+
+    private PendingEvent EventFor(CommandEnvelope command, string type, string payloadJson)
+    {
+        if (command.Issuer is null || command.Target is null)
+        {
+            throw new InvalidOperationException("Cannot record an event for a command with no issuer or target.");
+        }
+
+        return new PendingEvent(
+            _ids.Next(),
+            type,
+            SupportedTypeVersion,
+            command.Target,
+            command.Issuer,
+            command.CorrelationId,
+            command.Id.Value,
+            payloadJson,
+            _clock.GetUtcNow());
+    }
+
+    private static string ActionFor(string type) => type switch
+    {
+        CommandTypes.StartExecution => AdmissionActions.StartExecution,
+        CommandTypes.CancelExecution => AdmissionActions.CancelExecution,
+        _ => type,
+    };
+
+    private readonly record struct CheckProblem(string Rule, string Message);
+}

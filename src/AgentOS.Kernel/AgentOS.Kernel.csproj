@@ -6,4 +6,8 @@
     <Nullable>enable</Nullable>
   </PropertyGroup>
 
+  <ItemGroup>
+    <ProjectReference Include="..\AgentOS.Abstractions\AgentOS.Abstractions.csproj" />
+  </ItemGroup>
+
 </Project>
