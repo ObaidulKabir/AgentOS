@@ -71,6 +71,14 @@ public sealed record CreateExecutionCommit(
     PendingEvent Event,
     string ApplicationName) : CommitRequest(Tenant, ExecutionId, Idempotency, Event);
 
+public sealed record PublishArtifactCommit(
+    TenantId Tenant,
+    ExecutionId ExecutionId,
+    IdempotencyRecord Idempotency,
+    PendingEvent Event,
+    long ExpectedRevision,
+    PublishedArtifact Artifact) : CommitRequest(Tenant, ExecutionId, Idempotency, Event);
+
 public sealed record ApplyTransitionCommit(
     TenantId Tenant,
     ExecutionId ExecutionId,

@@ -94,7 +94,7 @@ public sealed class InMemoryExecutionStore : IExecutionStore
                     }
 
                     var created = new ExecutionState(
-                        create.ExecutionId, create.Tenant, create.ApplicationName, ExecutionPhase.Running, Revision: 1);
+                        create.ExecutionId, create.Tenant, create.ApplicationName, ExecutionPhase.Running, Revision: 1, Artifacts: []);
                     AppendExecution(created, create.Event, sequence: 1);
                     _executions[created.Id] = created;
                     _idempotency[idemKey] = create.Idempotency;
@@ -114,6 +114,26 @@ public sealed class InMemoryExecutionStore : IExecutionStore
                     _executions[next.Id] = next;
                     _idempotency[idemKey] = apply.Idempotency;
                     return new CommitOutcome(CommitOutcomeKind.Committed, apply.Idempotency, next);
+
+                case PublishArtifactCommit publish:
+                    if (!_executions.TryGetValue(publish.ExecutionId, out var publishing)
+                        || publishing.Tenant != publish.Tenant
+                        || publishing.Revision != publish.ExpectedRevision
+                        || publishing.Phase != ExecutionPhase.Running
+                        || publishing.Artifacts.Any(a => a.WorkItemName == publish.Artifact.WorkItemName))
+                    {
+                        return new CommitOutcome(CommitOutcomeKind.Conflict, null, null);
+                    }
+
+                    var published = publishing with
+                    {
+                        Artifacts = publishing.Artifacts.Append(publish.Artifact).ToArray(),
+                        Revision = publishing.Revision + 1,
+                    };
+                    AppendExecution(published, publish.Event, published.Revision);
+                    _executions[published.Id] = published;
+                    _idempotency[idemKey] = publish.Idempotency;
+                    return new CommitOutcome(CommitOutcomeKind.Committed, publish.Idempotency, published);
 
                 case RecordRejectionCommit rejection:
                     ExecutionState? state = null;

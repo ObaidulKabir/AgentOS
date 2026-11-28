@@ -6,4 +6,9 @@
     <Nullable>enable</Nullable>
   </PropertyGroup>
 
+  <ItemGroup>
+    <ProjectReference Include="..\AgentOS.Gateways\AgentOS.Gateways.csproj" />
+    <ProjectReference Include="..\AgentOS.Kernel\AgentOS.Kernel.csproj" />
+  </ItemGroup>
+
 </Project>

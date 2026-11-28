@@ -7,12 +7,16 @@ namespace AgentOS.Kernel.State;
 /// the latest event in this execution's stream, so a command's expected revision and the event
 /// order cannot drift apart (ADR-0003).
 /// </summary>
+/// <summary>One immutable output of a work item, recorded with the offering that produced it.</summary>
+public sealed record PublishedArtifact(string WorkItemName, string ArtifactType, string OfferingId, string Content);
+
 public sealed record ExecutionState(
     ExecutionId Id,
     TenantId Tenant,
     string ApplicationName,
     ExecutionPhase Phase,
-    long Revision);
+    long Revision,
+    IReadOnlyList<PublishedArtifact> Artifacts);
 
 public enum ExecutionPhase
 {
