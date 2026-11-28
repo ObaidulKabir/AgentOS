@@ -35,6 +35,7 @@ public sealed class Lowering
                 ContractDecl c => lowering.LowerContract(module.ModuleName, c),
                 EvaluatorDecl e => lowering.LowerEvaluator(module.ModuleName, e),
                 ApplicationDecl a => lowering.LowerApplication(module.ModuleName, a),
+                TestDecl => null, // AOL §12.3: tests are excluded from the deployed package, not lowered
                 _ => null, // UnsupportedDecl and anything else the parser could not build
             };
             if (node is not null) nodes.Add(node);

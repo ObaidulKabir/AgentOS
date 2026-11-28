@@ -143,6 +143,7 @@ public sealed class Parser
             SyntaxKind.ContractKeyword => ParseContractDecl(isPublic),
             SyntaxKind.EvaluatorKeyword => ParseEvaluatorDecl(isPublic),
             SyntaxKind.ApplicationKeyword => ParseApplicationDecl(isPublic),
+            SyntaxKind.TestKeyword => ParseTestDecl(),
             _ => UnrecognizedDeclaration(),
         };
     }
@@ -1006,6 +1007,49 @@ public sealed class Parser
         }
 
         return new WorkDecl(name, capability, args, assignee, after, accept, SpanTo(start));
+    }
+
+    // ----- test (spec tests) -----
+
+    private TestDecl ParseTestDecl()
+    {
+        int start = Current.Span.Start;
+        Expect(SyntaxKind.TestKeyword, "");
+        string description = Expect(SyntaxKind.StringLiteral, "as the test's description").Value as string ?? "";
+        Expect(SyntaxKind.OpenBrace, "to start the test body");
+
+        var givens = new List<GivenStmt>();
+        var expects = new List<ExpectStmt>();
+        while (!Is(SyntaxKind.CloseBrace) && !Is(SyntaxKind.EndOfFile))
+        {
+            if (Is(SyntaxKind.GivenKeyword))
+                givens.Add(ParseGiven());
+            else if (Is(SyntaxKind.ExpectKeyword))
+            {
+                int eStart = Current.Span.Start;
+                Advance();
+                expects.Add(new ExpectStmt(ParseExpression(), SpanTo(eStart)));
+            }
+            else
+            {
+                _diagnostics.ReportError("AOL2022", $"'{Current.Text}' is not supported in a test body (expected 'given' or 'expect')", Current.Span);
+                Advance();
+            }
+        }
+        Expect(SyntaxKind.CloseBrace, "to close the test body");
+        return new TestDecl(description, givens, expects, SpanTo(start));
+    }
+
+    private GivenStmt ParseGiven()
+    {
+        int start = Current.Span.Start;
+        Expect(SyntaxKind.GivenKeyword, "");
+        string name = Expect(SyntaxKind.Identifier, "as the given's name").Text;
+        TypeRef? type = null;
+        if (Is(SyntaxKind.Colon)) { Advance(); type = ParseTypeRef(); }
+        Expect(SyntaxKind.Equals, "after a given's name (and optional type)");
+        var value = ParseExpression();
+        return new GivenStmt(name, type, value, SpanTo(start));
     }
 
     // ----- expressions (AOL §6, CEL-shaped) -----

@@ -68,6 +68,23 @@ public sealed record EvaluatorDecl(
     EvaluatorKind Kind, string? Host, string? Implementation, EffectClass Effects,
     Expr? Rubric, ModelBinding? Model, string? DocComment, TextSpan Span) : Declaration(DocComment, Span);
 
+/// <summary><c>given name [: Type] = expr</c> inside a <c>test</c> block (AOL §12.3).</summary>
+public sealed record GivenStmt(string Name, TypeRef? Type, Expr Value, TextSpan Span);
+
+/// <summary><c>expect &lt;boolean expr&gt;</c> inside a <c>test</c> block.</summary>
+public sealed record ExpectStmt(Expr Condition, TextSpan Span);
+
+/// <summary>
+/// A specification test (AOL §12.3). Scope of this implementation: <c>given</c> bindings
+/// (including <c>fixture("path.json")</c>, resolved by the test runner, not this AST) and plain
+/// boolean <c>expect</c> assertions evaluated by <see cref="Evaluation.Evaluator"/>. The fuller
+/// spec's <c>expect X on Y fails require Z</c> form, which would call a declared evaluator or
+/// contract by name, is not implemented: declared <c>evaluator</c>/<c>capability</c> names are
+/// external (model-judged or host-implemented) and this evaluator cannot invoke them.
+/// </summary>
+public sealed record TestDecl(string Description, IReadOnlyList<GivenStmt> Givens, IReadOnlyList<ExpectStmt> Expects, TextSpan Span)
+    : Declaration(null, Span);
+
 public sealed record InputDecl(string Name, TypeRef Type, Expr? DefaultValue, TextSpan Span);
 public sealed record OutputDecl(string Name, TypeRef Type, Expr ValueRef, TextSpan Span);
 public sealed record ConfigDecl(string Name, TypeRef Type, Expr? DefaultValue, TextSpan Span);

@@ -45,6 +45,7 @@ public static class ModulePrinter
         AgentDecl a => PrintAgent(a),
         ContractDecl c => PrintContract(c),
         EvaluatorDecl e => PrintEvaluator(e),
+        TestDecl t => PrintTest(t),
         ApplicationDecl a => PrintApplication(a),
         _ => throw new NotSupportedException($"Cannot print declaration {decl.GetType().Name}"),
     };
@@ -89,6 +90,18 @@ public static class ModulePrinter
         var parameters = string.Join(", ", c.Parameters.Select(p =>
             $"{p.Name}: {PrintTypeRef(p.Type)}" + (p.DefaultValue is null ? "" : $" = {ExprPrinter.Print(p.DefaultValue)}")));
         return $"{Vis(c.IsPublic)}capability {c.Name}({parameters}) -> {PrintTypeRef(c.ReturnType)} {{\n  effects {PrintEffect(c.Effects)}\n}}\n";
+    }
+
+    private static string PrintTest(TestDecl t)
+    {
+        var sb = new StringBuilder();
+        sb.AppendLine($"test {ExprPrinter.Quote(t.Description)} {{");
+        foreach (var g in t.Givens)
+            sb.AppendLine($"  given {g.Name}" + (g.Type is null ? "" : $": {PrintTypeRef(g.Type)}") + $" = {ExprPrinter.Print(g.Value)}");
+        foreach (var e in t.Expects)
+            sb.AppendLine($"  expect {ExprPrinter.Print(e.Condition)}");
+        sb.AppendLine("}");
+        return sb.ToString();
     }
 
     private static string PrintEvaluator(EvaluatorDecl e)

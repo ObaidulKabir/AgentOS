@@ -115,6 +115,25 @@ public class CliTests
     }
 
     [Fact]
+    public void Test_RunsDeclaredTestsAndReportsPassFail()
+    {
+        var (exitCode, stdout, _) = RunWithTempFile(
+            "module m\ntest \"ok\" { expect 1 + 1 == 2 }\ntest \"bad\" { expect 1 == 2 }", "test");
+        Assert.Equal(1, exitCode);
+        Assert.Contains("[PASS] ok", stdout);
+        Assert.Contains("[FAIL] bad", stdout);
+        Assert.Contains("1/2 passed", stdout);
+    }
+
+    [Fact]
+    public void Test_OnModuleWithNoTests_ReportsSoAndReturnsZero()
+    {
+        var (exitCode, stdout, _) = RunWithTempFile(CleanSource, "test");
+        Assert.Equal(0, exitCode);
+        Assert.Contains("no test declarations found", stdout);
+    }
+
+    [Fact]
     public void Build_OnCleanModule_PrintsCanonicalJsonToStdout()
     {
         var (exitCode, stdout, _) = RunWithTempFile(CleanSource, "build");

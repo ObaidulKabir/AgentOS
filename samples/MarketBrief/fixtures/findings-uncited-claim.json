@@ -1,0 +1,8 @@
+{
+  "topic": "quantum computing market",
+  "claims": [
+    { "statement": "The market grew 40% in 2026.", "sources": ["https://example.com/a"], "confidence": 0.9 },
+    { "statement": "An uncited, unverifiable assertion.", "sources": [], "confidence": 0.5 },
+    { "statement": "Enterprise adoption remains early-stage.", "sources": ["https://example.com/c"], "confidence": 0.7 }
+  ]
+}

@@ -1,6 +1,5 @@
 /// Two agents research a topic and write a cited market brief (AOL §2's running example),
-/// trimmed to exactly the subset src/AgentOS.Language parses and checks today: no trait,
-/// context or test declarations yet — see
+/// trimmed to exactly the subset src/AgentOS.Language parses and checks today: no trait or context declarations yet — see
 /// src/AgentOS.Language/Syntax/Parser.cs's doc comment for the full list of what's covered.
 module acme.research.brief
 
@@ -128,4 +127,23 @@ application MarketBrief {
   on Budget.ThresholdReached where event.scope == execution {
     switch Writer to profile fast
   }
+}
+
+
+// These exercise the refinements declared above (size(sources) >= 1, size(claims) in 3..50)
+// against real fixture data, using aos test's evaluator - not a declared evaluator/capability
+// call, which this evaluator cannot invoke (CitationCoverage etc. are external).
+test "well-formed findings satisfy the claim-count refinement" {
+  given findings = fixture("fixtures/findings-ok.json")
+  expect size(findings.claims) in 3..50
+}
+
+test "every claim in well-formed findings has at least one source" {
+  given findings = fixture("fixtures/findings-ok.json")
+  expect findings.claims.all(c, size(c.sources) >= 1)
+}
+
+test "findings with an uncited claim fail the source-citation check" {
+  given findings = fixture("fixtures/findings-uncited-claim.json")
+  expect !findings.claims.all(c, size(c.sources) >= 1)
 }

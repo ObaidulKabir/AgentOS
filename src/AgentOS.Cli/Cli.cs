@@ -1,6 +1,7 @@
 using AgentOS.Language.Ast;
 using AgentOS.Language.Csm;
 using AgentOS.Language.Diagnostics;
+using AgentOS.Language.Evaluation;
 using AgentOS.Language.Formatting;
 using AgentOS.Language.Semantics;
 using AgentOS.Language.Syntax;
@@ -10,10 +11,9 @@ namespace AgentOS.Cli;
 /// <summary>
 /// The <c>aos</c> CLI's actual logic (AOL §12.1), kept separate from <see cref="Program"/> so it
 /// can be tested in-process against <see cref="TextWriter"/>s instead of spawning a process.
-/// Implements <c>check</c> and <c>build</c> only so far; <c>fmt</c>, <c>test</c>,
-/// <c>run --local</c>, <c>publish</c>/<c>deploy</c> and <c>explain</c> are not implemented —
-/// `fmt` needs a pretty-printer this project doesn't have yet, and the rest need pieces
-/// (spec-test declarations, a runtime) that don't exist yet either.
+/// Implements <c>check</c>, <c>build</c>, <c>fmt</c> and <c>test</c>; <c>run --local</c>,
+/// <c>publish</c>/<c>deploy</c> and <c>explain</c> are not implemented — those need a runtime,
+/// which doesn't exist yet.
 /// </summary>
 public static class Cli
 {
@@ -25,9 +25,10 @@ public static class Cli
           aos build <file.aol> [-o <path>]   Check, then lower to the CSM and print its
                                              canonical JSON (to <path> if given, else stdout).
           aos fmt <file.aol> [-o <path>]     Print the canonical form of a module (parse-only).
+          aos test <file.aol>                Check, then run the module's 'test' declarations.
           aos --help                        Show this message.
 
-        Not yet implemented: test, run --local, publish, deploy, explain.
+        Not yet implemented: run --local, publish, deploy, explain.
         """;
 
     public static int Run(string[] args, TextWriter stdout, TextWriter stderr)
@@ -49,6 +50,7 @@ public static class Cli
             "check" => RunCheck(rest, stdout, stderr),
             "build" => RunBuild(rest, stdout, stderr),
             "fmt" => RunFmt(rest, stdout, stderr),
+            "test" => RunTest(rest, stdout, stderr),
             var other => Unknown(other, stderr),
         };
     }
@@ -108,6 +110,37 @@ public static class Cli
             stderr.WriteLine($"aos: wrote {compiled.Nodes.Count} node(s) to {outputPath}");
         }
         return 0;
+    }
+
+    private static int RunTest(string[] args, TextWriter stdout, TextWriter stderr)
+    {
+        if (!TryReadSourceFile(args, stderr, out var path, out var source))
+            return path is null ? 2 : 3;
+
+        var (diagnostics, module, _) = CheckFile(path!, source!);
+        PrintDiagnostics(diagnostics, path!, stderr);
+        if (diagnostics.HasErrors)
+        {
+            stderr.WriteLine("aos: cannot run tests — fix the errors above");
+            return 1;
+        }
+
+        var directory = Path.GetDirectoryName(Path.GetFullPath(path!)) ?? ".";
+        var results = TestRunner.Run(module!, directory);
+        if (results.Count == 0)
+        {
+            stdout.WriteLine("aos: no test declarations found");
+            return 0;
+        }
+
+        int failed = 0;
+        foreach (var r in results)
+        {
+            stdout.WriteLine($"[{(r.Passed ? "PASS" : "FAIL")}] {r.Description}" + (r.FailureReason is null ? "" : $": {r.FailureReason}"));
+            if (!r.Passed) failed++;
+        }
+        stdout.WriteLine($"{results.Count - failed}/{results.Count} passed");
+        return failed == 0 ? 0 : 1;
     }
 
     /// <summary>Prints the canonical form of a module. Parse-only (no semantic check), so it works on files with checker errors, but refuses files that don't parse.</summary>

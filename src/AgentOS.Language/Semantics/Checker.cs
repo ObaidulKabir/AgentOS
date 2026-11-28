@@ -37,6 +37,7 @@ public sealed class Checker
                 case AgentDecl a: CheckAgent(a); break;
                 case ContractDecl c: CheckContract(c); break;
                 case EvaluatorDecl e: CheckEvaluator(e); break;
+                case TestDecl t: CheckTestDecl(t); break;
                 case ApplicationDecl a: CheckApplication(a); break;
             }
         }
@@ -67,6 +68,17 @@ public sealed class Checker
         foreach (var criterion in c.Criteria)
             foreach (var (name, call) in ExprWalker.CollectPlainCalls(criterion.Check))
                 CheckCriterionCall(c, name, call, criterion);
+    }
+
+    /// <summary>
+    /// Only resolves declared given-types here; a given's value and every expect are not
+    /// evaluated at check time (checking must stay bounded-cost and IO-free — AOL §6.1,
+    /// ADR-0004 — but <c>fixture(...)</c> reads a file and belongs to the test runner, not here).
+    /// </summary>
+    private void CheckTestDecl(TestDecl t)
+    {
+        foreach (var given in t.Givens)
+            if (given.Type is not null) Binder.Resolve(given.Type);
     }
 
     private void CheckEvaluator(EvaluatorDecl e)
