@@ -26,6 +26,11 @@ public sealed record ArtifactTypeCsm(string Id, string Name, IReadOnlyList<CsmFi
 public sealed record EnumTypeCsm(string Id, string Name, IReadOnlyList<string> Members)
     : CsmNode(Id, "enum", Name);
 
+public sealed record CsmUnionCase(string Name, IReadOnlyList<CsmField> Fields);
+
+public sealed record UnionTypeCsm(string Id, string Name, IReadOnlyList<CsmUnionCase> Cases)
+    : CsmNode(Id, "union", Name);
+
 public sealed record CsmParameter(string Name, CsmTypeRef Type);
 
 public sealed record CapabilityCsm(

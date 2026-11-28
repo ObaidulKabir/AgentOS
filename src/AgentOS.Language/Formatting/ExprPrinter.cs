@@ -36,14 +36,18 @@ public static class ExprPrinter
         RangeExpr e => $"{Atom(e.Low)}..{Atom(e.High)}",
         TernaryExpr e => $"{Atom(e.Condition)} ? {Atom(e.WhenTrue)} : {Atom(e.WhenFalse)}",
         CoalesceExpr e => $"{Atom(e.Left)} ?? {Atom(e.Right)}",
+        MatchExpr e => $"match {Atom(e.Subject)} {{ {string.Join(", ", e.Arms.Select(PrintArm))} }}",
         _ => throw new NotSupportedException($"Cannot print {expr.GetType().Name}"),
     };
 
     /// <summary>Prints a child expression, parenthesized if it is compound.</summary>
     private static string Atom(Expr e) =>
-        e is BinaryExpr or UnaryExpr or TernaryExpr or CoalesceExpr or RangeExpr
+        e is BinaryExpr or UnaryExpr or TernaryExpr or CoalesceExpr or RangeExpr or MatchExpr
             ? "(" + Print(e) + ")"
             : Print(e);
+
+    private static string PrintArm(MatchArm arm) =>
+        $"{arm.CaseName}" + (arm.Bindings.Count == 0 ? "" : $"({string.Join(", ", arm.Bindings)})") + $" -> {Print(arm.Body)}";
 
     internal static string OperatorText(BinaryOperator op) => op switch
     {

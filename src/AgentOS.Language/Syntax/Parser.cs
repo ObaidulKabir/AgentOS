@@ -138,6 +138,7 @@ public sealed class Parser
             SyntaxKind.TypeKeyword => ParseTypeDecl(isPublic),
             SyntaxKind.ArtifactKeyword => ParseArtifactDecl(isPublic),
             SyntaxKind.EnumKeyword => ParseEnumDecl(isPublic),
+            SyntaxKind.UnionKeyword => ParseUnionDecl(isPublic),
             SyntaxKind.CapabilityKeyword => ParseCapabilityDecl(isPublic),
             SyntaxKind.AgentKeyword => ParseAgentDecl(isPublic),
             SyntaxKind.TraitKeyword => ParseTraitDecl(),
@@ -221,6 +222,43 @@ public sealed class Parser
         }
         Expect(SyntaxKind.CloseBrace, "to close the enum body");
         return new EnumDecl(isPublic, name, members, ConsumeDocCommentBefore(), SpanTo(start));
+    }
+
+    private UnionDecl ParseUnionDecl(bool isPublic)
+    {
+        int start = Current.Span.Start;
+        Expect(SyntaxKind.UnionKeyword, "");
+        string name = Expect(SyntaxKind.Identifier, "as union name").Text;
+        Expect(SyntaxKind.OpenBrace, "to start the union body");
+        var cases = new List<UnionCase>();
+        while (!Is(SyntaxKind.CloseBrace) && !Is(SyntaxKind.EndOfFile))
+        {
+            string caseName = Expect(SyntaxKind.Identifier, "as a union case name").Text;
+            var fields = new List<FieldDecl>();
+            if (Is(SyntaxKind.OpenParen))
+            {
+                Advance();
+                if (!Is(SyntaxKind.CloseParen))
+                {
+                    fields.Add(ParseUnionCaseField());
+                    while (Is(SyntaxKind.Comma)) { Advance(); fields.Add(ParseUnionCaseField()); }
+                }
+                Expect(SyntaxKind.CloseParen, "to close the union case's fields");
+            }
+            cases.Add(new UnionCase(caseName, fields));
+            if (Is(SyntaxKind.Comma)) Advance();
+        }
+        Expect(SyntaxKind.CloseBrace, "to close the union body");
+        return new UnionDecl(isPublic, name, cases, ConsumeDocCommentBefore(), SpanTo(start));
+    }
+
+    private FieldDecl ParseUnionCaseField()
+    {
+        int start = Current.Span.Start;
+        string name = Expect(SyntaxKind.Identifier, "as a union case field name").Text;
+        Expect(SyntaxKind.Colon, "after a union case field name");
+        var type = ParseTypeRef();
+        return new FieldDecl(name, type, null, SpanTo(start));
     }
 
     // ----- type references -----
@@ -1265,6 +1303,40 @@ public sealed class Parser
         return Current.Text;
     }
 
+    private MatchExpr ParseMatchExpr(int start)
+    {
+        Expect(SyntaxKind.MatchKeyword, "");
+        var subject = ParseExpression();
+        Expect(SyntaxKind.OpenBrace, "to start a match's arms");
+        var arms = new List<MatchArm>();
+        if (!Is(SyntaxKind.CloseBrace))
+        {
+            arms.Add(ParseMatchArm());
+            while (Is(SyntaxKind.Comma)) { Advance(); arms.Add(ParseMatchArm()); }
+        }
+        Expect(SyntaxKind.CloseBrace, "to close a match's arms");
+        return new MatchExpr(subject, arms, SpanTo(start));
+    }
+
+    private MatchArm ParseMatchArm()
+    {
+        string caseName = Expect(SyntaxKind.Identifier, "as a match arm's case name").Text;
+        var bindings = new List<string>();
+        if (Is(SyntaxKind.OpenParen))
+        {
+            Advance();
+            if (!Is(SyntaxKind.CloseParen))
+            {
+                bindings.Add(Expect(SyntaxKind.Identifier, "as a binding name").Text);
+                while (Is(SyntaxKind.Comma)) { Advance(); bindings.Add(Expect(SyntaxKind.Identifier, "as a binding name").Text); }
+            }
+            Expect(SyntaxKind.CloseParen, "to close a match arm's bindings");
+        }
+        Expect(SyntaxKind.Arrow, "after a match arm's case (expected '->')");
+        var body = ParseExpression();
+        return new MatchArm(caseName, bindings, body);
+    }
+
     private List<Expr> ParseArgumentList()
     {
         var args = new List<Expr>();
@@ -1287,6 +1359,8 @@ public sealed class Parser
                 Expect(SyntaxKind.CloseParen, "to close a parenthesized expression");
                 return inner;
             }
+            case SyntaxKind.MatchKeyword:
+                return ParseMatchExpr(start);
             case SyntaxKind.OpenBracket:
             {
                 Advance();

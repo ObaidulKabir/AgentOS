@@ -41,6 +41,7 @@ public static class ModulePrinter
         TypeDecl t => PrintType(t),
         ArtifactDecl a => PrintArtifact(a),
         EnumDecl e => $"{Vis(e.IsPublic)}enum {e.Name} {{ {string.Join(", ", e.Members)} }}\n",
+        UnionDecl u => PrintUnion(u),
         CapabilityDecl c => PrintCapability(c),
         AgentDecl a => PrintAgent(a),
         ContractDecl c => PrintContract(c),
@@ -75,6 +76,14 @@ public static class ModulePrinter
 
     private static string PrintArtifact(ArtifactDecl a) =>
         $"{Vis(a.IsPublic)}artifact {a.Name} {{\n{string.Join("", a.Fields.Select(f => PrintField(f) + "\n"))}}}\n";
+
+    private static string PrintUnion(UnionDecl u)
+    {
+        string PrintCase(UnionCase c) => c.Fields.Count == 0
+            ? c.Name
+            : $"{c.Name}({string.Join(", ", c.Fields.Select(f => $"{f.Name}: {PrintTypeRef(f.Type)}"))})";
+        return $"{Vis(u.IsPublic)}union {u.Name} {{ {string.Join(", ", u.Cases.Select(PrintCase))} }}\n";
+    }
 
     private static string PrintEffect(EffectClass e) => e switch
     {

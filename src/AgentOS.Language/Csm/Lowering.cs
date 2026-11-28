@@ -30,6 +30,7 @@ public sealed class Lowering
                 TypeDecl t => lowering.LowerType(module.ModuleName, t),
                 ArtifactDecl a => lowering.LowerArtifact(module.ModuleName, a),
                 EnumDecl e => lowering.LowerEnum(module.ModuleName, e),
+                UnionDecl u => lowering.LowerUnion(module.ModuleName, u),
                 CapabilityDecl c => lowering.LowerCapability(module.ModuleName, c),
                 AgentDecl a => lowering.LowerAgent(module.ModuleName, a),
                 ContractDecl c => lowering.LowerContract(module.ModuleName, c),
@@ -66,6 +67,10 @@ public sealed class Lowering
 
     private EnumTypeCsm LowerEnum(string module, EnumDecl e) => new(
         Id(module, "enum", e.Name), e.Name, e.Members);
+
+    private UnionTypeCsm LowerUnion(string module, UnionDecl u) => new(
+        Id(module, "union", u.Name), u.Name,
+        u.Cases.Select(c => new CsmUnionCase(c.Name, c.Fields.Select(LowerField).ToList())).ToList());
 
     private CapabilityCsm LowerCapability(string module, CapabilityDecl c) => new(
         Id(module, "capability", c.Name), c.Name,

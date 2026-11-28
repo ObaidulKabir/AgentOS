@@ -46,3 +46,9 @@ public sealed record RangeExpr(Expr Low, Expr High, TextSpan Span) : Expr(Span);
 public sealed record TernaryExpr(Expr Condition, Expr WhenTrue, Expr WhenFalse, TextSpan Span) : Expr(Span);
 
 public sealed record CoalesceExpr(Expr Left, Expr Right, TextSpan Span) : Expr(Span);
+
+/// <summary>One <c>CaseName [(binding, ...)] -&gt; body</c> arm of a <see cref="MatchExpr"/> (AOL §5.4).</summary>
+public sealed record MatchArm(string CaseName, IReadOnlyList<string> Bindings, Expr Body);
+
+/// <summary><c>match subject { Case1 -&gt; expr1, Case2(x) -&gt; expr2, ... }</c>. Arms must be exhaustive over the matched union (AOL §5.4) — checked by name against declared <c>union</c>s, not by full type inference; see <see cref="Semantics.Checker"/>.</summary>
+public sealed record MatchExpr(Expr Subject, IReadOnlyList<MatchArm> Arms, TextSpan Span) : Expr(Span);

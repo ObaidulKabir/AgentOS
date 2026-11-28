@@ -24,6 +24,13 @@ public sealed record ArtifactDecl(bool IsPublic, string Name, IReadOnlyList<Fiel
 public sealed record EnumDecl(bool IsPublic, string Name, IReadOnlyList<string> Members, string? DocComment, TextSpan Span)
     : Declaration(DocComment, Span);
 
+/// <summary>One case of a <see cref="UnionDecl"/>: a bare tag (<c>Approved</c>) or one with fields (<c>Rejected(reason: Text)</c>).</summary>
+public sealed record UnionCase(string Name, IReadOnlyList<FieldDecl> Fields);
+
+/// <summary><c>union Name { Case1, Case2(field: Type) }</c> (AOL §5.4). Pattern matching over it (<c>match</c>) must be exhaustive.</summary>
+public sealed record UnionDecl(bool IsPublic, string Name, IReadOnlyList<UnionCase> Cases, string? DocComment, TextSpan Span)
+    : Declaration(DocComment, Span);
+
 public sealed record ParameterDecl(string Name, TypeRef Type, Expr? DefaultValue);
 
 public enum EffectClass { None, ReadInternal, ReadExternal, WriteInternal, WriteExternal }

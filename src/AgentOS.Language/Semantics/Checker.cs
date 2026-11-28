@@ -38,11 +38,158 @@ public sealed class Checker
                 case ContractDecl c: CheckContract(c); break;
                 case EvaluatorDecl e: CheckEvaluator(e); break;
                 case TraitDecl: break; // structural only; nothing further to resolve
+                case UnionDecl u: CheckUnion(u); break;
                 case TestDecl t: CheckTestDecl(t); break;
                 case ApplicationDecl a: CheckApplication(a); break;
             }
         }
+        CheckAllMatchExpressions();
     }
+
+    private void CheckUnion(UnionDecl u)
+    {
+        foreach (var c in u.Cases)
+            CheckFields(c.Fields);
+    }
+
+    /// <summary>
+    /// Finds every <c>match</c> expression reachable from a declaration and checks it for
+    /// exhaustiveness (AOL §5.4). This does not have full type inference, so it identifies the
+    /// matched union by the arm case names themselves, not by the subject's declared type:
+    /// every case name must belong to some declared union, all the names used must come from
+    /// the SAME union, and that union's full case list must be covered. Known gap: not every
+    /// expression-bearing position in the grammar is scanned (see <see cref="CollectCheckedExpressions"/>'s own comment).
+    /// </summary>
+    private void CheckAllMatchExpressions()
+    {
+        var unions = Binder.Declarations.Values.OfType<UnionDecl>().ToList();
+        if (unions.Count == 0) return; // nothing a match could exhaustively cover anyway
+
+        foreach (var expr in CollectCheckedExpressions())
+            foreach (var match in ExprWalker.CollectMatchExpressions(expr))
+                CheckMatchExhaustiveness(match, unions);
+    }
+
+    private void CheckMatchExhaustiveness(MatchExpr match, List<UnionDecl> unions)
+    {
+        var armCaseNames = match.Arms.Select(a => a.CaseName).ToList();
+        var owners = new Dictionary<string, UnionDecl>();
+        bool anyUnknown = false;
+        foreach (var name in armCaseNames)
+        {
+            var owner = unions.FirstOrDefault(u => u.Cases.Any(c => c.Name == name));
+            if (owner is null)
+            {
+                _diagnostics.ReportError("AOL3028", $"'{name}' is not a case of any declared union", match.Span);
+                anyUnknown = true;
+            }
+            else owners[name] = owner;
+        }
+        if (anyUnknown) return;
+
+        var distinctOwners = owners.Values.Distinct().ToList();
+        if (distinctOwners.Count > 1)
+        {
+            _diagnostics.ReportError("AOL3029",
+                $"Match arms reference cases from more than one declared union ({string.Join(", ", distinctOwners.Select(o => o.Name))})", match.Span);
+            return;
+        }
+
+        var union = distinctOwners[0];
+        var missing = union.Cases.Select(c => c.Name).Where(name => !armCaseNames.Contains(name)).ToList();
+        if (missing.Count > 0)
+            _diagnostics.ReportError("AOL3030",
+                $"Match on union '{union.Name}' is not exhaustive; missing case(s): {string.Join(", ", missing)}", match.Span);
+    }
+
+    /// <summary>
+    /// Every expression position this checker already knows the shape of, gathered once so
+    /// match-exhaustiveness checking (and anything else that needs "every expression in the
+    /// module") has one place to look. Not fully exhaustive itself: deeply nested positions this
+    /// parser doesn't yet have dedicated AST for (e.g. inside a capability's quality/cost
+    /// sections) obviously aren't covered, and aren't claimed to be.
+    /// </summary>
+    private IEnumerable<Expr> CollectCheckedExpressions()
+    {
+        foreach (var decl in _module.Declarations)
+        {
+            switch (decl)
+            {
+                case TypeDecl t:
+                    if (t.AliasOf?.Refinement is { } aliasRef) yield return aliasRef;
+                    foreach (var e in FieldExpressions(t.Fields)) yield return e;
+                    break;
+                case ArtifactDecl a:
+                    foreach (var e in FieldExpressions(a.Fields)) yield return e;
+                    break;
+                case UnionDecl u:
+                    foreach (var c in u.Cases)
+                        foreach (var e in FieldExpressions(c.Fields)) yield return e;
+                    break;
+                case CapabilityDecl c:
+                    foreach (var p in c.Parameters) if (p.DefaultValue is { } d) yield return d;
+                    break;
+                case EvaluatorDecl ev:
+                    if (ev.Rubric is { } rubric) yield return rubric;
+                    foreach (var p in ev.Parameters) if (p.DefaultValue is { } d) yield return d;
+                    foreach (var e in ModelExpressions(ev.Model)) yield return e;
+                    break;
+                case AgentDecl ag:
+                    if (ag.Role is { } role) yield return role;
+                    foreach (var e in ModelExpressions(ag.Model)) yield return e;
+                    foreach (var e in AutonomyExpressions(ag.Autonomy)) yield return e;
+                    foreach (var pr in ag.Profiles)
+                    {
+                        foreach (var e in ModelExpressions(pr.Model)) yield return e;
+                        foreach (var e in AutonomyExpressions(pr.Autonomy)) yield return e;
+                    }
+                    break;
+                case ContractDecl ct:
+                    foreach (var cr in ct.Criteria) yield return cr.Check;
+                    break;
+                case TestDecl td:
+                    foreach (var g in td.Givens) yield return g.Value;
+                    foreach (var e in td.Expects) yield return e.Condition;
+                    break;
+                case ApplicationDecl app:
+                    foreach (var i in app.Inputs) if (i.DefaultValue is { } di) yield return di;
+                    foreach (var o in app.Outputs) yield return o.ValueRef;
+                    foreach (var cfg in app.Configs) if (cfg.DefaultValue is { } dc) yield return dc;
+                    if (app.Budget is { } budget)
+                    {
+                        foreach (var l in budget.Limits) yield return l.Limit;
+                        if (budget.WarnAt is { } warn) yield return warn;
+                    }
+                    foreach (var objective in app.Objectives)
+                    {
+                        foreach (var w in objective.WorkItems)
+                        {
+                            foreach (var arg in w.Arguments) yield return arg;
+                            if (w.AcceptContract is { } acc) yield return acc;
+                        }
+                        if (objective.Outcome is { } outcome) yield return outcome.Value;
+                    }
+                    foreach (var r in app.Reactions) if (r.Where is { } rw) yield return rw;
+                    foreach (var p in app.Policies) foreach (var e in AutonomyExpressions(p.Rules)) yield return e;
+                    break;
+            }
+        }
+    }
+
+    private static IEnumerable<Expr> FieldExpressions(IReadOnlyList<FieldDecl> fields)
+    {
+        foreach (var f in fields)
+        {
+            if (f.Type.Refinement is { } r) yield return r;
+            if (f.DefaultValue is { } d) yield return d;
+        }
+    }
+
+    private static IEnumerable<Expr> ModelExpressions(ModelBinding? model) =>
+        model?.Requirements.Where(r => r.Value is not null).Select(r => r.Value!) ?? [];
+
+    private static IEnumerable<Expr> AutonomyExpressions(IReadOnlyList<AutonomyRule> rules) =>
+        rules.Where(r => r.Where is not null).Select(r => r.Where!);
 
     private void CheckTypeDecl(TypeDecl t)
     {

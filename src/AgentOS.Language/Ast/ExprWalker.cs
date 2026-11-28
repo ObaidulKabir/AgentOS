@@ -38,6 +38,38 @@ public static class ExprWalker
                 case RangeExpr r: Visit(r.Low); Visit(r.High); break;
                 case ListExpr l: foreach (var el in l.Elements) Visit(el); break;
                 case MapExpr mp: foreach (var en in mp.Entries) { Visit(en.Key); Visit(en.Value); } break;
+                case MatchExpr match: Visit(match.Subject); foreach (var arm in match.Arms) Visit(arm.Body); break;
+            }
+        }
+        Visit(expr);
+        return found;
+    }
+
+    /// <summary>Every <see cref="MatchExpr"/> reachable inside <paramref name="expr"/>, including nested ones (a match arm's own body may itself be a match).</summary>
+    public static IEnumerable<MatchExpr> CollectMatchExpressions(Expr expr)
+    {
+        var found = new List<MatchExpr>();
+        void Visit(Expr e)
+        {
+            if (e is MatchExpr match)
+            {
+                found.Add(match);
+                Visit(match.Subject);
+                foreach (var arm in match.Arms) Visit(arm.Body);
+                return;
+            }
+            switch (e)
+            {
+                case MemberAccessExpr m: Visit(m.Target); break;
+                case IndexExpr ix: Visit(ix.Target); Visit(ix.Index); break;
+                case CallExpr c: Visit(c.Callee); foreach (var a in c.Arguments) Visit(a); break;
+                case BinaryExpr b: Visit(b.Left); Visit(b.Right); break;
+                case UnaryExpr u: Visit(u.Operand); break;
+                case TernaryExpr t: Visit(t.Condition); Visit(t.WhenTrue); Visit(t.WhenFalse); break;
+                case CoalesceExpr co: Visit(co.Left); Visit(co.Right); break;
+                case RangeExpr r: Visit(r.Low); Visit(r.High); break;
+                case ListExpr l: foreach (var el in l.Elements) Visit(el); break;
+                case MapExpr mp: foreach (var en in mp.Entries) { Visit(en.Key); Visit(en.Value); } break;
             }
         }
         Visit(expr);
@@ -81,6 +113,14 @@ public static class ExprWalker
                 break;
             case MapExpr mp:
                 foreach (var entry in mp.Entries) { Walk(entry.Key, found); Walk(entry.Value, found); }
+                break;
+            case MatchExpr match:
+                Walk(match.Subject, found);
+                // Arm bindings are introductions, not references, and are not excluded from the
+                // body's own identifier names below — a binding that happens to share a name
+                // with something else (e.g. a work item) is a theoretical, very unlikely false
+                // positive this walker does not special-case.
+                foreach (var arm in match.Arms) Walk(arm.Body, found);
                 break;
             // Literals (Int/Decimal/String/Bool/Null/Quantity) reference nothing further.
         }

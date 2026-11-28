@@ -35,6 +35,7 @@ public sealed class Binder
                 TypeDecl t => t.Name,
                 ArtifactDecl a => a.Name,
                 EnumDecl e => e.Name,
+                UnionDecl u => u.Name,
                 CapabilityDecl c => c.Name,
                 ContractDecl c => c.Name,
                 EvaluatorDecl e => e.Name,
@@ -68,7 +69,7 @@ public sealed class Binder
         if (BuiltInTypes.Scalars.Contains(typeRef.Name))
             return new BuiltInType(typeRef.Name);
 
-        if (Declarations.TryGetValue(typeRef.Name, out var decl) && decl is TypeDecl or ArtifactDecl or EnumDecl)
+        if (Declarations.TryGetValue(typeRef.Name, out var decl) && decl is TypeDecl or ArtifactDecl or EnumDecl or UnionDecl)
             return new DeclaredType(typeRef.Name, decl);
 
         _diagnostics.ReportError("AOL3001", $"Unresolved type '{typeRef.Name}'", typeRef.Span);

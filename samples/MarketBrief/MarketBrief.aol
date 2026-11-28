@@ -147,3 +147,11 @@ test "findings with an uncited claim fail the source-citation check" {
   given findings = fixture("fixtures/findings-uncited-claim.json")
   expect !findings.claims.all(c, size(c.sources) >= 1)
 }
+
+
+// A small, self-contained union example (AOL §5.4) — not otherwise part of this application's
+// own narrative, but declared here so the feature has a real file to compile against. No
+// 'test' exercises 'match' over it: the evaluator does not run match expressions yet (parsing,
+// checking, exhaustiveness checking, printing and CSM lowering all do), so there is nothing
+// honest to put in a passing test here until that's implemented.
+union EditorialVerdict { Approved, Rejected(reason: Text), NeedsRevision(notes: List<Text>) }

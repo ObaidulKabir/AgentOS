@@ -203,8 +203,9 @@ public class DeclarationParserTests
     [Fact]
     public void UnrecognizedTopLevelConstruct_ReportsDiagnosticInsteadOfSilentlySkipping()
     {
-        // 'union' is intentionally not implemented yet (see Parser's doc comment).
-        ParseModule("module m\nunion Verdict { Approved }", out var d);
+        // A top-level 'policy' isn't a declaration kind ParseDeclaration dispatches on — only
+        // 'application'/'on' bodies parse it (see Parser's doc comment).
+        ParseModule("module m\npolicy p { allow x }", out var d);
         Assert.Contains(d.Diagnostics, diag => diag.Code == "AOL2003");
     }
 
