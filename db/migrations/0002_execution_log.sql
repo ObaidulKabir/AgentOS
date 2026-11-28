@@ -28,6 +28,15 @@ create table kernel.artifact (
     primary key (execution_id, work_item_name)
 );
 
+create table kernel.step (
+    execution_id   text not null references kernel.execution (execution_id),
+    ordinal        integer not null,
+    work_item_name text not null,
+    step_number    integer not null,
+    outcome        text,
+    primary key (execution_id, work_item_name)
+);
+
 create table kernel.model_call (
     execution_id     text not null references kernel.execution (execution_id),
     ordinal          integer not null,

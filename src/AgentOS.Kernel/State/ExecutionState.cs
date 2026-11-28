@@ -12,6 +12,12 @@ public sealed record PublishedArtifact(string WorkItemName, string ArtifactType,
 public sealed record ModelCallJournal(string WorkItemName, string OfferingId, string IdempotencyKey, string? Content);
 
 /// <summary>
+/// One step of a work item. <see cref="Outcome"/> is null while the step is open.
+/// A replacement instance continues this step instead of starting another (ADR-0014).
+/// </summary>
+public sealed record StepJournal(string WorkItemName, int Number, string? Outcome);
+
+/// <summary>
 /// Authoritative condition of one execution. <see cref="Revision"/> is the sequence number of
 /// the latest event in this execution's stream, so a command's expected revision and the event
 /// order cannot drift apart (ADR-0003).
@@ -23,7 +29,8 @@ public sealed record ExecutionState(
     ExecutionPhase Phase,
     long Revision,
     IReadOnlyList<PublishedArtifact> Artifacts,
-    IReadOnlyList<ModelCallJournal> ModelCalls);
+    IReadOnlyList<ModelCallJournal> ModelCalls,
+    IReadOnlyList<StepJournal> Steps);
 
 public enum ExecutionPhase
 {

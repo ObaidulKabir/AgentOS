@@ -37,12 +37,20 @@ public sealed class PostgresExecutionStore : IExecutionStore, IDisposable
     {
         using var dataSource = NpgsqlDataSource.Create(connectionString);
         using var connection = dataSource.OpenConnection();
-        using var probe = new NpgsqlCommand("select to_regclass('kernel.lease')", connection);
-        if (probe.ExecuteScalar() is string)
+        using var probe = new NpgsqlCommand("select to_regclass('kernel.lease')::text", connection);
+        if (probe.ExecuteScalar() is not string)
+        {
+            using var apply = new NpgsqlCommand(SchemaSql(), connection);
+            apply.ExecuteNonQuery();
+            return;
+        }
+
+        using var stepProbe = new NpgsqlCommand("select to_regclass('kernel.step')::text", connection);
+        if (stepProbe.ExecuteScalar() is string)
             return;
 
-        using var apply = new NpgsqlCommand(SchemaSql(), connection);
-        apply.ExecuteNonQuery();
+        using var steps = new NpgsqlCommand(StepSql(), connection);
+        steps.ExecuteNonQuery();
     }
 
     internal static void RecreateSchema(string connectionString)
@@ -218,6 +226,42 @@ public sealed class PostgresExecutionStore : IExecutionStore, IDisposable
                 InsertIdempotency(connection, tx, complete.Idempotency);
                 return new CommitOutcome(CommitOutcomeKind.Committed, complete.Idempotency, LoadState(connection, tx, complete.ExecutionId));
 
+            case BeginStepCommit beginStep:
+                var stepping = LockExecution(connection, tx, beginStep.ExecutionId);
+                if (stepping is null || stepping.Tenant != beginStep.Tenant || stepping.Revision != beginStep.ExpectedRevision
+                    || stepping.Phase != ExecutionPhase.Running
+                    || stepping.Steps.Any(s => s.WorkItemName == beginStep.Step.WorkItemName))
+                    return new CommitOutcome(CommitOutcomeKind.Conflict, null, null);
+
+                var stepRevision = stepping.Revision + 1;
+                Execute(connection, tx,
+                    """
+                    insert into kernel.step (execution_id, ordinal, work_item_name, step_number, outcome)
+                    values ($1, $2, $3, $4, $5)
+                    """,
+                    beginStep.ExecutionId.Value, stepping.Steps.Count + 1, beginStep.Step.WorkItemName, beginStep.Step.Number, beginStep.Step.Outcome);
+                SetRevision(connection, tx, beginStep.ExecutionId, stepping.Phase, stepRevision);
+                InsertEvent(connection, tx, "kernel.execution_event", beginStep.Tenant, beginStep.ExecutionId, stepRevision, beginStep.Event);
+                InsertIdempotency(connection, tx, beginStep.Idempotency);
+                return new CommitOutcome(CommitOutcomeKind.Committed, beginStep.Idempotency, LoadState(connection, tx, beginStep.ExecutionId));
+
+            case CompleteStepCommit completeStep:
+                var closing = LockExecution(connection, tx, completeStep.ExecutionId);
+                var openStep = closing?.Steps.FirstOrDefault(s => s.WorkItemName == completeStep.WorkItemName);
+                if (closing is null || closing.Tenant != completeStep.Tenant || closing.Revision != completeStep.ExpectedRevision
+                    || closing.Phase != ExecutionPhase.Running || openStep is null || openStep.Outcome is not null
+                    || closing.Artifacts.All(a => a.WorkItemName != completeStep.WorkItemName))
+                    return new CommitOutcome(CommitOutcomeKind.Conflict, null, null);
+
+                var closeRevision = closing.Revision + 1;
+                Execute(connection, tx,
+                    "update kernel.step set outcome = $1 where execution_id = $2 and work_item_name = $3",
+                    completeStep.Outcome, completeStep.ExecutionId.Value, completeStep.WorkItemName);
+                SetRevision(connection, tx, completeStep.ExecutionId, closing.Phase, closeRevision);
+                InsertEvent(connection, tx, "kernel.execution_event", completeStep.Tenant, completeStep.ExecutionId, closeRevision, completeStep.Event);
+                InsertIdempotency(connection, tx, completeStep.Idempotency);
+                return new CommitOutcome(CommitOutcomeKind.Committed, completeStep.Idempotency, LoadState(connection, tx, completeStep.ExecutionId));
+
             case PublishArtifactCommit publish:
                 var publishing = LockExecution(connection, tx, publish.ExecutionId);
                 if (publishing is null || publishing.Tenant != publish.Tenant || publishing.Revision != publish.ExpectedRevision
@@ -325,7 +369,9 @@ public sealed class PostgresExecutionStore : IExecutionStore, IDisposable
         var revision = reader.GetInt64(3);
         reader.Close();
 
-        return new ExecutionState(id, tenant, application, phase, revision, LoadArtifacts(connection, tx, id), LoadModelCalls(connection, tx, id));
+        return new ExecutionState(
+            id, tenant, application, phase, revision,
+            LoadArtifacts(connection, tx, id), LoadModelCalls(connection, tx, id), LoadSteps(connection, tx, id));
     }
 
     private static PublishedArtifact[] LoadArtifacts(NpgsqlConnection connection, NpgsqlTransaction? tx, ExecutionId id)
@@ -341,6 +387,26 @@ public sealed class PostgresExecutionStore : IExecutionStore, IDisposable
         var items = new List<PublishedArtifact>();
         while (reader.Read())
             items.Add(new PublishedArtifact(reader.GetString(0), reader.GetString(1), reader.GetString(2), reader.GetString(3)));
+        return items.ToArray();
+    }
+
+    private static StepJournal[] LoadSteps(NpgsqlConnection connection, NpgsqlTransaction? tx, ExecutionId id)
+    {
+        using var command = new NpgsqlCommand(
+            """
+            select work_item_name, step_number, outcome
+            from kernel.step where execution_id = $1 order by ordinal
+            """,
+            connection, tx);
+        command.Parameters.AddWithValue(id.Value);
+        using var reader = command.ExecuteReader();
+        var items = new List<StepJournal>();
+        while (reader.Read())
+        {
+            items.Add(new StepJournal(
+                reader.GetString(0), reader.GetInt32(1),
+                reader.IsDBNull(2) ? null : reader.GetString(2)));
+        }
         return items.ToArray();
     }
 
@@ -419,11 +485,15 @@ public sealed class PostgresExecutionStore : IExecutionStore, IDisposable
         command.ExecuteNonQuery();
     }
 
-    private static string SchemaSql()
+    private static string SchemaSql() => ReadMigration("AgentOS.Persistence.0002_execution_log.sql");
+
+    private static string StepSql() => ReadMigration("AgentOS.Persistence.0003_step_journal.sql");
+
+    private static string ReadMigration(string name)
     {
-        var stream = Assembly.GetExecutingAssembly().GetManifestResourceStream("AgentOS.Persistence.0002_execution_log.sql");
+        var stream = Assembly.GetExecutingAssembly().GetManifestResourceStream(name);
         if (stream is null)
-            throw new InvalidOperationException("The execution-log migration is not embedded in AgentOS.Persistence.");
+            throw new InvalidOperationException($"The migration {name} is not embedded in AgentOS.Persistence.");
         using var reader = new StreamReader(stream);
         return reader.ReadToEnd();
     }

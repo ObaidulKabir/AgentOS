@@ -47,11 +47,70 @@ application SummarizeOnce {
 
 `module` names the file. Each segment of the name has to be an ordinary word: `union` and `application` are reserved, so `learn.union` is not a module name. A `capability` is a typed operation. An `agent` provides that capability and carries the instruction in `role`. An `application` is what a run starts. Inside an `achievement` objective, `work` calls a capability and assigns it to an agent. `outcome` names the value the objective produces.
 
-This is also the program `aos run --local` can execute. It runs only the first achievement work item, through a pinned recorded model response:
+## Run it
+
+Save that module as `summarize.aol`. A local run does not call a model. `--recording` is a text file whose whole contents are the response for the offering you pin. For `pinned-1`:
 
 ```text
-dotnet run --project src/AgentOS.Cli -- run --local file.aol --offering <id> --input <text> --recording <file>
+a short summary
 ```
+
+Save that as `pinned.txt`. The execution id is one you choose. The same id continues that execution when the database below is set.
+
+```text
+docker compose -f infra/docker-compose.spike.yml up -d
+$env:AGENTOS_POSTGRES = "Host=127.0.0.1;Port=55432;Username=postgres;Password=agentos;Database=agentos_spike"
+dotnet run --project src/AgentOS.Cli -- run --local summarize.aol --offering pinned-1 --input "hello world" --recording pinned.txt --execution demo0001
+```
+
+The command prints the artifact, then every admitted event in order:
+
+```text
+execution demo0001
+work summarize by Summarizer
+offering pinned-1
+a short summary
+event 1 Execution.Started
+event 2 Step.Started
+event 3 ModelCall.IntentRecorded
+event 4 ModelCall.Completed
+event 5 Artifact.Published
+event 6 Step.Completed
+```
+
+`Execution.Started` opens the execution. `Step.Started` opens the one step for `summarize`. `ModelCall.IntentRecorded` is written before the recorded response is used. `ModelCall.Completed` stores that response. `Artifact.Published` is the work item's output. `Step.Completed` closes the step, and only after the artifact is there.
+
+Change `pinned.txt` to `a different summary` and run the same command again:
+
+```text
+dotnet run --project src/AgentOS.Cli -- run --local summarize.aol --offering pinned-1 --input "hello world" --recording pinned.txt --execution demo0001
+```
+
+The second process prints the first response. The trace is still those six events, not a second copy:
+
+```text
+execution demo0001
+work summarize by Summarizer
+offering pinned-1
+a short summary
+event 1 Execution.Started
+event 2 Step.Started
+event 3 ModelCall.IntentRecorded
+event 4 ModelCall.Completed
+event 5 Artifact.Published
+event 6 Step.Completed
+```
+
+The journal already held `a short summary`, so the new recording is not used. Leave `AGENTOS_POSTGRES` unset and each process keeps its execution in memory: the same `--execution` starts over, and the new recording is what gets published.
+
+The database is the disposable one in `infra/docker-compose.spike.yml` (PostgreSQL on port 55432, database `agentos_spike`). The API uses that same variable. It does not run the work item. After the command above, with the variable still set, start it and read the trace from the address it prints:
+
+```text
+dotnet run --project src/AgentOS.Api
+curl -H "X-AgentOS-Tenant: local" -H "X-AgentOS-Principal: aos-api" http://127.0.0.1:5000/v1/executions/demo0001/events
+```
+
+Replace the host and port with the ones the API prints. The JSON lists the same six types, in sequence order. `GET /v1/executions/demo0001/events/stream` sends them as server-sent events and then stays open for later ones. Another tenant gets nothing for this execution.
 
 ## Data
 
@@ -375,4 +434,4 @@ These words are reserved or described in the architecture, and the compiler reje
 - A language server, and the CLI commands `publish`, `deploy`, and `explain`.
 - The expression function `matches` (regular expressions).
 
-The local runtime is narrower than the language. `aos run --local` runs the first achievement work item of the first achievement objective, with one recorded model call. Later work items, reactions, contracts, and budgets are checked, and they are not executed by that command.
+The local runtime is narrower than the language. [Run it](#run-it) executes the first achievement work item of the first achievement objective as one step around a recorded model call. Later work items, reactions, contracts, and budgets are checked, and they are not executed by that command.

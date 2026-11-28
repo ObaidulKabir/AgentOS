@@ -131,6 +131,29 @@ public sealed class AdmissionPipeline
                 done.WorkItemName,
                 done.OfferingId,
                 done.Content),
+            BeginStepPayload step => new BeginStepCommit(
+                command.Tenant,
+                command.ExecutionId,
+                record,
+                EventFor(command, EventTypes.StepStarted, JsonSerializer.Serialize(new
+                {
+                    workItemName = step.WorkItemName,
+                    stepNumber = step.StepNumber,
+                })),
+                command.ExpectedRevision ?? throw new InvalidOperationException("State stage requires a revision."),
+                new StepJournal(step.WorkItemName, step.StepNumber, Outcome: null)),
+            CompleteStepPayload done => new CompleteStepCommit(
+                command.Tenant,
+                command.ExecutionId,
+                record,
+                EventFor(command, EventTypes.StepCompleted, JsonSerializer.Serialize(new
+                {
+                    workItemName = done.WorkItemName,
+                    outcome = "completed",
+                })),
+                command.ExpectedRevision ?? throw new InvalidOperationException("State stage requires a revision."),
+                done.WorkItemName,
+                "completed"),
             PublishArtifactPayload publish => new PublishArtifactCommit(
                 command.Tenant,
                 command.ExecutionId,
@@ -247,6 +270,16 @@ public sealed class AdmissionPipeline
                 return CheckText(done.WorkItemName, "work-item-name", "Work item name", MaxNameLength, out problem)
                     && CheckText(done.OfferingId, "offering-id", "Offering id", MaxNameLength, out problem)
                     && CheckText(done.Content, "content", "Model response", MaxPayloadChars, out problem);
+            case CommandTypes.BeginStep when command.Payload is BeginStepPayload begin:
+                if (begin.StepNumber != 1)
+                {
+                    problem = new CheckProblem("step-number", "This slice records only step 1.");
+                    return false;
+                }
+
+                return CheckText(begin.WorkItemName, "work-item-name", "Work item name", MaxNameLength, out problem);
+            case CommandTypes.CompleteStep when command.Payload is CompleteStepPayload complete:
+                return CheckText(complete.WorkItemName, "work-item-name", "Work item name", MaxNameLength, out problem);
             case CommandTypes.PublishArtifact when command.Payload is PublishArtifactPayload publish:
                 return CheckText(publish.WorkItemName, "work-item-name", "Work item name", MaxNameLength, out problem)
                     && CheckText(publish.ArtifactType, "artifact-type", "Artifact type", MaxNameLength, out problem)
@@ -256,6 +289,8 @@ public sealed class AdmissionPipeline
             case CommandTypes.CancelExecution:
             case CommandTypes.BeginModelCall:
             case CommandTypes.CompleteModelCall:
+            case CommandTypes.BeginStep:
+            case CommandTypes.CompleteStep:
             case CommandTypes.PublishArtifact:
                 problem = new CheckProblem("payload-type-mismatch", "Payload does not match the command type.");
                 return false;
@@ -366,6 +401,42 @@ public sealed class AdmissionPipeline
                 return false;
             case PublishArtifactPayload publish when visible.Artifacts.Any(a => a.WorkItemName == publish.WorkItemName):
                 problem = new CheckProblem("artifact-exists", "This work item already has a published artifact.");
+                return false;
+            case BeginStepPayload when visible is null:
+                problem = new CheckProblem("execution-missing", "Execution does not exist.");
+                return false;
+            case BeginStepPayload when visible.Phase != ExecutionPhase.Running:
+                problem = new CheckProblem("phase-disallows", "Execution is not running.");
+                return false;
+            case BeginStepPayload when command.ExpectedRevision is null:
+                problem = new CheckProblem("revision-required", "BeginStep requires the expected revision.");
+                return false;
+            case BeginStepPayload when command.ExpectedRevision != visible.Revision:
+                problem = new CheckProblem("revision-mismatch", "Expected revision does not match the execution.");
+                return false;
+            case BeginStepPayload begin when visible.Steps.Any(s => s.WorkItemName == begin.WorkItemName):
+                problem = new CheckProblem("step-exists", "This work item already has a step.");
+                return false;
+            case CompleteStepPayload when visible is null:
+                problem = new CheckProblem("execution-missing", "Execution does not exist.");
+                return false;
+            case CompleteStepPayload when visible.Phase != ExecutionPhase.Running:
+                problem = new CheckProblem("phase-disallows", "Execution is not running.");
+                return false;
+            case CompleteStepPayload when command.ExpectedRevision is null:
+                problem = new CheckProblem("revision-required", "CompleteStep requires the expected revision.");
+                return false;
+            case CompleteStepPayload when command.ExpectedRevision != visible.Revision:
+                problem = new CheckProblem("revision-mismatch", "Expected revision does not match the execution.");
+                return false;
+            case CompleteStepPayload done when visible.Steps.FirstOrDefault(s => s.WorkItemName == done.WorkItemName) is null:
+                problem = new CheckProblem("step-missing", "This work item has no step to complete.");
+                return false;
+            case CompleteStepPayload done when visible.Steps.First(s => s.WorkItemName == done.WorkItemName).Outcome is not null:
+                problem = new CheckProblem("step-completed", "This step is already complete.");
+                return false;
+            case CompleteStepPayload done when visible.Artifacts.All(a => a.WorkItemName != done.WorkItemName):
+                problem = new CheckProblem("artifact-missing", "A step completes only after its artifact is published.");
                 return false;
             default:
                 problem = default;
@@ -499,6 +570,8 @@ public sealed class AdmissionPipeline
         CommandTypes.PublishArtifact => AdmissionActions.PublishArtifact,
         CommandTypes.BeginModelCall => AdmissionActions.ModelCall,
         CommandTypes.CompleteModelCall => AdmissionActions.ModelCall,
+        CommandTypes.BeginStep => AdmissionActions.RecordStep,
+        CommandTypes.CompleteStep => AdmissionActions.RecordStep,
         _ => type,
     };
 

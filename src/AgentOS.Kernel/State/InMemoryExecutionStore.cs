@@ -94,7 +94,7 @@ public sealed class InMemoryExecutionStore : IExecutionStore
                     }
 
                     var created = new ExecutionState(
-                        create.ExecutionId, create.Tenant, create.ApplicationName, ExecutionPhase.Running, Revision: 1, Artifacts: [], ModelCalls: []);
+                        create.ExecutionId, create.Tenant, create.ApplicationName, ExecutionPhase.Running, Revision: 1, Artifacts: [], ModelCalls: [], Steps: []);
                     AppendExecution(created, create.Event, sequence: 1);
                     _executions[created.Id] = created;
                     _idempotency[idemKey] = create.Idempotency;
@@ -161,6 +161,53 @@ public sealed class InMemoryExecutionStore : IExecutionStore
                     _executions[finished.Id] = finished;
                     _idempotency[idemKey] = complete.Idempotency;
                     return new CommitOutcome(CommitOutcomeKind.Committed, complete.Idempotency, finished);
+
+                case BeginStepCommit beginStep:
+                    if (!_executions.TryGetValue(beginStep.ExecutionId, out var stepping)
+                        || stepping.Tenant != beginStep.Tenant
+                        || stepping.Revision != beginStep.ExpectedRevision
+                        || stepping.Phase != ExecutionPhase.Running
+                        || stepping.Steps.Any(s => s.WorkItemName == beginStep.Step.WorkItemName))
+                    {
+                        return new CommitOutcome(CommitOutcomeKind.Conflict, null, null);
+                    }
+
+                    var opened = stepping with
+                    {
+                        Steps = stepping.Steps.Append(beginStep.Step).ToArray(),
+                        Revision = stepping.Revision + 1,
+                    };
+                    AppendExecution(opened, beginStep.Event, opened.Revision);
+                    _executions[opened.Id] = opened;
+                    _idempotency[idemKey] = beginStep.Idempotency;
+                    return new CommitOutcome(CommitOutcomeKind.Committed, beginStep.Idempotency, opened);
+
+                case CompleteStepCommit completeStep:
+                    var openStep = _executions.TryGetValue(completeStep.ExecutionId, out var closing)
+                        ? closing.Steps.FirstOrDefault(s => s.WorkItemName == completeStep.WorkItemName)
+                        : null;
+                    if (closing is null
+                        || closing.Tenant != completeStep.Tenant
+                        || closing.Revision != completeStep.ExpectedRevision
+                        || closing.Phase != ExecutionPhase.Running
+                        || openStep is null
+                        || openStep.Outcome is not null
+                        || closing.Artifacts.All(a => a.WorkItemName != completeStep.WorkItemName))
+                    {
+                        return new CommitOutcome(CommitOutcomeKind.Conflict, null, null);
+                    }
+
+                    var closed = closing with
+                    {
+                        Steps = closing.Steps
+                            .Select(s => s.WorkItemName == completeStep.WorkItemName ? s with { Outcome = completeStep.Outcome } : s)
+                            .ToArray(),
+                        Revision = closing.Revision + 1,
+                    };
+                    AppendExecution(closed, completeStep.Event, closed.Revision);
+                    _executions[closed.Id] = closed;
+                    _idempotency[idemKey] = completeStep.Idempotency;
+                    return new CommitOutcome(CommitOutcomeKind.Committed, completeStep.Idempotency, closed);
 
                 case PublishArtifactCommit publish:
                     if (!_executions.TryGetValue(publish.ExecutionId, out var publishing)

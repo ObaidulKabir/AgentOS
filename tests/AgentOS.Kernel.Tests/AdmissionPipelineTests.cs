@@ -173,6 +173,45 @@ public class AdmissionPipelineTests
     }
 
     [Fact]
+    public void AStepCompletesOnlyAfterItsArtifactIsPublished()
+    {
+        var (pipeline, store) = Harness();
+        var started = pipeline.Submit(Start());
+        var id = new ExecutionId("exec-1");
+
+        var missing = pipeline.Submit(StepCommand(CommandTypes.CompleteStep, "complete-missing", started.State!.Revision, new CompleteStepPayload("summarize")));
+        Assert.Equal("step-missing", missing.Rule);
+
+        var opened = pipeline.Submit(StepCommand(CommandTypes.BeginStep, "begin", missing.State!.Revision, new BeginStepPayload("summarize", 1)));
+        Assert.True(opened.Accepted, opened.Message);
+        Assert.Null(Assert.Single(opened.State!.Steps).Outcome);
+
+        var early = pipeline.Submit(StepCommand(CommandTypes.CompleteStep, "complete-early", opened.State.Revision, new CompleteStepPayload("summarize")));
+        Assert.Equal("artifact-missing", early.Rule);
+
+        var published = pipeline.Submit(Publish(key: "pub", revision: early.State!.Revision));
+        Assert.True(published.Accepted, published.Message);
+
+        var closed = pipeline.Submit(StepCommand(CommandTypes.CompleteStep, "complete", published.State!.Revision, new CompleteStepPayload("summarize")));
+        Assert.True(closed.Accepted, closed.Message);
+        Assert.Equal("completed", Assert.Single(closed.State!.Steps).Outcome);
+        Assert.Equal(
+            new[]
+            {
+                EventTypes.ExecutionStarted,
+                EventTypes.CommandRejected,
+                EventTypes.StepStarted,
+                EventTypes.CommandRejected,
+                EventTypes.ArtifactPublished,
+                EventTypes.StepCompleted,
+            },
+            store.ExecutionEvents(id).Select(e => e.Type).ToArray());
+
+        var again = pipeline.Submit(StepCommand(CommandTypes.BeginStep, "begin-again", closed.State.Revision, new BeginStepPayload("summarize", 1)));
+        Assert.Equal("step-exists", again.Rule);
+    }
+
+    [Fact]
     public void PublishWithoutAGrantDoesNotRecordAnArtifact()
     {
         var (pipeline, store) = Harness();
@@ -390,6 +429,7 @@ public class AdmissionPipelineTests
             new Grant(Other, Operator.Id, AdmissionActions.CancelExecution),
             new Grant(Acme, Operator.Id, AdmissionActions.PublishArtifact),
             new Grant(Acme, Operator.Id, AdmissionActions.ModelCall),
+            new Grant(Acme, Operator.Id, AdmissionActions.RecordStep),
         ]);
 
     private static CommandEnvelope Start(
@@ -455,6 +495,9 @@ public class AdmissionPipelineTests
             1,
             new CancelExecutionPayload(reason),
             target: null);
+
+    private static CommandEnvelope StepCommand(string type, string key, long revision, CommandPayload payload) =>
+        Build(key, "exec-1", Acme, Operator, "cmd-" + key, revision, type, 1, payload, target: null);
 
     private static CommandEnvelope Build(
         string key,

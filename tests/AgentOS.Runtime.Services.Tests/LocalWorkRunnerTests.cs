@@ -1,4 +1,5 @@
 using AgentOS.Abstractions;
+using AgentOS.Agent;
 using AgentOS.Gateways.Inference;
 using AgentOS.Kernel.Admission;
 using AgentOS.Kernel.State;
@@ -58,8 +59,17 @@ public class LocalWorkRunnerTests
         Assert.Null(second.Publish);
         Assert.Equal(1, gateway.CallCount);
         Assert.Equal(
-            new[] { EventTypes.ExecutionStarted, EventTypes.ModelCallIntentRecorded, EventTypes.ModelCallCompleted, EventTypes.ArtifactPublished },
+            new[]
+            {
+                EventTypes.ExecutionStarted,
+                EventTypes.StepStarted,
+                EventTypes.ModelCallIntentRecorded,
+                EventTypes.ModelCallCompleted,
+                EventTypes.ArtifactPublished,
+                EventTypes.StepCompleted,
+            },
             store.ExecutionEvents(executionId).Select(e => e.Type).ToArray());
+        Assert.Equal("completed", store.FindExecution(executionId)!.Steps.Single().Outcome);
     }
 
     [Fact]
@@ -119,8 +129,37 @@ public class LocalWorkRunnerTests
         Assert.Empty(store.FindExecution(executionId)!.Artifacts);
         Assert.Equal(0, gateway.CallCount);
         Assert.Equal(
-            new[] { EventTypes.ExecutionStarted, EventTypes.ModelCallIntentRecorded },
+            new[] { EventTypes.ExecutionStarted, EventTypes.StepStarted, EventTypes.ModelCallIntentRecorded },
             store.ExecutionEvents(executionId).Select(e => e.Type).ToArray());
+        Assert.Null(store.FindExecution(executionId)!.Steps.Single().Outcome);
+    }
+
+    [Fact]
+    public void ACrashAfterPublishCompletesTheSameStep()
+    {
+        var declared = Compile();
+        var gateway = new RecordedInferenceGateway(new Dictionary<string, string> { ["pinned-1"] = "a short summary" });
+        var (runner, store, pipeline) = Runner(gateway);
+        runner.BeforeStepComplete = () => throw new InvalidOperationException("killed before the step completed");
+        var executionId = new ExecutionId("exec-crash-step");
+        var step = Step(declared, "hello", "pinned-1");
+
+        Assert.Throws<InvalidOperationException>(() => runner.Run(Tenant, Issuer, executionId, new CorrelationId("corr"), step));
+        var open = store.FindExecution(executionId);
+        Assert.NotNull(open);
+        Assert.Single(open.Artifacts);
+        Assert.Null(Assert.Single(open.Steps).Outcome);
+
+        var resumed = new LocalWorkRunner(pipeline, gateway).Run(Tenant, Issuer, executionId, new CorrelationId("corr"), step);
+
+        Assert.True(resumed.Completed, resumed.Failure);
+        Assert.Null(resumed.Publish);
+        Assert.Equal(1, gateway.CallCount);
+        var closed = store.FindExecution(executionId);
+        Assert.NotNull(closed);
+        Assert.Single(closed.Artifacts);
+        Assert.Equal("completed", Assert.Single(closed.Steps).Outcome);
+        Assert.Equal(6, store.ExecutionEvents(executionId).Count);
     }
 
     private static readonly TenantId Tenant = new("local");
@@ -135,6 +174,7 @@ public class LocalWorkRunnerTests
                 new Grant(Tenant, Issuer.Id, AdmissionActions.StartExecution),
                 new Grant(Tenant, Issuer.Id, AdmissionActions.PublishArtifact),
                 new Grant(Tenant, Issuer.Id, AdmissionActions.ModelCall),
+                new Grant(Tenant, Issuer.Id, AdmissionActions.RecordStep),
             ]);
         var pipeline = new AdmissionPipeline(store, catalog);
         var runner = new LocalWorkRunner(pipeline, gateway);

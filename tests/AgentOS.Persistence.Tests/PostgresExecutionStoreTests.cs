@@ -1,4 +1,5 @@
 using AgentOS.Abstractions;
+using AgentOS.Agent;
 using AgentOS.Gateways.Inference;
 using AgentOS.Kernel.Admission;
 using AgentOS.Kernel.State;
@@ -18,6 +19,15 @@ public class PostgresExecutionStoreTests
     private static readonly Principal Operator = new(new PrincipalId("operator"), CommandOrigin.System);
 
     public PostgresExecutionStoreTests() => PostgresExecutionStore.RecreateSchema(ConnectionString);
+
+    [Fact]
+    public void OpenReadsADatabaseThatAlreadyHasTheSchema()
+    {
+        using var store = PostgresExecutionStore.Open(ConnectionString);
+        var started = Pipeline(store).Submit(Start(new ExecutionId("exec-open")));
+        Assert.True(started.Accepted);
+        Assert.Equal(1, started.State!.Revision);
+    }
 
     [Fact]
     public void ACommittedStartIsStillThereAfterTheStoreIsReopened()
@@ -80,15 +90,26 @@ public class PostgresExecutionStoreTests
         Assert.NotNull(open);
         Assert.Empty(open.Artifacts);
         Assert.Equal("the first summary", Assert.Single(open.ModelCalls).Content);
+        Assert.Null(Assert.Single(open.Steps).Outcome);
 
         var resumed = new LocalWorkRunner(Pipeline(reopened), secondGateway).Run(Acme, Operator, execution, new CorrelationId("corr-1"), step);
 
         Assert.True(resumed.Completed);
         Assert.Equal(0, secondGateway.CallCount);
         Assert.Equal("the first summary", resumed.Inference!.Content);
-        Assert.Equal("the first summary", Assert.Single(reopened.FindExecution(execution)!.Artifacts).Content);
+        var finished = reopened.FindExecution(execution);
+        Assert.NotNull(finished);
+        Assert.Equal("the first summary", Assert.Single(finished.Artifacts).Content);
+        Assert.Equal("completed", Assert.Single(finished.Steps).Outcome);
         Assert.Equal(
-            [EventTypes.ExecutionStarted, EventTypes.ModelCallIntentRecorded, EventTypes.ModelCallCompleted, EventTypes.ArtifactPublished],
+            [
+                EventTypes.ExecutionStarted,
+                EventTypes.StepStarted,
+                EventTypes.ModelCallIntentRecorded,
+                EventTypes.ModelCallCompleted,
+                EventTypes.ArtifactPublished,
+                EventTypes.StepCompleted,
+            ],
             reopened.ExecutionEvents(execution).Select(e => e.Type).ToArray());
     }
 
@@ -146,6 +167,7 @@ public class PostgresExecutionStoreTests
             new Grant(Acme, Operator.Id, AdmissionActions.StartExecution),
             new Grant(Acme, Operator.Id, AdmissionActions.PublishArtifact),
             new Grant(Acme, Operator.Id, AdmissionActions.ModelCall),
+            new Grant(Acme, Operator.Id, AdmissionActions.RecordStep),
             new Grant(Other, Operator.Id, AdmissionActions.StartExecution),
         ]));
 

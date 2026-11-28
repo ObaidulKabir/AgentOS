@@ -4,6 +4,7 @@
     <ProjectReference Include="..\AgentOS.Gateways\AgentOS.Gateways.csproj" />
     <ProjectReference Include="..\AgentOS.Kernel\AgentOS.Kernel.csproj" />
     <ProjectReference Include="..\AgentOS.Language\AgentOS.Language.csproj" />
+    <ProjectReference Include="..\AgentOS.Persistence\AgentOS.Persistence.csproj" />
     <ProjectReference Include="..\AgentOS.Runtime.Services\AgentOS.Runtime.Services.csproj" />
   </ItemGroup>
 
