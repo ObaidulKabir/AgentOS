@@ -47,11 +47,12 @@ public sealed record AgentDecl(
     string? DocComment, TextSpan Span) : Declaration(DocComment, Span);
 
 public sealed record InputDecl(string Name, TypeRef Type, Expr? DefaultValue, TextSpan Span);
-public sealed record OutputDecl(string Name, Expr ValueRef, TextSpan Span);
+public sealed record OutputDecl(string Name, TypeRef Type, Expr ValueRef, TextSpan Span);
 public sealed record ConfigDecl(string Name, TypeRef Type, Expr? DefaultValue, TextSpan Span);
 
 public enum BudgetDimensionKind { Money, Tokens, Duration, Count }
-public sealed record BudgetLimit(string Dimension, Expr Limit, TextSpan Span);
+/// <param name="IsUpperBound"><c>true</c> for <c>&lt;=</c>, <c>false</c> for <c>&gt;=</c> (kept so the source form survives a print/reparse round trip).</param>
+public sealed record BudgetLimit(string Dimension, bool IsUpperBound, Expr Limit, TextSpan Span);
 public sealed record BudgetDecl(IReadOnlyList<BudgetLimit> Limits, Expr? WarnAt, TextSpan Span);
 
 public sealed record SpaceDecl(string Name, string Pattern, IReadOnlyList<string> Members, TextSpan Span);

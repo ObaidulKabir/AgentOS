@@ -532,10 +532,10 @@ public sealed class Parser
         Expect(SyntaxKind.OutputKeyword, "");
         string name = Expect(SyntaxKind.Identifier, "as output name").Text;
         Expect(SyntaxKind.Colon, "after output name (expected 'output name: Type' or 'output name = expr')");
-        ParseTypeRef(); // declared output type; the binding below is what actually matters at this stage
+        var type = ParseTypeRef();
         Expr value = new IdentifierExpr(name, Current.Span);
         if (Is(SyntaxKind.Equals)) { Advance(); value = ParseExpression(); }
-        return new OutputDecl(name, value, SpanTo(start));
+        return new OutputDecl(name, type, value, SpanTo(start));
     }
 
     private ConfigDecl ParseConfigDecl()
@@ -573,9 +573,9 @@ public sealed class Parser
                 _diagnostics.ReportError("AOL2010", "Expected '<=' or '>=' after a budget dimension", Current.Span);
                 continue;
             }
-            Advance();
+            bool isUpperBound = Advance().Kind == SyntaxKind.LessEquals;
             var limit = ParseExpression();
-            limits.Add(new BudgetLimit(dimension, limit, SpanTo(lStart)));
+            limits.Add(new BudgetLimit(dimension, isUpperBound, limit, SpanTo(lStart)));
         }
         Expect(SyntaxKind.CloseBrace, "to close the budget block");
         return new BudgetDecl(limits, warnAt, SpanTo(start));

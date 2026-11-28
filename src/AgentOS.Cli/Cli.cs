@@ -1,6 +1,7 @@
 using AgentOS.Language.Ast;
 using AgentOS.Language.Csm;
 using AgentOS.Language.Diagnostics;
+using AgentOS.Language.Formatting;
 using AgentOS.Language.Semantics;
 using AgentOS.Language.Syntax;
 
@@ -23,9 +24,10 @@ public static class Cli
           aos check <file.aol>              Parse and check a module; print diagnostics.
           aos build <file.aol> [-o <path>]   Check, then lower to the CSM and print its
                                              canonical JSON (to <path> if given, else stdout).
+          aos fmt <file.aol> [-o <path>]     Print the canonical form of a module (parse-only).
           aos --help                        Show this message.
 
-        Not yet implemented: fmt, test, run --local, publish, deploy, explain.
+        Not yet implemented: test, run --local, publish, deploy, explain.
         """;
 
     public static int Run(string[] args, TextWriter stdout, TextWriter stderr)
@@ -46,6 +48,7 @@ public static class Cli
         {
             "check" => RunCheck(rest, stdout, stderr),
             "build" => RunBuild(rest, stdout, stderr),
+            "fmt" => RunFmt(rest, stdout, stderr),
             var other => Unknown(other, stderr),
         };
     }
@@ -92,7 +95,7 @@ public static class Cli
             return 1;
         }
 
-        var compiled = Lowering.Lower(module!, binder!, source!);
+        var compiled = Lowering.Lower(module!, binder!);
         var json = CanonicalJson.Serialize(compiled);
 
         if (outputPath is null)
@@ -103,6 +106,43 @@ public static class Cli
         {
             File.WriteAllText(outputPath, json);
             stderr.WriteLine($"aos: wrote {compiled.Nodes.Count} node(s) to {outputPath}");
+        }
+        return 0;
+    }
+
+    /// <summary>Prints the canonical form of a module. Parse-only (no semantic check), so it works on files with checker errors, but refuses files that don't parse.</summary>
+    private static int RunFmt(string[] args, TextWriter stdout, TextWriter stderr)
+    {
+        string? outputPath = null;
+        var positional = new List<string>();
+        for (int i = 0; i < args.Length; i++)
+        {
+            if (args[i] == "-o")
+            {
+                if (i + 1 >= args.Length) { stderr.WriteLine("aos: -o needs a path"); return 2; }
+                outputPath = args[++i];
+            }
+            else positional.Add(args[i]);
+        }
+
+        if (!TryReadSourceFile(positional.ToArray(), stderr, out var path, out var source))
+            return path is null ? 2 : 3;
+
+        var diagnostics = new DiagnosticBag();
+        var module = Parser.Parse(source!, diagnostics);
+        if (diagnostics.HasErrors)
+        {
+            PrintDiagnostics(diagnostics, path!, stderr);
+            stderr.WriteLine("aos: cannot format a file that does not parse");
+            return 1;
+        }
+
+        var formatted = ModulePrinter.Print(module);
+        if (outputPath is null) stdout.Write(formatted);
+        else
+        {
+            File.WriteAllText(outputPath, formatted);
+            stderr.WriteLine($"aos: wrote formatted output to {outputPath}");
         }
         return 0;
     }

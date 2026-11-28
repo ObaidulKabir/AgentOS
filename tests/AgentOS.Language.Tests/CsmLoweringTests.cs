@@ -56,7 +56,7 @@ public class CsmLoweringTests
         var checker = new Checker(module, diagnostics);
         checker.Check();
         Assert.Empty(diagnostics.Diagnostics);
-        return Lowering.Lower(module, checker.Binder, source);
+        return Lowering.Lower(module, checker.Binder);
     }
 
     [Fact]

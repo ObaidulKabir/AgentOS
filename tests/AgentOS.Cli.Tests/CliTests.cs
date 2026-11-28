@@ -98,6 +98,23 @@ public class CliTests
     }
 
     [Fact]
+    public void Fmt_PrintsCanonicalFormToStdout()
+    {
+        var (exitCode, stdout, _) = RunWithTempFile("module   m\ntype   X{a:Int}", "fmt");
+        Assert.Equal(0, exitCode);
+        Assert.Equal("module m\n\ntype X {\n  a: Int\n}\n", stdout.Replace("\r\n", "\n"));
+    }
+
+    [Fact]
+    public void Fmt_OnFileThatDoesNotParse_ReturnsOneAndPrintsNothing()
+    {
+        var (exitCode, stdout, stderr) = RunWithTempFile("module m\ntype X { a: }", "fmt");
+        Assert.Equal(1, exitCode);
+        Assert.Empty(stdout);
+        Assert.Contains("does not parse", stderr);
+    }
+
+    [Fact]
     public void Build_OnCleanModule_PrintsCanonicalJsonToStdout()
     {
         var (exitCode, stdout, _) = RunWithTempFile(CleanSource, "build");
