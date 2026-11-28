@@ -57,6 +57,14 @@ public sealed record ContractDecl(
     IReadOnlyList<CriterionDecl> Criteria, IReadOnlyList<RemediationStep> Remediation,
     string? DocComment, TextSpan Span) : Declaration(DocComment, Span);
 
+public enum EvaluatorKind { Extension, Model }
+
+/// <summary><c>implemented by dotnet "Class"</c> (an extension) or <c>judged by model { rubric = ...; model { ... } }</c> (Resource &amp; Quality §8.2).</summary>
+public sealed record EvaluatorDecl(
+    bool IsPublic, string Name, IReadOnlyList<ParameterDecl> Parameters, TypeRef ReturnType,
+    EvaluatorKind Kind, string? Host, string? Implementation, EffectClass Effects,
+    Expr? Rubric, ModelBinding? Model, string? DocComment, TextSpan Span) : Declaration(DocComment, Span);
+
 public sealed record InputDecl(string Name, TypeRef Type, Expr? DefaultValue, TextSpan Span);
 public sealed record OutputDecl(string Name, TypeRef Type, Expr ValueRef, TextSpan Span);
 public sealed record ConfigDecl(string Name, TypeRef Type, Expr? DefaultValue, TextSpan Span);

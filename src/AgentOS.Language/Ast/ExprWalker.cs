@@ -16,6 +16,34 @@ public static class ExprWalker
         return found;
     }
 
+    /// <summary>Plain function-style calls (<c>Name(args)</c>) anywhere in <paramref name="expr"/>; method-style calls such as <c>xs.all(...)</c> are not included.</summary>
+    public static IEnumerable<(string Name, CallExpr Call)> CollectPlainCalls(Expr expr)
+    {
+        var found = new List<(string, CallExpr)>();
+        void Visit(Expr e)
+        {
+            switch (e)
+            {
+                case CallExpr c:
+                    if (c.Callee is IdentifierExpr id) found.Add((id.Name, c));
+                    else Visit(c.Callee);
+                    foreach (var a in c.Arguments) Visit(a);
+                    break;
+                case MemberAccessExpr m: Visit(m.Target); break;
+                case IndexExpr ix: Visit(ix.Target); Visit(ix.Index); break;
+                case BinaryExpr b: Visit(b.Left); Visit(b.Right); break;
+                case UnaryExpr u: Visit(u.Operand); break;
+                case TernaryExpr t: Visit(t.Condition); Visit(t.WhenTrue); Visit(t.WhenFalse); break;
+                case CoalesceExpr co: Visit(co.Left); Visit(co.Right); break;
+                case RangeExpr r: Visit(r.Low); Visit(r.High); break;
+                case ListExpr l: foreach (var el in l.Elements) Visit(el); break;
+                case MapExpr mp: foreach (var en in mp.Entries) { Visit(en.Key); Visit(en.Value); } break;
+            }
+        }
+        Visit(expr);
+        return found;
+    }
+
     private static void Walk(Expr e, List<string> found)
     {
         switch (e)

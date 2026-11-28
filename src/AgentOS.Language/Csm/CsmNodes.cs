@@ -32,6 +32,11 @@ public sealed record CapabilityCsm(
     string Id, string Name, IReadOnlyList<CsmParameter> Parameters, CsmTypeRef ReturnType, string Effects)
     : CsmNode(Id, "capability", Name);
 
+public sealed record EvaluatorCsm(
+    string Id, string Name, IReadOnlyList<CsmParameter> Parameters, CsmTypeRef ReturnType, string EvaluatorKind,
+    string? Host, string? Implementation, string Effects, string? RubricSource,
+    IReadOnlyList<CsmModelRequirement> ModelRequirements) : CsmNode(Id, "evaluator", Name);
+
 public sealed record CsmCriterion(bool IsMandatory, string CheckSource, string? Independence);
 public sealed record CsmRemediationStep(string Kind, int? MaxAttempts, string? Role);
 

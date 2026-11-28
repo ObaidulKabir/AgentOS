@@ -90,7 +90,9 @@ public class ContractTests
               }
             }
             """);
-        Assert.Empty(d.Diagnostics);
+        // The contract's evaluators are deliberately undeclared here: only advisory AOL3013 warnings, no errors.
+        Assert.False(d.HasErrors);
+        Assert.All(d.Diagnostics, x => Assert.Equal("AOL3013", x.Code));
     }
 
     [Fact]

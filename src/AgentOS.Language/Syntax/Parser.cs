@@ -141,6 +141,7 @@ public sealed class Parser
             SyntaxKind.CapabilityKeyword => ParseCapabilityDecl(isPublic),
             SyntaxKind.AgentKeyword => ParseAgentDecl(isPublic),
             SyntaxKind.ContractKeyword => ParseContractDecl(isPublic),
+            SyntaxKind.EvaluatorKeyword => ParseEvaluatorDecl(isPublic),
             SyntaxKind.ApplicationKeyword => ParseApplicationDecl(isPublic),
             _ => UnrecognizedDeclaration(),
         };
@@ -463,6 +464,70 @@ public sealed class Parser
         }
         Expect(SyntaxKind.CloseBrace, "to close the autonomy block");
         return rules;
+    }
+
+    // ----- evaluator -----
+
+    private EvaluatorDecl ParseEvaluatorDecl(bool isPublic)
+    {
+        int start = Current.Span.Start;
+        Expect(SyntaxKind.EvaluatorKeyword, "");
+        string name = Expect(SyntaxKind.Identifier, "as evaluator name").Text;
+        Expect(SyntaxKind.OpenParen, "to start the parameter list");
+        var parameters = ParseParameterList();
+        Expect(SyntaxKind.CloseParen, "to close the parameter list");
+        Expect(SyntaxKind.Arrow, "before the evaluator's return type");
+        var returnType = ParseTypeRef();
+
+        var kind = EvaluatorKind.Extension;
+        string? host = null, implementation = null;
+        var effects = EffectClass.None;
+        Expr? rubric = null;
+        ModelBinding? model = null;
+
+        if (Is(SyntaxKind.ImplementedKeyword))
+        {
+            Advance();
+            Expect(SyntaxKind.ByKeyword, "after 'implemented'");
+            host = Expect(SyntaxKind.Identifier, "as the extension host (e.g. dotnet)").Text;
+            implementation = Expect(SyntaxKind.StringLiteral, "as the implementation name").Value as string;
+            if (Is(SyntaxKind.EffectsKeyword)) { Advance(); effects = ParseEffectClass(); }
+        }
+        else if (Is(SyntaxKind.JudgedKeyword))
+        {
+            kind = EvaluatorKind.Model;
+            Advance();
+            Expect(SyntaxKind.ByKeyword, "after 'judged'");
+            Expect(SyntaxKind.ModelKeyword, "after 'judged by'");
+            Expect(SyntaxKind.OpenBrace, "to start the judged-by-model block");
+            while (!Is(SyntaxKind.CloseBrace) && !Is(SyntaxKind.EndOfFile))
+            {
+                if (Is(SyntaxKind.RubricKeyword))
+                {
+                    Advance();
+                    Expect(SyntaxKind.Equals, "after 'rubric'");
+                    rubric = ParseExpression();
+                }
+                else if (Is(SyntaxKind.ModelKeyword))
+                {
+                    Advance();
+                    model = ParseModelBinding();
+                }
+                else
+                {
+                    _diagnostics.ReportError("AOL2018", $"'{Current.Text}' is not supported in a judged-by-model block (expected 'rubric' or 'model')", Current.Span);
+                    Advance();
+                }
+            }
+            Expect(SyntaxKind.CloseBrace, "to close the judged-by-model block");
+        }
+        else
+        {
+            _diagnostics.ReportError("AOL2019", "An evaluator needs 'implemented by <host> \"...\"' or 'judged by model { ... }'", Current.Span);
+        }
+
+        return new EvaluatorDecl(isPublic, name, parameters, returnType, kind, host, implementation, effects, rubric, model,
+            ConsumeDocCommentBefore(), SpanTo(start));
     }
 
     // ----- contract (quality gates) -----

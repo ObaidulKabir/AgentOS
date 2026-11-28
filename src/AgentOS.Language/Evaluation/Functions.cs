@@ -12,6 +12,9 @@ namespace AgentOS.Language.Evaluation;
 /// </summary>
 public static class Functions
 {
+    public static bool IsBuiltIn(string name) =>
+        name is "size" or "contains" or "startsWith" or "endsWith" or "sum" or "min" or "max" or "distinct";
+
     public static object? Invoke(string name, IReadOnlyList<object?> args, TextSpan span) => name switch
     {
         "size" => Size(Arg(args, 0, name, span), span),

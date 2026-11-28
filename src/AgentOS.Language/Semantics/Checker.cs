@@ -36,6 +36,7 @@ public sealed class Checker
                 case CapabilityDecl c: CheckCapability(c); break;
                 case AgentDecl a: CheckAgent(a); break;
                 case ContractDecl c: CheckContract(c); break;
+                case EvaluatorDecl e: CheckEvaluator(e); break;
                 case ApplicationDecl a: CheckApplication(a); break;
             }
         }
@@ -62,6 +63,45 @@ public sealed class Checker
     {
         foreach (var p in c.Parameters) Binder.Resolve(p.Type);
         Binder.Resolve(c.SubjectType);
+
+        foreach (var criterion in c.Criteria)
+            foreach (var (name, call) in ExprWalker.CollectPlainCalls(criterion.Check))
+                CheckCriterionCall(c, name, call, criterion);
+    }
+
+    private void CheckEvaluator(EvaluatorDecl e)
+    {
+        foreach (var p in e.Parameters) Binder.Resolve(p.Type);
+        Binder.Resolve(e.ReturnType);
+        if (e.Kind == EvaluatorKind.Model && e.Rubric is null)
+            _diagnostics.ReportError("AOL3015", $"Model evaluator '{e.Name}' needs a 'rubric = ...' in its judged-by-model block", e.Span);
+    }
+
+    /// <summary>
+    /// A contract criterion's calls must be declared evaluators (AOL §11.3 "every mandatory
+    /// criterion has an evaluator for the right subject type"): right argument count, and when the
+    /// first argument is <c>subject</c>, the evaluator's first parameter must be the contract's subject type.
+    /// Built-in expression functions are fine; unknown names are warnings (they may be imported).
+    /// </summary>
+    private void CheckCriterionCall(ContractDecl contract, string name, CallExpr call, CriterionDecl criterion)
+    {
+        var evaluator = Binder.FindEvaluator(name);
+        if (evaluator is null)
+        {
+            if (!Evaluation.Functions.IsBuiltIn(name) && !Binder.IsKnownOrImported(name))
+                _diagnostics.ReportWarning("AOL3013",
+                    $"Contract '{contract.Name}' calls '{name}', which is not a declared or imported evaluator", criterion.Span);
+            return;
+        }
+
+        if (call.Arguments.Count != evaluator.Parameters.Count)
+            _diagnostics.ReportError("AOL3016",
+                $"Evaluator '{evaluator.Name}' takes {evaluator.Parameters.Count} argument(s), found {call.Arguments.Count}", criterion.Span);
+
+        if (call.Arguments.Count > 0 && call.Arguments[0] is IdentifierExpr { Name: "subject" }
+            && evaluator.Parameters.Count > 0 && evaluator.Parameters[0].Type.Name != contract.SubjectType.Name)
+            _diagnostics.ReportError("AOL3014",
+                $"Evaluator '{evaluator.Name}' judges '{evaluator.Parameters[0].Type.Name}', but contract '{contract.Name}' is for '{contract.SubjectType.Name}'", criterion.Span);
     }
 
     /// <summary>

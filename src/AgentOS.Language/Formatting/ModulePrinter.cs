@@ -44,6 +44,7 @@ public static class ModulePrinter
         CapabilityDecl c => PrintCapability(c),
         AgentDecl a => PrintAgent(a),
         ContractDecl c => PrintContract(c),
+        EvaluatorDecl e => PrintEvaluator(e),
         ApplicationDecl a => PrintApplication(a),
         _ => throw new NotSupportedException($"Cannot print declaration {decl.GetType().Name}"),
     };
@@ -88,6 +89,32 @@ public static class ModulePrinter
         var parameters = string.Join(", ", c.Parameters.Select(p =>
             $"{p.Name}: {PrintTypeRef(p.Type)}" + (p.DefaultValue is null ? "" : $" = {ExprPrinter.Print(p.DefaultValue)}")));
         return $"{Vis(c.IsPublic)}capability {c.Name}({parameters}) -> {PrintTypeRef(c.ReturnType)} {{\n  effects {PrintEffect(c.Effects)}\n}}\n";
+    }
+
+    private static string PrintEvaluator(EvaluatorDecl e)
+    {
+        var parameters = string.Join(", ", e.Parameters.Select(p =>
+            $"{p.Name}: {PrintTypeRef(p.Type)}" + (p.DefaultValue is null ? "" : $" = {ExprPrinter.Print(p.DefaultValue)}")));
+        var sb = new StringBuilder();
+        sb.AppendLine($"{Vis(e.IsPublic)}evaluator {e.Name}({parameters}) -> {PrintTypeRef(e.ReturnType)}");
+        if (e.Kind == EvaluatorKind.Extension)
+        {
+            sb.AppendLine($"  implemented by {e.Host} {ExprPrinter.Quote(e.Implementation ?? "")}");
+            sb.AppendLine($"  effects {PrintEffect(e.Effects)}");
+        }
+        else
+        {
+            sb.AppendLine("  judged by model {");
+            if (e.Rubric is not null) sb.AppendLine($"    rubric = {ExprPrinter.Print(e.Rubric)}");
+            if (e.Model is not null)
+            {
+                sb.AppendLine("    model {");
+                foreach (var r in e.Model.Requirements) sb.AppendLine("      " + PrintModelRequirement(r));
+                sb.AppendLine("    }");
+            }
+            sb.AppendLine("  }");
+        }
+        return sb.ToString();
     }
 
     private static string PrintContract(ContractDecl c)
