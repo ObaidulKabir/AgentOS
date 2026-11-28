@@ -25,13 +25,13 @@ jobs:
           global-json-file: global.json
 
       - name: Restore
-        run: dotnet restore AgentOS.sln
+        run: dotnet restore AgentOS.slnx
 
       - name: Build
-        run: dotnet build AgentOS.sln --no-restore --configuration Release
+        run: dotnet build AgentOS.slnx --no-restore --configuration Release
 
-      - name: Architecture boundary tests
-        run: dotnet test tests/AgentOS.ArchitectureTests --no-build --configuration Release --logger "trx;LogFileName=architecture-tests.trx"
+      - name: Test
+        run: dotnet test AgentOS.slnx --no-build --configuration Release --logger "trx;LogFileName=test-results.trx"
 
       - name: Upload test results
         if: always()

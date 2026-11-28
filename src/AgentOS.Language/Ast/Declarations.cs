@@ -1,0 +1,73 @@
+using AgentOS.Language.Syntax;
+
+namespace AgentOS.Language.Ast;
+
+/// <summary>
+/// Declaration AST for the language MVP subset (AOL §13). Each node here is meant to map,
+/// one declaration to one domain-model definition object (AOL-02, ADR-0011) once the lowering
+/// pass (AOL §11) exists; that pass is not implemented yet — this is parsing only.
+/// </summary>
+public abstract record Declaration(string? DocComment, TextSpan Span);
+
+public sealed record ModuleFile(string ModuleName, IReadOnlyList<ImportDecl> Imports, IReadOnlyList<Declaration> Declarations, TextSpan Span);
+
+public sealed record ImportDecl(string QualifiedName, string? Alias, TextSpan Span);
+
+public sealed record FieldDecl(string Name, TypeRef Type, Expr? DefaultValue, TextSpan Span);
+
+public sealed record TypeDecl(bool IsPublic, string Name, TypeRef? AliasOf, IReadOnlyList<FieldDecl> Fields, string? DocComment, TextSpan Span)
+    : Declaration(DocComment, Span);
+
+public sealed record ArtifactDecl(bool IsPublic, string Name, IReadOnlyList<FieldDecl> Fields, string? DocComment, TextSpan Span)
+    : Declaration(DocComment, Span);
+
+public sealed record EnumDecl(bool IsPublic, string Name, IReadOnlyList<string> Members, string? DocComment, TextSpan Span)
+    : Declaration(DocComment, Span);
+
+public sealed record ParameterDecl(string Name, TypeRef Type, Expr? DefaultValue);
+
+public enum EffectClass { None, ReadInternal, ReadExternal, WriteInternal, WriteExternal }
+
+public sealed record CapabilityDecl(
+    bool IsPublic, string Name, IReadOnlyList<ParameterDecl> Parameters, TypeRef ReturnType,
+    EffectClass Effects, string? DocComment, TextSpan Span) : Declaration(DocComment, Span);
+
+/// <summary>A single rule inside an <c>autonomy { ... }</c> block (AOL §4.2).</summary>
+public enum AutonomyVerdict { Allow, Deny, RequireApproval }
+public sealed record AutonomyRule(AutonomyVerdict Verdict, string Action, Expr? Where, TextSpan Span);
+
+public sealed record ModelBinding(IReadOnlyList<ModelRequirement> Requirements, TextSpan Span);
+public enum ModelRequirementKind { Require, Prefer }
+public sealed record ModelRequirement(ModelRequirementKind Kind, string Name, Expr? Value, TextSpan Span);
+
+public sealed record AgentDecl(
+    bool IsPublic, string Name, string? ExtendsAgent, IReadOnlyList<string> Traits,
+    Expr? Role, IReadOnlyList<string> Provides, IReadOnlyList<string> Uses,
+    ModelBinding? Model, IReadOnlyList<AutonomyRule> Autonomy,
+    string? DocComment, TextSpan Span) : Declaration(DocComment, Span);
+
+public sealed record InputDecl(string Name, TypeRef Type, Expr? DefaultValue, TextSpan Span);
+public sealed record OutputDecl(string Name, Expr ValueRef, TextSpan Span);
+public sealed record ConfigDecl(string Name, TypeRef Type, Expr? DefaultValue, TextSpan Span);
+
+public enum BudgetDimensionKind { Money, Tokens, Duration, Count }
+public sealed record BudgetLimit(string Dimension, Expr Limit, TextSpan Span);
+public sealed record BudgetDecl(IReadOnlyList<BudgetLimit> Limits, Expr? WarnAt, TextSpan Span);
+
+public sealed record SpaceDecl(string Name, string Pattern, IReadOnlyList<string> Members, TextSpan Span);
+
+/// <summary><c>work name = Capability(args) by Assignee [after x] [accept Contract(args)]</c> (AOL §4.6).</summary>
+public sealed record WorkDecl(
+    string Name, string CapabilityName, IReadOnlyList<Expr> Arguments, string Assignee,
+    IReadOnlyList<string> AfterDependencies, Expr? AcceptContract, TextSpan Span);
+
+public enum ObjectiveKind { Achievement, Maintenance, Optimization, Reactive }
+
+public sealed record ObjectiveDecl(
+    string Name, ObjectiveKind Kind, IReadOnlyList<WorkDecl> WorkItems,
+    (string Name, Expr Value)? Outcome, TextSpan Span);
+
+public sealed record ApplicationDecl(
+    string Name, IReadOnlyList<InputDecl> Inputs, IReadOnlyList<OutputDecl> Outputs,
+    IReadOnlyList<ConfigDecl> Configs, BudgetDecl? Budget, IReadOnlyList<SpaceDecl> Spaces,
+    IReadOnlyList<ObjectiveDecl> Objectives, string? DocComment, TextSpan Span) : Declaration(DocComment, Span);

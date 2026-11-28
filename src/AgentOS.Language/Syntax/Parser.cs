@@ -1,0 +1,1008 @@
+using AgentOS.Language.Ast;
+using AgentOS.Language.Diagnostics;
+
+namespace AgentOS.Language.Syntax;
+
+/// <summary>
+/// Recursive-descent parser for the AOL language MVP subset (AOL §13).
+///
+/// Covered: module header and imports; <c>type</c> (record and alias/refinement forms),
+/// <c>artifact</c>, <c>enum</c>; <c>capability</c> (parameters, return type, <c>effects</c>);
+/// <c>agent</c> (<c>role</c>, <c>provides</c>, <c>uses</c>, <c>model</c>, <c>autonomy</c>,
+/// <c>extends</c>/<c>with</c>); <c>application</c> (<c>input</c>, <c>output</c>, <c>config</c>,
+/// <c>budget</c>, <c>space</c>, <c>objective</c> with declared <c>work</c> items); and the full
+/// CEL-shaped expression grammar (AOL §6) these embed — literals, quantities, lists, member and
+/// index access, calls, unary/binary operators with CEL-like precedence, ranges with <c>in</c>,
+/// ternary, null-coalescing.
+///
+/// Not yet covered (left for later passes): <c>trait</c>, agent <c>profile</c>/<c>context</c>
+/// sections, <c>union</c> types, <c>contract</c>/<c>evaluator</c>/<c>policy</c>/<c>on</c>/<c>test</c>
+/// declarations, pattern matching (<c>match</c>), competitive work (<c>competing</c>), and
+/// remediation blocks. An unrecognized member inside a body is a diagnostic, not a silent skip.
+/// </summary>
+public sealed class Parser
+{
+    private readonly List<Token> _tokens;
+    private readonly DiagnosticBag _diagnostics;
+    private int _pos;
+
+    private static readonly HashSet<string> UnitWords =
+        ["USD", "EUR", "GBP", "tokens", "min", "sec", "hour", "hours", "day", "days", "ms"];
+
+    public Parser(List<Token> tokens, DiagnosticBag diagnostics)
+    {
+        _tokens = tokens;
+        _diagnostics = diagnostics;
+    }
+
+    public static ModuleFile Parse(string source, DiagnosticBag diagnostics)
+    {
+        var tokens = new Lexer(source, diagnostics).Tokenize();
+        return new Parser(tokens, diagnostics).ParseModuleFile();
+    }
+
+    // ----- token stream helpers -----
+
+    private Token Current => _tokens[_pos];
+    private Token PeekAt(int offset) => _tokens[Math.Min(_pos + offset, _tokens.Count - 1)];
+    private bool Is(SyntaxKind kind) => Current.Kind == kind;
+
+    private Token Advance()
+    {
+        var t = Current;
+        if (_pos < _tokens.Count - 1) _pos++;
+        SkipComments();
+        return t;
+    }
+
+    private void SkipComments()
+    {
+        while (Is(SyntaxKind.LineComment) || Is(SyntaxKind.DocComment) || Is(SyntaxKind.BlockComment))
+            if (_pos < _tokens.Count - 1) _pos++; else break;
+    }
+
+    private Token Expect(SyntaxKind kind, string context)
+    {
+        if (Current.Kind == kind) return Advance();
+        _diagnostics.ReportError("AOL2001", $"Expected {kind} {context}, found {Current.Kind} '{Current.Text}'", Current.Span);
+        return Current; // don't advance past EOF on error; caller loops rely on EOF to terminate
+    }
+
+    private string? ConsumeDocCommentBefore()
+    {
+        // Doc comments were skipped by SkipComments(); recovering their text would need the raw
+        // token list without skipping — deferred along with CSM trivia (ADR-0011) for now.
+        return null;
+    }
+
+    // ----- module -----
+
+    private ModuleFile ParseModuleFile()
+    {
+        SkipComments();
+        int start = Current.Span.Start;
+        string moduleName = "";
+        if (Is(SyntaxKind.ModuleKeyword))
+        {
+            Advance();
+            moduleName = ParseQualifiedName();
+        }
+        else
+        {
+            _diagnostics.ReportError("AOL2002", "Expected 'module' declaration at the start of the file", Current.Span);
+        }
+
+        var imports = new List<ImportDecl>();
+        while (Is(SyntaxKind.ImportKeyword))
+            imports.Add(ParseImport());
+
+        var decls = new List<Declaration>();
+        while (!Is(SyntaxKind.EndOfFile))
+        {
+            var before = _pos;
+            decls.Add(ParseDeclaration());
+            if (_pos == before) Advance(); // guarantee forward progress on unrecoverable errors
+        }
+
+        return new ModuleFile(moduleName, imports, decls, SpanTo(start));
+    }
+
+    private string ParseQualifiedName()
+    {
+        var sb = new System.Text.StringBuilder(Expect(SyntaxKind.Identifier, "in qualified name").Text);
+        while (Is(SyntaxKind.Dot) && PeekAt(1).Kind == SyntaxKind.Identifier)
+        {
+            Advance();
+            sb.Append('.').Append(Advance().Text);
+        }
+        return sb.ToString();
+    }
+
+    private ImportDecl ParseImport()
+    {
+        int start = Current.Span.Start;
+        Expect(SyntaxKind.ImportKeyword, "");
+        string name = ParseQualifiedName();
+        string? alias = null;
+        if (Is(SyntaxKind.AsKeyword)) { Advance(); alias = Expect(SyntaxKind.Identifier, "as import alias").Text; }
+        return new ImportDecl(name, alias, SpanTo(start));
+    }
+
+    private Declaration ParseDeclaration()
+    {
+        bool isPublic = false;
+        if (Is(SyntaxKind.PublicKeyword)) { Advance(); isPublic = true; }
+
+        return Current.Kind switch
+        {
+            SyntaxKind.TypeKeyword => ParseTypeDecl(isPublic),
+            SyntaxKind.ArtifactKeyword => ParseArtifactDecl(isPublic),
+            SyntaxKind.EnumKeyword => ParseEnumDecl(isPublic),
+            SyntaxKind.CapabilityKeyword => ParseCapabilityDecl(isPublic),
+            SyntaxKind.AgentKeyword => ParseAgentDecl(isPublic),
+            SyntaxKind.ApplicationKeyword => ParseApplicationDecl(isPublic),
+            _ => UnrecognizedDeclaration(),
+        };
+    }
+
+    private Declaration UnrecognizedDeclaration()
+    {
+        _diagnostics.ReportError("AOL2003",
+            $"'{Current.Text}' does not start a declaration this parser supports yet (trait/union/contract/evaluator/policy/on/test are not implemented)",
+            Current.Span);
+        var span = Current.Span;
+        Advance();
+        return new UnsupportedDecl(span);
+    }
+
+    // ----- type / artifact / enum -----
+
+    private TypeDecl ParseTypeDecl(bool isPublic)
+    {
+        int start = Current.Span.Start;
+        Expect(SyntaxKind.TypeKeyword, "");
+        string name = Expect(SyntaxKind.Identifier, "as type name").Text;
+
+        if (Is(SyntaxKind.Equals))
+        {
+            Advance();
+            var aliasOf = ParseTypeRef();
+            return new TypeDecl(isPublic, name, aliasOf, [], ConsumeDocCommentBefore(), SpanTo(start));
+        }
+
+        Expect(SyntaxKind.OpenBrace, "to start a record type body");
+        var fields = ParseFieldList();
+        Expect(SyntaxKind.CloseBrace, "to close the record type body");
+        return new TypeDecl(isPublic, name, null, fields, ConsumeDocCommentBefore(), SpanTo(start));
+    }
+
+    private ArtifactDecl ParseArtifactDecl(bool isPublic)
+    {
+        int start = Current.Span.Start;
+        Expect(SyntaxKind.ArtifactKeyword, "");
+        string name = Expect(SyntaxKind.Identifier, "as artifact name").Text;
+        Expect(SyntaxKind.OpenBrace, "to start the artifact body");
+        var fields = ParseFieldList();
+        Expect(SyntaxKind.CloseBrace, "to close the artifact body");
+        return new ArtifactDecl(isPublic, name, fields, ConsumeDocCommentBefore(), SpanTo(start));
+    }
+
+    private List<FieldDecl> ParseFieldList()
+    {
+        var fields = new List<FieldDecl>();
+        while (Is(SyntaxKind.Identifier) && PeekAt(1).Kind == SyntaxKind.Colon)
+        {
+            int fStart = Current.Span.Start;
+            string fname = Advance().Text;
+            Expect(SyntaxKind.Colon, "after field name");
+            var type = ParseTypeRef();
+            Expr? def = null;
+            if (Is(SyntaxKind.Equals)) { Advance(); def = ParseExpression(); }
+            fields.Add(new FieldDecl(fname, type, def, SpanTo(fStart)));
+        }
+        return fields;
+    }
+
+    private EnumDecl ParseEnumDecl(bool isPublic)
+    {
+        int start = Current.Span.Start;
+        Expect(SyntaxKind.EnumKeyword, "");
+        string name = Expect(SyntaxKind.Identifier, "as enum name").Text;
+        Expect(SyntaxKind.OpenBrace, "to start the enum body");
+        var members = new List<string>();
+        while (!Is(SyntaxKind.CloseBrace) && !Is(SyntaxKind.EndOfFile))
+        {
+            members.Add(Expect(SyntaxKind.Identifier, "as enum member").Text);
+            if (Is(SyntaxKind.Comma)) Advance();
+        }
+        Expect(SyntaxKind.CloseBrace, "to close the enum body");
+        return new EnumDecl(isPublic, name, members, ConsumeDocCommentBefore(), SpanTo(start));
+    }
+
+    // ----- type references -----
+
+    private TypeRef ParseTypeRef()
+    {
+        int start = Current.Span.Start;
+        string name = Expect(SyntaxKind.Identifier, "as a type name").Text;
+
+        var typeArgs = new List<TypeRef>();
+        if (Is(SyntaxKind.Less))
+        {
+            Advance();
+            typeArgs.Add(ParseTypeRef());
+            while (Is(SyntaxKind.Comma)) { Advance(); typeArgs.Add(ParseTypeRef()); }
+            Expect(SyntaxKind.Greater, "to close generic type arguments");
+        }
+
+        bool isOptional = false;
+        if (Is(SyntaxKind.Question)) { Advance(); isOptional = true; }
+
+        Expr? refinement = null;
+        if (Is(SyntaxKind.WhereKeyword)) { Advance(); refinement = ParseExpression(); }
+
+        return new TypeRef(name, typeArgs, isOptional, refinement, SpanTo(start));
+    }
+
+    // ----- capability -----
+
+    private CapabilityDecl ParseCapabilityDecl(bool isPublic)
+    {
+        int start = Current.Span.Start;
+        Expect(SyntaxKind.CapabilityKeyword, "");
+        string name = Expect(SyntaxKind.Identifier, "as capability name").Text;
+        Expect(SyntaxKind.OpenParen, "to start the parameter list");
+        var parameters = ParseParameterList();
+        Expect(SyntaxKind.CloseParen, "to close the parameter list");
+        Expect(SyntaxKind.Arrow, "before the capability's return type");
+        var returnType = ParseTypeRef();
+
+        var effects = EffectClass.None;
+        if (Is(SyntaxKind.OpenBrace))
+        {
+            Advance();
+            while (!Is(SyntaxKind.CloseBrace) && !Is(SyntaxKind.EndOfFile))
+            {
+                if (Is(SyntaxKind.EffectsKeyword))
+                {
+                    Advance();
+                    effects = ParseEffectClass();
+                }
+                else
+                {
+                    _diagnostics.ReportError("AOL2004",
+                        $"'{Current.Text}' is not a supported capability member yet (only 'effects' is implemented)", Current.Span);
+                    Advance();
+                }
+            }
+            Expect(SyntaxKind.CloseBrace, "to close the capability body");
+        }
+
+        return new CapabilityDecl(isPublic, name, parameters, returnType, effects, ConsumeDocCommentBefore(), SpanTo(start));
+    }
+
+    private EffectClass ParseEffectClass()
+    {
+        string text = ParseQualifiedName();
+        return text switch
+        {
+            "none" => EffectClass.None,
+            "read.internal" => EffectClass.ReadInternal,
+            "read.external" => EffectClass.ReadExternal,
+            "write.internal" => EffectClass.WriteInternal,
+            "write.external" => EffectClass.WriteExternal,
+            _ => Unknown(text),
+        };
+
+        EffectClass Unknown(string t)
+        {
+            _diagnostics.ReportError("AOL2005", $"Unknown effect class '{t}'", Current.Span);
+            return EffectClass.None;
+        }
+    }
+
+    private List<ParameterDecl> ParseParameterList()
+    {
+        var parameters = new List<ParameterDecl>();
+        if (Is(SyntaxKind.CloseParen)) return parameters;
+        parameters.Add(ParseParameter());
+        while (Is(SyntaxKind.Comma)) { Advance(); parameters.Add(ParseParameter()); }
+        return parameters;
+    }
+
+    private ParameterDecl ParseParameter()
+    {
+        string name = Expect(SyntaxKind.Identifier, "as parameter name").Text;
+        Expect(SyntaxKind.Colon, "after parameter name");
+        var type = ParseTypeRef();
+        Expr? def = null;
+        if (Is(SyntaxKind.Equals)) { Advance(); def = ParseExpression(); }
+        return new ParameterDecl(name, type, def);
+    }
+
+    // ----- agent -----
+
+    private AgentDecl ParseAgentDecl(bool isPublic)
+    {
+        int start = Current.Span.Start;
+        Expect(SyntaxKind.AgentKeyword, "");
+        string name = Expect(SyntaxKind.Identifier, "as agent name").Text;
+
+        string? extendsAgent = null;
+        if (Is(SyntaxKind.ExtendsKeyword)) { Advance(); extendsAgent = Expect(SyntaxKind.Identifier, "after 'extends'").Text; }
+
+        var traits = new List<string>();
+        if (Is(SyntaxKind.WithKeyword))
+        {
+            Advance();
+            traits.Add(Expect(SyntaxKind.Identifier, "as trait name").Text);
+            while (Is(SyntaxKind.Comma)) { Advance(); traits.Add(Expect(SyntaxKind.Identifier, "as trait name").Text); }
+        }
+
+        Expect(SyntaxKind.OpenBrace, "to start the agent body");
+
+        Expr? role = null;
+        var provides = new List<string>();
+        var uses = new List<string>();
+        ModelBinding? model = null;
+        var autonomy = new List<AutonomyRule>();
+
+        while (!Is(SyntaxKind.CloseBrace) && !Is(SyntaxKind.EndOfFile))
+        {
+            switch (Current.Kind)
+            {
+                case SyntaxKind.RoleKeyword:
+                    Advance();
+                    role = ParseExpression();
+                    break;
+                case SyntaxKind.ProvidesKeyword:
+                    Advance();
+                    provides.Add(Expect(SyntaxKind.Identifier, "as a provided capability").Text);
+                    while (Is(SyntaxKind.Comma)) { Advance(); provides.Add(Expect(SyntaxKind.Identifier, "as a provided capability").Text); }
+                    break;
+                case SyntaxKind.UsesKeyword:
+                    Advance();
+                    uses.Add(Expect(SyntaxKind.Identifier, "as a used capability or tool").Text);
+                    while (Is(SyntaxKind.Comma)) { Advance(); uses.Add(Expect(SyntaxKind.Identifier, "as a used capability or tool").Text); }
+                    break;
+                case SyntaxKind.ModelKeyword:
+                    Advance();
+                    model = ParseModelBinding();
+                    break;
+                case SyntaxKind.AutonomyKeyword:
+                    Advance();
+                    autonomy = ParseAutonomyBlock();
+                    break;
+                default:
+                    _diagnostics.ReportError("AOL2006",
+                        $"'{Current.Text}' is not a supported agent member yet (profile/context/behavior are not implemented)", Current.Span);
+                    Advance();
+                    break;
+            }
+        }
+        Expect(SyntaxKind.CloseBrace, "to close the agent body");
+
+        return new AgentDecl(isPublic, name, extendsAgent, traits, role, provides, uses, model, autonomy,
+            ConsumeDocCommentBefore(), SpanTo(start));
+    }
+
+    private ModelBinding ParseModelBinding()
+    {
+        int start = Current.Span.Start;
+        Expect(SyntaxKind.OpenBrace, "to start the model block");
+        var requirements = new List<ModelRequirement>();
+        while (!Is(SyntaxKind.CloseBrace) && !Is(SyntaxKind.EndOfFile))
+        {
+            ModelRequirementKind kind;
+            if (Is(SyntaxKind.RequireKeyword)) kind = ModelRequirementKind.Require;
+            else if (Is(SyntaxKind.PreferKeyword)) kind = ModelRequirementKind.Prefer;
+            else
+            {
+                _diagnostics.ReportError("AOL2007", "Expected 'require' or 'prefer' in a model block", Current.Span);
+                Advance();
+                continue;
+            }
+            int rStart = Current.Span.Start;
+            Advance();
+            string reqName = Expect(SyntaxKind.Identifier, "as the model requirement name").Text;
+            Expr? value = null;
+            if (!Is(SyntaxKind.CloseBrace) && !Is(SyntaxKind.RequireKeyword) && !Is(SyntaxKind.PreferKeyword) && !Is(SyntaxKind.Semicolon))
+                value = ParseComparisonTail(reqName, rStart);
+            if (Is(SyntaxKind.Semicolon)) Advance();
+            requirements.Add(new ModelRequirement(kind, reqName, value, SpanTo(rStart)));
+        }
+        Expect(SyntaxKind.CloseBrace, "to close the model block");
+        return new ModelBinding(requirements, SpanTo(start));
+    }
+
+    /// <summary>Parses the rest of a loose clause like <c>contextWindow &gt;= 128k tokens</c> as one expression.</summary>
+    private Expr ParseComparisonTail(string subjectName, int start)
+    {
+        var subject = new IdentifierExpr(subjectName, SpanTo(start));
+        if (Current.Kind is SyntaxKind.Greater or SyntaxKind.GreaterEquals or SyntaxKind.Less or SyntaxKind.LessEquals
+            or SyntaxKind.EqualsEquals)
+        {
+            var op = TokenToBinaryOperator(Advance().Kind);
+            var rhs = ParseAdditive();
+            return new BinaryExpr(op, subject, rhs, SpanTo(start));
+        }
+        return subject;
+    }
+
+    private List<AutonomyRule> ParseAutonomyBlock()
+    {
+        Expect(SyntaxKind.OpenBrace, "to start the autonomy block");
+        var rules = new List<AutonomyRule>();
+        while (!Is(SyntaxKind.CloseBrace) && !Is(SyntaxKind.EndOfFile))
+        {
+            int start = Current.Span.Start;
+            AutonomyVerdict verdict;
+            if (Is(SyntaxKind.AllowKeyword)) verdict = AutonomyVerdict.Allow;
+            else if (Is(SyntaxKind.DenyKeyword)) verdict = AutonomyVerdict.Deny;
+            else
+            {
+                _diagnostics.ReportError("AOL2008", "Expected 'allow' or 'deny' in an autonomy block ('require approval' is not implemented yet)", Current.Span);
+                Advance();
+                continue;
+            }
+            Advance();
+
+            var actionTokens = new System.Text.StringBuilder();
+            while (!Is(SyntaxKind.WhereKeyword) && !Is(SyntaxKind.CloseBrace) && !Is(SyntaxKind.EndOfFile)
+                   && !(Is(SyntaxKind.AllowKeyword) || Is(SyntaxKind.DenyKeyword)))
+            {
+                if (actionTokens.Length > 0) actionTokens.Append(' ');
+                actionTokens.Append(Advance().Text);
+            }
+
+            Expr? where = null;
+            if (Is(SyntaxKind.WhereKeyword)) { Advance(); where = ParseExpression(); }
+
+            rules.Add(new AutonomyRule(verdict, actionTokens.ToString(), where, SpanTo(start)));
+        }
+        Expect(SyntaxKind.CloseBrace, "to close the autonomy block");
+        return rules;
+    }
+
+    // ----- application -----
+
+    private ApplicationDecl ParseApplicationDecl(bool isPublic)
+    {
+        int start = Current.Span.Start;
+        Expect(SyntaxKind.ApplicationKeyword, "");
+        string name = Expect(SyntaxKind.Identifier, "as application name").Text;
+        Expect(SyntaxKind.OpenBrace, "to start the application body");
+
+        var inputs = new List<InputDecl>();
+        var outputs = new List<OutputDecl>();
+        var configs = new List<ConfigDecl>();
+        BudgetDecl? budget = null;
+        var spaces = new List<SpaceDecl>();
+        var objectives = new List<ObjectiveDecl>();
+
+        while (!Is(SyntaxKind.CloseBrace) && !Is(SyntaxKind.EndOfFile))
+        {
+            switch (Current.Kind)
+            {
+                case SyntaxKind.InputKeyword:
+                    inputs.Add(ParseInputDecl());
+                    break;
+                case SyntaxKind.OutputKeyword:
+                    outputs.Add(ParseOutputDecl());
+                    break;
+                case SyntaxKind.ConfigKeyword:
+                    configs.Add(ParseConfigDecl());
+                    break;
+                case SyntaxKind.BudgetKeyword:
+                    budget = ParseBudgetDecl();
+                    break;
+                case SyntaxKind.SpaceKeyword:
+                    spaces.Add(ParseSpaceDecl());
+                    break;
+                case SyntaxKind.ObjectiveKeyword:
+                    objectives.Add(ParseObjectiveDecl());
+                    break;
+                default:
+                    _diagnostics.ReportError("AOL2009",
+                        $"'{Current.Text}' is not a supported application member yet (context/on/policy/requires are not implemented)", Current.Span);
+                    Advance();
+                    break;
+            }
+        }
+        Expect(SyntaxKind.CloseBrace, "to close the application body");
+
+        return new ApplicationDecl(name, inputs, outputs, configs, budget, spaces, objectives, ConsumeDocCommentBefore(), SpanTo(start));
+    }
+
+    private InputDecl ParseInputDecl()
+    {
+        int start = Current.Span.Start;
+        Expect(SyntaxKind.InputKeyword, "");
+        string name = Expect(SyntaxKind.Identifier, "as input name").Text;
+        Expect(SyntaxKind.Colon, "after input name");
+        var type = ParseTypeRef();
+        Expr? def = null;
+        if (Is(SyntaxKind.Equals)) { Advance(); def = ParseExpression(); }
+        return new InputDecl(name, type, def, SpanTo(start));
+    }
+
+    private OutputDecl ParseOutputDecl()
+    {
+        int start = Current.Span.Start;
+        Expect(SyntaxKind.OutputKeyword, "");
+        string name = Expect(SyntaxKind.Identifier, "as output name").Text;
+        Expect(SyntaxKind.Colon, "after output name (expected 'output name: Type' or 'output name = expr')");
+        ParseTypeRef(); // declared output type; the binding below is what actually matters at this stage
+        Expr value = new IdentifierExpr(name, Current.Span);
+        if (Is(SyntaxKind.Equals)) { Advance(); value = ParseExpression(); }
+        return new OutputDecl(name, value, SpanTo(start));
+    }
+
+    private ConfigDecl ParseConfigDecl()
+    {
+        int start = Current.Span.Start;
+        Expect(SyntaxKind.ConfigKeyword, "");
+        string name = Expect(SyntaxKind.Identifier, "as config name").Text;
+        Expect(SyntaxKind.Colon, "after config name");
+        var type = ParseTypeRef();
+        Expr? def = null;
+        if (Is(SyntaxKind.Equals)) { Advance(); def = ParseExpression(); }
+        return new ConfigDecl(name, type, def, SpanTo(start));
+    }
+
+    private BudgetDecl ParseBudgetDecl()
+    {
+        int start = Current.Span.Start;
+        Expect(SyntaxKind.BudgetKeyword, "");
+        Expect(SyntaxKind.OpenBrace, "to start the budget block");
+        var limits = new List<BudgetLimit>();
+        Expr? warnAt = null;
+        while (!Is(SyntaxKind.CloseBrace) && !Is(SyntaxKind.EndOfFile))
+        {
+            if (Is(SyntaxKind.WarnKeyword))
+            {
+                Advance();
+                Expect(SyntaxKind.AtKeyword, "after 'warn'");
+                warnAt = ParseExpression();
+                continue;
+            }
+            int lStart = Current.Span.Start;
+            string dimension = Expect(SyntaxKind.Identifier, "as a budget dimension").Text;
+            if (Current.Kind is not (SyntaxKind.LessEquals or SyntaxKind.GreaterEquals))
+            {
+                _diagnostics.ReportError("AOL2010", "Expected '<=' or '>=' after a budget dimension", Current.Span);
+                continue;
+            }
+            Advance();
+            var limit = ParseExpression();
+            limits.Add(new BudgetLimit(dimension, limit, SpanTo(lStart)));
+        }
+        Expect(SyntaxKind.CloseBrace, "to close the budget block");
+        return new BudgetDecl(limits, warnAt, SpanTo(start));
+    }
+
+    private SpaceDecl ParseSpaceDecl()
+    {
+        int start = Current.Span.Start;
+        Expect(SyntaxKind.SpaceKeyword, "");
+        string name = Expect(SyntaxKind.Identifier, "as space name").Text;
+        string pattern = Expect(SyntaxKind.Identifier, "as the space's collaboration pattern").Text;
+        Expect(SyntaxKind.OpenBrace, "to start the space body");
+        var members = new List<string>();
+        while (!Is(SyntaxKind.CloseBrace) && !Is(SyntaxKind.EndOfFile))
+        {
+            if (Is(SyntaxKind.MembersKeyword))
+            {
+                Advance();
+                members.Add(Expect(SyntaxKind.Identifier, "as a space member").Text);
+                while (Is(SyntaxKind.Comma)) { Advance(); members.Add(Expect(SyntaxKind.Identifier, "as a space member").Text); }
+            }
+            else
+            {
+                _diagnostics.ReportError("AOL2011", "Only 'members' is implemented inside a space body so far", Current.Span);
+                Advance();
+            }
+        }
+        Expect(SyntaxKind.CloseBrace, "to close the space body");
+        return new SpaceDecl(name, pattern, members, SpanTo(start));
+    }
+
+    private ObjectiveDecl ParseObjectiveDecl()
+    {
+        int start = Current.Span.Start;
+        Expect(SyntaxKind.ObjectiveKeyword, "");
+        string name = Expect(SyntaxKind.Identifier, "as objective name").Text;
+        var kind = Expect(SyntaxKind.Identifier, "as the objective's kind (achievement/maintenance/optimization/reactive)").Text switch
+        {
+            "achievement" => ObjectiveKind.Achievement,
+            "maintenance" => ObjectiveKind.Maintenance,
+            "optimization" => ObjectiveKind.Optimization,
+            "reactive" => ObjectiveKind.Reactive,
+            var other => UnknownKind(other),
+        };
+        Expect(SyntaxKind.OpenBrace, "to start the objective body");
+
+        var workItems = new List<WorkDecl>();
+        (string, Expr)? outcome = null;
+        while (!Is(SyntaxKind.CloseBrace) && !Is(SyntaxKind.EndOfFile))
+        {
+            if (Is(SyntaxKind.WorkKeyword))
+                workItems.Add(ParseWorkDecl());
+            else if (Is(SyntaxKind.OutcomeKeyword))
+            {
+                Advance();
+                string outName = Expect(SyntaxKind.Identifier, "as outcome name").Text;
+                Expect(SyntaxKind.Equals, "after outcome name");
+                outcome = (outName, ParseExpression());
+            }
+            else
+            {
+                _diagnostics.ReportError("AOL2012",
+                    $"'{Current.Text}' is not supported inside an objective body yet (plan/trigger/deadline are not implemented)", Current.Span);
+                Advance();
+            }
+        }
+        Expect(SyntaxKind.CloseBrace, "to close the objective body");
+        return new ObjectiveDecl(name, kind, workItems, outcome, SpanTo(start));
+
+        ObjectiveKind UnknownKind(string text)
+        {
+            _diagnostics.ReportError("AOL2013", $"Unknown objective kind '{text}'", Current.Span);
+            return ObjectiveKind.Achievement;
+        }
+    }
+
+    private WorkDecl ParseWorkDecl()
+    {
+        int start = Current.Span.Start;
+        Expect(SyntaxKind.WorkKeyword, "");
+        string name = Expect(SyntaxKind.Identifier, "as work item name").Text;
+        Expect(SyntaxKind.Equals, "after work item name");
+        string capability = Expect(SyntaxKind.Identifier, "as the capability invoked by this work item").Text;
+        Expect(SyntaxKind.OpenParen, "to start the work item's argument list");
+        var args = new List<Expr>();
+        if (!Is(SyntaxKind.CloseParen))
+        {
+            args.Add(ParseExpression());
+            while (Is(SyntaxKind.Comma)) { Advance(); args.Add(ParseExpression()); }
+        }
+        Expect(SyntaxKind.CloseParen, "to close the work item's argument list");
+        Expect(SyntaxKind.ByKeyword, "after a work item's call (expected 'by <assignee>')");
+        string assignee = Expect(SyntaxKind.Identifier, "as the work item's assignee").Text;
+
+        var after = new List<string>();
+        Expr? accept = null;
+        while (Is(SyntaxKind.AfterKeyword) || Is(SyntaxKind.AcceptKeyword))
+        {
+            if (Is(SyntaxKind.AfterKeyword))
+            {
+                Advance();
+                after.Add(Expect(SyntaxKind.Identifier, "after 'after'").Text);
+                if (Is(SyntaxKind.SoftKeyword)) Advance(); // soft dependency flag — tracked as a plain 'after' for now
+            }
+            else
+            {
+                Advance();
+                accept = ParseExpression();
+            }
+        }
+
+        return new WorkDecl(name, capability, args, assignee, after, accept, SpanTo(start));
+    }
+
+    // ----- expressions (AOL §6, CEL-shaped) -----
+
+    public Expr ParseExpression() => ParseTernary();
+
+    private Expr ParseTernary()
+    {
+        int start = Current.Span.Start;
+        var condition = ParseCoalesce();
+        if (!Is(SyntaxKind.Question)) return condition;
+        Advance();
+        var whenTrue = ParseExpression();
+        Expect(SyntaxKind.Colon, "in a ternary expression");
+        var whenFalse = ParseExpression();
+        return new TernaryExpr(condition, whenTrue, whenFalse, SpanTo(start));
+    }
+
+    private Expr ParseCoalesce()
+    {
+        int start = Current.Span.Start;
+        var left = ParseOr();
+        while (Is(SyntaxKind.QuestionQuestion))
+        {
+            Advance();
+            left = new CoalesceExpr(left, ParseOr(), SpanTo(start));
+        }
+        return left;
+    }
+
+    private Expr ParseOr()
+    {
+        int start = Current.Span.Start;
+        var left = ParseAnd();
+        while (Is(SyntaxKind.PipePipe) || Is(SyntaxKind.OrKeyword))
+        {
+            Advance();
+            left = new BinaryExpr(BinaryOperator.Or, left, ParseAnd(), SpanTo(start));
+        }
+        return left;
+    }
+
+    private Expr ParseAnd()
+    {
+        int start = Current.Span.Start;
+        var left = ParseEquality();
+        while (Is(SyntaxKind.AmpAmp) || Is(SyntaxKind.AndKeyword))
+        {
+            Advance();
+            left = new BinaryExpr(BinaryOperator.And, left, ParseEquality(), SpanTo(start));
+        }
+        return left;
+    }
+
+    private Expr ParseEquality()
+    {
+        int start = Current.Span.Start;
+        var left = ParseRelational();
+        while (Is(SyntaxKind.EqualsEquals) || Is(SyntaxKind.BangEquals))
+        {
+            var op = TokenToBinaryOperator(Advance().Kind);
+            left = new BinaryExpr(op, left, ParseRelational(), SpanTo(start));
+        }
+        return left;
+    }
+
+    private Expr ParseRelational()
+    {
+        int start = Current.Span.Start;
+        var left = ParseAdditive();
+        while (true)
+        {
+            if (Current.Kind is SyntaxKind.Less or SyntaxKind.LessEquals or SyntaxKind.Greater or SyntaxKind.GreaterEquals)
+            {
+                var op = TokenToBinaryOperator(Advance().Kind);
+                left = new BinaryExpr(op, left, ParseAdditive(), SpanTo(start));
+            }
+            else if (Is(SyntaxKind.InKeyword))
+            {
+                Advance();
+                left = new BinaryExpr(BinaryOperator.In, left, ParseRangeOperand(), SpanTo(start));
+            }
+            else break;
+        }
+        return left;
+    }
+
+    private Expr ParseRangeOperand()
+    {
+        int start = Current.Span.Start;
+        var low = ParseAdditive();
+        if (!Is(SyntaxKind.DotDot)) return low;
+        Advance();
+        var high = ParseAdditive();
+        return new RangeExpr(low, high, SpanTo(start));
+    }
+
+    private Expr ParseAdditive()
+    {
+        int start = Current.Span.Start;
+        var left = ParseMultiplicative();
+        while (Is(SyntaxKind.Plus) || Is(SyntaxKind.Minus))
+        {
+            var op = TokenToBinaryOperator(Advance().Kind);
+            left = new BinaryExpr(op, left, ParseMultiplicative(), SpanTo(start));
+        }
+        return left;
+    }
+
+    private Expr ParseMultiplicative()
+    {
+        int start = Current.Span.Start;
+        var left = ParseUnary();
+        while (Is(SyntaxKind.Star) || Is(SyntaxKind.Slash) || Is(SyntaxKind.Percent))
+        {
+            var op = TokenToBinaryOperator(Advance().Kind);
+            left = new BinaryExpr(op, left, ParseUnary(), SpanTo(start));
+        }
+        return left;
+    }
+
+    private Expr ParseUnary()
+    {
+        int start = Current.Span.Start;
+        if (Is(SyntaxKind.Bang) || Is(SyntaxKind.NotKeyword))
+        {
+            Advance();
+            return new UnaryExpr(UnaryOperator.Not, ParseUnary(), SpanTo(start));
+        }
+        if (Is(SyntaxKind.Minus))
+        {
+            Advance();
+            return new UnaryExpr(UnaryOperator.Negate, ParseUnary(), SpanTo(start));
+        }
+        return ParsePostfix();
+    }
+
+    private Expr ParsePostfix()
+    {
+        int start = Current.Span.Start;
+        var expr = ParsePrimary();
+        while (true)
+        {
+            if (Is(SyntaxKind.Dot) || Is(SyntaxKind.QuestionDot))
+            {
+                bool optional = Is(SyntaxKind.QuestionDot);
+                Advance();
+                string member = ExpectMemberName();
+                if (Is(SyntaxKind.OpenParen))
+                {
+                    var callSpan = SpanTo(start);
+                    Advance();
+                    var args = ParseArgumentList();
+                    Expect(SyntaxKind.CloseParen, "to close a call's argument list");
+                    expr = new CallExpr(new MemberAccessExpr(expr, member, optional, callSpan), args, SpanTo(start));
+                }
+                else
+                {
+                    expr = new MemberAccessExpr(expr, member, optional, SpanTo(start));
+                }
+            }
+            else if (Is(SyntaxKind.OpenBracket))
+            {
+                Advance();
+                var index = ParseExpression();
+                Expect(SyntaxKind.CloseBracket, "to close an index expression");
+                expr = new IndexExpr(expr, index, SpanTo(start));
+            }
+            else if (Is(SyntaxKind.OpenParen) && expr is IdentifierExpr)
+            {
+                Advance();
+                var args = ParseArgumentList();
+                Expect(SyntaxKind.CloseParen, "to close a call's argument list");
+                expr = new CallExpr(expr, args, SpanTo(start));
+            }
+            else break;
+        }
+        return expr;
+    }
+
+    /// <summary>Accepts an identifier or any reserved word as a member name after '.' — AOL's own
+    /// reserved words are legitimate field/member names in other positions (e.g. <c>gather.output</c>).</summary>
+    private string ExpectMemberName()
+    {
+        if (Is(SyntaxKind.Identifier) || Lexer.KeywordKinds.Contains(Current.Kind))
+            return Advance().Text;
+        _diagnostics.ReportError("AOL2015", $"Expected a member name after '.', found {Current.Kind} '{Current.Text}'", Current.Span);
+        return Current.Text;
+    }
+
+    private List<Expr> ParseArgumentList()
+    {
+        var args = new List<Expr>();
+        if (Is(SyntaxKind.CloseParen)) return args;
+        args.Add(ParseExpression());
+        while (Is(SyntaxKind.Comma)) { Advance(); args.Add(ParseExpression()); }
+        return args;
+    }
+
+    private Expr ParsePrimary()
+    {
+        int start = Current.Span.Start;
+
+        switch (Current.Kind)
+        {
+            case SyntaxKind.OpenParen:
+            {
+                Advance();
+                var inner = ParseExpression();
+                Expect(SyntaxKind.CloseParen, "to close a parenthesized expression");
+                return inner;
+            }
+            case SyntaxKind.OpenBracket:
+            {
+                Advance();
+                var elements = new List<Expr>();
+                if (!Is(SyntaxKind.CloseBracket))
+                {
+                    elements.Add(ParseExpression());
+                    while (Is(SyntaxKind.Comma)) { Advance(); elements.Add(ParseExpression()); }
+                }
+                Expect(SyntaxKind.CloseBracket, "to close a list literal");
+                return new ListExpr(elements, SpanTo(start));
+            }
+            case SyntaxKind.OpenBrace:
+            {
+                Advance();
+                var entries = new List<MapEntry>();
+                if (!Is(SyntaxKind.CloseBrace))
+                {
+                    entries.Add(ParseMapEntry());
+                    while (Is(SyntaxKind.Comma)) { Advance(); entries.Add(ParseMapEntry()); }
+                }
+                Expect(SyntaxKind.CloseBrace, "to close a map literal");
+                return new MapExpr(entries, SpanTo(start));
+            }
+            case SyntaxKind.IntLiteral:
+            {
+                long value = (long)Advance().Value!;
+                return TryFoldQuantity(value, start) ?? new IntLiteralExpr(value, SpanTo(start));
+            }
+            case SyntaxKind.DecimalLiteral:
+            {
+                decimal value = (decimal)Advance().Value!;
+                return TryFoldQuantity(value, start) ?? new DecimalLiteralExpr(value, SpanTo(start));
+            }
+            case SyntaxKind.StringLiteral:
+            case SyntaxKind.TripleQuotedString:
+                return new StringLiteralExpr((string)Advance().Value!, SpanTo(start));
+            case SyntaxKind.TrueKeyword:
+                Advance();
+                return new BoolLiteralExpr(true, SpanTo(start));
+            case SyntaxKind.FalseKeyword:
+                Advance();
+                return new BoolLiteralExpr(false, SpanTo(start));
+            case SyntaxKind.NullKeyword:
+                Advance();
+                return new NullLiteralExpr(SpanTo(start));
+            case SyntaxKind.Identifier:
+                return new IdentifierExpr(Advance().Text, SpanTo(start));
+            default:
+                _diagnostics.ReportError("AOL2014", $"Expected an expression, found {Current.Kind} '{Current.Text}'", Current.Span);
+                Advance();
+                return new NullLiteralExpr(SpanTo(start));
+        }
+    }
+
+    /// <summary>Folds <c>number %</c> (zero-width) or <c>number UNIT</c> (same line) into a <see cref="QuantityLiteralExpr"/>.</summary>
+    private Expr? TryFoldQuantity(decimal number, int start)
+    {
+        var prevEnd = _tokens[_pos - 1].Span.End;
+        if (Is(SyntaxKind.Percent) && Current.Span.Start == prevEnd)
+        {
+            Advance();
+            return new QuantityLiteralExpr(number, "%", SpanTo(start));
+        }
+        if (Is(SyntaxKind.Identifier) && Current.Span.Line == _tokens[_pos - 1].Span.Line && UnitWords.Contains(Current.Text))
+        {
+            string unit = Advance().Text;
+            return new QuantityLiteralExpr(number, unit, SpanTo(start));
+        }
+        return null;
+    }
+
+    private MapEntry ParseMapEntry()
+    {
+        var key = ParseExpression();
+        Expect(SyntaxKind.Colon, "between a map key and its value");
+        var value = ParseExpression();
+        return new MapEntry(key, value);
+    }
+
+    private static BinaryOperator TokenToBinaryOperator(SyntaxKind kind) => kind switch
+    {
+        SyntaxKind.Plus => BinaryOperator.Add,
+        SyntaxKind.Minus => BinaryOperator.Subtract,
+        SyntaxKind.Star => BinaryOperator.Multiply,
+        SyntaxKind.Slash => BinaryOperator.Divide,
+        SyntaxKind.Percent => BinaryOperator.Modulo,
+        SyntaxKind.EqualsEquals => BinaryOperator.Equal,
+        SyntaxKind.BangEquals => BinaryOperator.NotEqual,
+        SyntaxKind.Less => BinaryOperator.Less,
+        SyntaxKind.LessEquals => BinaryOperator.LessOrEqual,
+        SyntaxKind.Greater => BinaryOperator.Greater,
+        SyntaxKind.GreaterEquals => BinaryOperator.GreaterOrEqual,
+        _ => throw new ArgumentOutOfRangeException(nameof(kind), kind, "not a binary operator token"),
+    };
+
+    private TextSpan SpanTo(int start)
+    {
+        var endToken = _tokens[Math.Max(0, _pos - 1)];
+        int end = Math.Max(endToken.Span.End, start);
+        return new TextSpan(start, end - start, endToken.Span.Line, 1);
+    }
+}
+
+/// <summary>Placeholder node for a declaration kind the parser recognizes by name but does not yet build a real AST for.</summary>
+public sealed record UnsupportedDecl(TextSpan Span) : Declaration(null, Span);
