@@ -251,6 +251,7 @@ public static class Cli
             [
                 new Grant(tenant, issuer.Id, AdmissionActions.StartExecution),
                 new Grant(tenant, issuer.Id, AdmissionActions.PublishArtifact),
+                new Grant(tenant, issuer.Id, AdmissionActions.ModelCall),
             ]);
         var store = new InMemoryExecutionStore();
         var pipeline = new AdmissionPipeline(store, catalog);

@@ -94,7 +94,7 @@ public sealed class InMemoryExecutionStore : IExecutionStore
                     }
 
                     var created = new ExecutionState(
-                        create.ExecutionId, create.Tenant, create.ApplicationName, ExecutionPhase.Running, Revision: 1, Artifacts: []);
+                        create.ExecutionId, create.Tenant, create.ApplicationName, ExecutionPhase.Running, Revision: 1, Artifacts: [], ModelCalls: []);
                     AppendExecution(created, create.Event, sequence: 1);
                     _executions[created.Id] = created;
                     _idempotency[idemKey] = create.Idempotency;
@@ -114,6 +114,53 @@ public sealed class InMemoryExecutionStore : IExecutionStore
                     _executions[next.Id] = next;
                     _idempotency[idemKey] = apply.Idempotency;
                     return new CommitOutcome(CommitOutcomeKind.Committed, apply.Idempotency, next);
+
+                case BeginModelCallCommit begin:
+                    if (!_executions.TryGetValue(begin.ExecutionId, out var beginning)
+                        || beginning.Tenant != begin.Tenant
+                        || beginning.Revision != begin.ExpectedRevision
+                        || beginning.Phase != ExecutionPhase.Running
+                        || beginning.ModelCalls.Any(c => c.WorkItemName == begin.Call.WorkItemName))
+                    {
+                        return new CommitOutcome(CommitOutcomeKind.Conflict, null, null);
+                    }
+
+                    var intended = beginning with
+                    {
+                        ModelCalls = beginning.ModelCalls.Append(begin.Call).ToArray(),
+                        Revision = beginning.Revision + 1,
+                    };
+                    AppendExecution(intended, begin.Event, intended.Revision);
+                    _executions[intended.Id] = intended;
+                    _idempotency[idemKey] = begin.Idempotency;
+                    return new CommitOutcome(CommitOutcomeKind.Committed, begin.Idempotency, intended);
+
+                case CompleteModelCallCommit complete:
+                    var openCall = _executions.TryGetValue(complete.ExecutionId, out var completing)
+                        ? completing.ModelCalls.FirstOrDefault(c => c.WorkItemName == complete.WorkItemName)
+                        : null;
+                    if (completing is null
+                        || completing.Tenant != complete.Tenant
+                        || completing.Revision != complete.ExpectedRevision
+                        || completing.Phase != ExecutionPhase.Running
+                        || openCall is null
+                        || openCall.Content is not null
+                        || openCall.OfferingId != complete.OfferingId)
+                    {
+                        return new CommitOutcome(CommitOutcomeKind.Conflict, null, null);
+                    }
+
+                    var finished = completing with
+                    {
+                        ModelCalls = completing.ModelCalls
+                            .Select(c => c.WorkItemName == complete.WorkItemName ? c with { Content = complete.Content } : c)
+                            .ToArray(),
+                        Revision = completing.Revision + 1,
+                    };
+                    AppendExecution(finished, complete.Event, finished.Revision);
+                    _executions[finished.Id] = finished;
+                    _idempotency[idemKey] = complete.Idempotency;
+                    return new CommitOutcome(CommitOutcomeKind.Committed, complete.Idempotency, finished);
 
                 case PublishArtifactCommit publish:
                     if (!_executions.TryGetValue(publish.ExecutionId, out var publishing)

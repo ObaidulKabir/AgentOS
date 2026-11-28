@@ -389,6 +389,7 @@ public class AdmissionPipelineTests
             new Grant(Other, Operator.Id, AdmissionActions.StartExecution),
             new Grant(Other, Operator.Id, AdmissionActions.CancelExecution),
             new Grant(Acme, Operator.Id, AdmissionActions.PublishArtifact),
+            new Grant(Acme, Operator.Id, AdmissionActions.ModelCall),
         ]);
 
     private static CommandEnvelope Start(

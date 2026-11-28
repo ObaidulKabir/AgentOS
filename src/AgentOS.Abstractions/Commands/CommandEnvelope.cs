@@ -25,6 +25,8 @@ public static class CommandTypes
     public const string StartExecution = "StartExecution";
     public const string CancelExecution = "CancelExecution";
     public const string PublishArtifact = "PublishArtifact";
+    public const string BeginModelCall = "BeginModelCall";
+    public const string CompleteModelCall = "CompleteModelCall";
 }
 
 public static class EventTypes
@@ -32,6 +34,8 @@ public static class EventTypes
     public const string ExecutionStarted = "Execution.Started";
     public const string ExecutionCancelled = "Execution.Cancelled";
     public const string ArtifactPublished = "Artifact.Published";
+    public const string ModelCallIntentRecorded = "ModelCall.IntentRecorded";
+    public const string ModelCallCompleted = "ModelCall.Completed";
     public const string CommandRejected = "CommandRejected";
 }
 
@@ -47,6 +51,12 @@ public sealed record CancelExecutionPayload(string Reason) : CommandPayload;
 /// <see cref="Content"/>; admission records it and does not call the model itself.
 /// </summary>
 public sealed record PublishArtifactPayload(string WorkItemName, string ArtifactType, string OfferingId, string Content) : CommandPayload;
+
+/// <summary>Records that a model call is about to be sent. The call itself happens only after this commits (ADR-0014).</summary>
+public sealed record BeginModelCallPayload(string WorkItemName, string OfferingId, string IdempotencyKey) : CommandPayload;
+
+/// <summary>Records the model response for a call whose intent is already journaled. Recovery reuses this instead of calling again.</summary>
+public sealed record CompleteModelCallPayload(string WorkItemName, string OfferingId, string Content) : CommandPayload;
 
 /// <summary>
 /// A request to change authoritative state (Domain Model §12.4). Carrying one of these does not
