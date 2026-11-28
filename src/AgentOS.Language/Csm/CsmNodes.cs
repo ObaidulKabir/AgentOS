@@ -49,11 +49,17 @@ public sealed record CsmModelRequirement(string Kind, string Name, string? Value
 
 public sealed record CsmAutonomyRule(string Verdict, string Action, string? WhereSource);
 
+public sealed record CsmProfile(string Name, IReadOnlyList<CsmModelRequirement> ModelRequirements, IReadOnlyList<CsmAutonomyRule> Autonomy);
+
+public sealed record CsmCommand(string Kind, IReadOnlyList<string> Args);
+public sealed record CsmReaction(string EventType, string? WhereSource, IReadOnlyList<CsmCommand> Commands);
+public sealed record CsmPolicy(string Name, IReadOnlyList<CsmAutonomyRule> Rules);
+
 public sealed record AgentDefinitionCsm(
     string Id, string Name, string? ExtendsAgentId, IReadOnlyList<string> Traits,
     string? RoleInstructionSource, IReadOnlyList<string> ProvidesCapabilityIds,
     IReadOnlyList<string> Uses, IReadOnlyList<CsmModelRequirement> ModelRequirements,
-    IReadOnlyList<CsmAutonomyRule> Autonomy) : CsmNode(Id, "agent", Name);
+    IReadOnlyList<CsmAutonomyRule> Autonomy, IReadOnlyList<CsmProfile> Profiles) : CsmNode(Id, "agent", Name);
 
 public sealed record CsmWorkItem(
     string Name, string CapabilityId, IReadOnlyList<string> ArgumentSources, string Assignee,
@@ -66,7 +72,8 @@ public sealed record CsmBudgetLimit(string Dimension, string LimitSource);
 
 public sealed record ApplicationVersionCsm(
     string Id, string Name, IReadOnlyList<CsmInput> Inputs, IReadOnlyList<CsmBudgetLimit> BudgetLimits,
-    IReadOnlyList<CsmObjective> Objectives) : CsmNode(Id, "application", Name);
+    IReadOnlyList<CsmObjective> Objectives, IReadOnlyList<CsmReaction> Reactions, IReadOnlyList<CsmPolicy> Policies)
+    : CsmNode(Id, "application", Name);
 
 /// <summary>The compiled result of one module: every CSM node it declares, keyed by stable id.</summary>
 public sealed record CompiledModule(string ModuleName, IReadOnlyList<CsmNode> Nodes)

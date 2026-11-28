@@ -151,14 +151,67 @@ public sealed class Checker
                     "(cross-module capability resolution is not implemented yet)", agent.Span);
         }
 
+        var seenProfiles = new HashSet<string>();
+        foreach (var profile in agent.Profiles)
+            if (!seenProfiles.Add(profile.Name))
+                _diagnostics.ReportError("AOL3025", $"Agent '{agent.Name}' declares profile '{profile.Name}' more than once", profile.Span);
+
         if (agent.ExtendsAgent is { } baseAgent && Binder.FindAgent(baseAgent) is null)
             _diagnostics.ReportError("AOL3007", $"Agent '{agent.Name}' extends undeclared agent '{baseAgent}'", agent.Span);
     }
+
+    private static readonly HashSet<string> KnownEventFamilies =
+    [
+        "Application", "Deployment", "Execution", "Objective", "WorkItem", "WorkAssigned", "Agent", "AgentInstance",
+        "Space", "Member", "Interaction", "Delegation", "Artifact", "Memory", "Context", "Budget", "Allocation",
+        "QualityGate", "Evaluation", "Approval", "Permission", "CommandRejected", "Resource", "Timer", "Remediation", "Audit",
+    ];
 
     private void CheckApplication(ApplicationDecl app)
     {
         foreach (var objective in app.Objectives)
             CheckObjective(objective);
+        foreach (var reaction in app.Reactions)
+            CheckReaction(app, reaction);
+    }
+
+    /// <summary>Reaction commands must refer to things that exist (AOL §8.2): agents, their profiles, objectives, work items.</summary>
+    private void CheckReaction(ApplicationDecl app, ReactionDecl reaction)
+    {
+        string family = reaction.EventType.Split('.')[0];
+        if (!KnownEventFamilies.Contains(family))
+            _diagnostics.ReportWarning("AOL3022", $"Reaction listens for '{reaction.EventType}', which is not in the standard event catalog", reaction.Span);
+
+        var workNames = app.Objectives.SelectMany(o => o.WorkItems).Select(w => w.Name).ToHashSet();
+        var objectiveNames = app.Objectives.Select(o => o.Name).ToHashSet();
+
+        foreach (var cmd in reaction.Commands)
+        {
+            switch (cmd.Kind)
+            {
+                case "switch":
+                {
+                    var agent = Binder.FindAgent(cmd.Args[0]);
+                    if (agent is null)
+                        _diagnostics.ReportError("AOL3020", $"'switch' names agent '{cmd.Args[0]}', which is not declared in this module", cmd.Span);
+                    else if (!agent.Profiles.Any(p => p.Name == cmd.Args[1]))
+                        _diagnostics.ReportError("AOL3021", $"Agent '{agent.Name}' has no profile '{cmd.Args[1]}'", cmd.Span);
+                    break;
+                }
+                case "activate" when !objectiveNames.Contains(cmd.Args[0]):
+                    _diagnostics.ReportError("AOL3023", $"'activate' names objective '{cmd.Args[0]}', which is not in application '{app.Name}'", cmd.Span);
+                    break;
+                case "assign":
+                    if (!workNames.Contains(cmd.Args[0]))
+                        _diagnostics.ReportError("AOL3024", $"'assign' names work item '{cmd.Args[0]}', which is not in application '{app.Name}'", cmd.Span);
+                    if (Binder.FindAgent(cmd.Args[1]) is null)
+                        _diagnostics.ReportError("AOL3020", $"'assign' names agent '{cmd.Args[1]}', which is not declared in this module", cmd.Span);
+                    break;
+                case "request revision" when !workNames.Contains(cmd.Args[0]):
+                    _diagnostics.ReportError("AOL3024", $"'request revision' names work item '{cmd.Args[0]}', which is not in application '{app.Name}'", cmd.Span);
+                    break;
+            }
+        }
     }
 
     private void CheckObjective(ObjectiveDecl objective)

@@ -348,11 +348,15 @@ public sealed class Parser
         var uses = new List<string>();
         ModelBinding? model = null;
         var autonomy = new List<AutonomyRule>();
+        var profiles = new List<AgentProfileDecl>();
 
         while (!Is(SyntaxKind.CloseBrace) && !Is(SyntaxKind.EndOfFile))
         {
             switch (Current.Kind)
             {
+                case SyntaxKind.ProfileKeyword:
+                    profiles.Add(ParseAgentProfile());
+                    break;
                 case SyntaxKind.RoleKeyword:
                     Advance();
                     role = ParseExpression();
@@ -377,14 +381,14 @@ public sealed class Parser
                     break;
                 default:
                     _diagnostics.ReportError("AOL2006",
-                        $"'{Current.Text}' is not a supported agent member yet (profile/context/behavior are not implemented)", Current.Span);
+                        $"'{Current.Text}' is not a supported agent member yet (context/behavior are not implemented)", Current.Span);
                     Advance();
                     break;
             }
         }
         Expect(SyntaxKind.CloseBrace, "to close the agent body");
 
-        return new AgentDecl(isPublic, name, extendsAgent, traits, role, provides, uses, model, autonomy,
+        return new AgentDecl(isPublic, name, extendsAgent, traits, role, provides, uses, model, autonomy, profiles,
             ConsumeDocCommentBefore(), SpanTo(start));
     }
 
@@ -441,9 +445,14 @@ public sealed class Parser
             AutonomyVerdict verdict;
             if (Is(SyntaxKind.AllowKeyword)) verdict = AutonomyVerdict.Allow;
             else if (Is(SyntaxKind.DenyKeyword)) verdict = AutonomyVerdict.Deny;
+            else if (Is(SyntaxKind.RequireKeyword) && PeekAt(1).Kind == SyntaxKind.ApprovalKeyword)
+            {
+                verdict = AutonomyVerdict.RequireApproval;
+                Advance(); // 'require'; the common Advance() below consumes 'approval'
+            }
             else
             {
-                _diagnostics.ReportError("AOL2008", "Expected 'allow' or 'deny' in an autonomy block ('require approval' is not implemented yet)", Current.Span);
+                _diagnostics.ReportError("AOL2008", "Expected 'allow', 'deny' or 'require approval' in a rule block", Current.Span);
                 Advance();
                 continue;
             }
@@ -451,7 +460,7 @@ public sealed class Parser
 
             var actionTokens = new System.Text.StringBuilder();
             while (!Is(SyntaxKind.WhereKeyword) && !Is(SyntaxKind.CloseBrace) && !Is(SyntaxKind.EndOfFile)
-                   && !(Is(SyntaxKind.AllowKeyword) || Is(SyntaxKind.DenyKeyword)))
+                   && !(Is(SyntaxKind.AllowKeyword) || Is(SyntaxKind.DenyKeyword) || Is(SyntaxKind.RequireKeyword)))
             {
                 if (actionTokens.Length > 0) actionTokens.Append(' ');
                 actionTokens.Append(Advance().Text);
@@ -464,6 +473,123 @@ public sealed class Parser
         }
         Expect(SyntaxKind.CloseBrace, "to close the autonomy block");
         return rules;
+    }
+
+    // ----- agent profile, reactions, policy -----
+
+    private AgentProfileDecl ParseAgentProfile()
+    {
+        int start = Current.Span.Start;
+        Expect(SyntaxKind.ProfileKeyword, "");
+        string name = Expect(SyntaxKind.Identifier, "as profile name").Text;
+        Expect(SyntaxKind.OpenBrace, "to start the profile body");
+        ModelBinding? model = null;
+        var autonomy = new List<AutonomyRule>();
+        while (!Is(SyntaxKind.CloseBrace) && !Is(SyntaxKind.EndOfFile))
+        {
+            if (Is(SyntaxKind.ModelKeyword)) { Advance(); model = ParseModelBinding(); }
+            else if (Is(SyntaxKind.AutonomyKeyword)) { Advance(); autonomy = ParseAutonomyBlock(); }
+            else
+            {
+                _diagnostics.ReportError("AOL2020", $"'{Current.Text}' is not supported in a profile (expected 'model' or 'autonomy')", Current.Span);
+                Advance();
+            }
+        }
+        Expect(SyntaxKind.CloseBrace, "to close the profile body");
+        return new AgentProfileDecl(name, model, autonomy, SpanTo(start));
+    }
+
+    private PolicyDecl ParsePolicy()
+    {
+        int start = Current.Span.Start;
+        Expect(SyntaxKind.PolicyKeyword, "");
+        string name = Expect(SyntaxKind.Identifier, "as policy name").Text;
+        var rules = ParseAutonomyBlock();
+        return new PolicyDecl(name, rules, SpanTo(start));
+    }
+
+    private ReactionDecl ParseReaction()
+    {
+        int start = Current.Span.Start;
+        Expect(SyntaxKind.OnKeyword, "");
+        var eventType = new System.Text.StringBuilder(Expect(SyntaxKind.Identifier, "as the event type").Text);
+        while (Is(SyntaxKind.Dot))
+        {
+            Advance();
+            if (Is(SyntaxKind.Star)) { Advance(); eventType.Append(".*"); }
+            else eventType.Append('.').Append(Expect(SyntaxKind.Identifier, "in the event type").Text);
+        }
+
+        Expr? where = null;
+        if (Is(SyntaxKind.WhereKeyword)) { Advance(); where = ParseExpression(); }
+
+        Expect(SyntaxKind.OpenBrace, "to start the reaction body");
+        var commands = new List<CommandStmt>();
+        while (!Is(SyntaxKind.CloseBrace) && !Is(SyntaxKind.EndOfFile))
+            commands.Add(ParseCommand());
+        Expect(SyntaxKind.CloseBrace, "to close the reaction body");
+        return new ReactionDecl(eventType.ToString(), where, commands, SpanTo(start));
+    }
+
+    private bool OnSameLineAsPrevious() => _pos > 0 && Current.Span.Line == _tokens[_pos - 1].Span.Line;
+
+    private CommandStmt ParseCommand()
+    {
+        int start = Current.Span.Start;
+        switch (Current.Kind)
+        {
+            case SyntaxKind.SwitchKeyword:
+            {
+                Advance();
+                string agent = Expect(SyntaxKind.Identifier, "as the agent to switch").Text;
+                Expect(SyntaxKind.ToKeyword, "after the agent");
+                Expect(SyntaxKind.ProfileKeyword, "after 'to' (expected 'to profile <name>')");
+                string profile = Expect(SyntaxKind.Identifier, "as the profile name").Text;
+                return new CommandStmt("switch", [agent, profile], SpanTo(start));
+            }
+            case SyntaxKind.NotifyKeyword:
+            {
+                Advance();
+                return new CommandStmt("notify", [Expect(SyntaxKind.Identifier, "as who to notify").Text], SpanTo(start));
+            }
+            case SyntaxKind.ActivateKeyword:
+            {
+                Advance();
+                return new CommandStmt("activate", [Expect(SyntaxKind.Identifier, "as the objective to activate").Text], SpanTo(start));
+            }
+            case SyntaxKind.AssignKeyword:
+            {
+                Advance();
+                string work = Expect(SyntaxKind.Identifier, "as the work item to assign").Text;
+                Expect(SyntaxKind.ToKeyword, "after the work item");
+                string agent = Expect(SyntaxKind.Identifier, "as the agent to assign to").Text;
+                return new CommandStmt("assign", [work, agent], SpanTo(start));
+            }
+            case SyntaxKind.CancelKeyword:
+            case SyntaxKind.SuspendKeyword:
+            case SyntaxKind.ResumeKeyword:
+            case SyntaxKind.ReoptimizeKeyword:
+            {
+                string kind = Advance().Text;
+                var args = new List<string>();
+                if (Is(SyntaxKind.Identifier) && OnSameLineAsPrevious()) args.Add(Advance().Text);
+                return new CommandStmt(kind, args, SpanTo(start));
+            }
+            case SyntaxKind.Identifier when Current.Text == "request":
+            {
+                Advance();
+                if (Is(SyntaxKind.Identifier) && Current.Text == "revision") Advance();
+                else _diagnostics.ReportError("AOL2021", "Expected 'request revision of <work item>'", Current.Span);
+                if (Is(SyntaxKind.Identifier) && Current.Text == "of") Advance();
+                else _diagnostics.ReportError("AOL2021", "Expected 'of' in 'request revision of <work item>'", Current.Span);
+                return new CommandStmt("request revision", [Expect(SyntaxKind.Identifier, "as the work item").Text], SpanTo(start));
+            }
+            default:
+                _diagnostics.ReportError("AOL2021",
+                    $"'{Current.Text}' is not a supported command (switch/notify/activate/assign/cancel/suspend/resume/reoptimize/request revision)", Current.Span);
+                Advance();
+                return new CommandStmt("error", [], SpanTo(start));
+        }
     }
 
     // ----- evaluator -----
@@ -663,11 +789,19 @@ public sealed class Parser
         BudgetDecl? budget = null;
         var spaces = new List<SpaceDecl>();
         var objectives = new List<ObjectiveDecl>();
+        var reactions = new List<ReactionDecl>();
+        var policies = new List<PolicyDecl>();
 
         while (!Is(SyntaxKind.CloseBrace) && !Is(SyntaxKind.EndOfFile))
         {
             switch (Current.Kind)
             {
+                case SyntaxKind.OnKeyword:
+                    reactions.Add(ParseReaction());
+                    break;
+                case SyntaxKind.PolicyKeyword:
+                    policies.Add(ParsePolicy());
+                    break;
                 case SyntaxKind.InputKeyword:
                     inputs.Add(ParseInputDecl());
                     break;
@@ -688,14 +822,14 @@ public sealed class Parser
                     break;
                 default:
                     _diagnostics.ReportError("AOL2009",
-                        $"'{Current.Text}' is not a supported application member yet (context/on/policy/requires are not implemented)", Current.Span);
+                        $"'{Current.Text}' is not a supported application member yet (context/requires are not implemented)", Current.Span);
                     Advance();
                     break;
             }
         }
         Expect(SyntaxKind.CloseBrace, "to close the application body");
 
-        return new ApplicationDecl(name, inputs, outputs, configs, budget, spaces, objectives, ConsumeDocCommentBefore(), SpanTo(start));
+        return new ApplicationDecl(name, inputs, outputs, configs, budget, spaces, objectives, reactions, policies, ConsumeDocCommentBefore(), SpanTo(start));
     }
 
     private InputDecl ParseInputDecl()

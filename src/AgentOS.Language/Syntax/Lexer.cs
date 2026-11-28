@@ -36,8 +36,8 @@ public sealed class Lexer
         ["pin"] = SyntaxKind.PinKeyword, ["autonomy"] = SyntaxKind.AutonomyKeyword,
         ["allow"] = SyntaxKind.AllowKeyword, ["deny"] = SyntaxKind.DenyKeyword,
         ["context"] = SyntaxKind.ContextKeyword, ["profile"] = SyntaxKind.ProfileKeyword,
-        ["execution"] = SyntaxKind.ExecutionKeyword, ["concurrency"] = SyntaxKind.ConcurrencyKeyword,
-        ["behavior"] = SyntaxKind.BehaviorKeyword,
+        // "execution", "concurrency", "behavior": agent sections not parsed yet — and "execution" is a
+        // legitimate value in expressions (`event.scope == execution`) — so not reserved (see note below).
         ["trait"] = SyntaxKind.TraitKeyword, ["extends"] = SyntaxKind.ExtendsKeyword,
         ["with"] = SyntaxKind.WithKeyword,
         ["objective"] = SyntaxKind.ObjectiveKeyword, ["work"] = SyntaxKind.WorkKeyword,

@@ -40,10 +40,13 @@ public sealed record ModelBinding(IReadOnlyList<ModelRequirement> Requirements, 
 public enum ModelRequirementKind { Require, Prefer }
 public sealed record ModelRequirement(ModelRequirementKind Kind, string Name, Expr? Value, TextSpan Span);
 
+/// <summary>A named operating variant of an agent (<c>profile fast { ... }</c>, Domain Model §4.2).</summary>
+public sealed record AgentProfileDecl(string Name, ModelBinding? Model, IReadOnlyList<AutonomyRule> Autonomy, TextSpan Span);
+
 public sealed record AgentDecl(
     bool IsPublic, string Name, string? ExtendsAgent, IReadOnlyList<string> Traits,
     Expr? Role, IReadOnlyList<string> Provides, IReadOnlyList<string> Uses,
-    ModelBinding? Model, IReadOnlyList<AutonomyRule> Autonomy,
+    ModelBinding? Model, IReadOnlyList<AutonomyRule> Autonomy, IReadOnlyList<AgentProfileDecl> Profiles,
     string? DocComment, TextSpan Span) : Declaration(DocComment, Span);
 
 /// <param name="Independence">null, a level like <c>L2</c>, or an <c>independent by X</c> form stored as <c>by X</c> — see Resource &amp; Quality §8.3.</param>
@@ -87,7 +90,17 @@ public sealed record ObjectiveDecl(
     string Name, ObjectiveKind Kind, IReadOnlyList<WorkDecl> WorkItems,
     (string Name, Expr Value)? Outcome, TextSpan Span);
 
+/// <summary>One command statement in a reaction body (AOL §8.2): <c>switch A to profile P</c>, <c>notify X</c>, <c>request revision of W</c>, ...</summary>
+public sealed record CommandStmt(string Kind, IReadOnlyList<string> Args, TextSpan Span);
+
+/// <summary><c>on Event.Type [where expr] { commands }</c> (AOL §8).</summary>
+public sealed record ReactionDecl(string EventType, Expr? Where, IReadOnlyList<CommandStmt> Commands, TextSpan Span);
+
+/// <summary><c>policy name { allow|deny|require approval ... [where expr] }</c> (Domain Model §11.2).</summary>
+public sealed record PolicyDecl(string Name, IReadOnlyList<AutonomyRule> Rules, TextSpan Span);
+
 public sealed record ApplicationDecl(
     string Name, IReadOnlyList<InputDecl> Inputs, IReadOnlyList<OutputDecl> Outputs,
     IReadOnlyList<ConfigDecl> Configs, BudgetDecl? Budget, IReadOnlyList<SpaceDecl> Spaces,
-    IReadOnlyList<ObjectiveDecl> Objectives, string? DocComment, TextSpan Span) : Declaration(DocComment, Span);
+    IReadOnlyList<ObjectiveDecl> Objectives, IReadOnlyList<ReactionDecl> Reactions, IReadOnlyList<PolicyDecl> Policies,
+    string? DocComment, TextSpan Span) : Declaration(DocComment, Span);

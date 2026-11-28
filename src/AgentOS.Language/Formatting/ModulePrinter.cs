@@ -172,12 +172,24 @@ public static class ModulePrinter
         if (a.Autonomy.Count > 0)
         {
             sb.AppendLine("  autonomy {");
-            foreach (var rule in a.Autonomy)
+            PrintRules(sb, a.Autonomy, "    ");
+            sb.AppendLine("  }");
+        }
+
+        foreach (var profile in a.Profiles)
+        {
+            sb.AppendLine($"  profile {profile.Name} {{");
+            if (profile.Model is not null)
             {
-                string verdict = rule.Verdict == AutonomyVerdict.Allow ? "allow" : "deny";
-                sb.Append("    ").Append(verdict).Append(' ').Append(rule.Action);
-                if (rule.Where is not null) sb.Append(" where ").Append(ExprPrinter.Print(rule.Where));
-                sb.AppendLine();
+                sb.AppendLine("    model {");
+                foreach (var r in profile.Model.Requirements) sb.AppendLine("      " + PrintModelRequirement(r));
+                sb.AppendLine("    }");
+            }
+            if (profile.Autonomy.Count > 0)
+            {
+                sb.AppendLine("    autonomy {");
+                PrintRules(sb, profile.Autonomy, "      ");
+                sb.AppendLine("    }");
             }
             sb.AppendLine("  }");
         }
@@ -185,6 +197,30 @@ public static class ModulePrinter
         sb.AppendLine("}");
         return sb.ToString();
     }
+
+    private static void PrintRules(StringBuilder sb, IReadOnlyList<AutonomyRule> rules, string indent)
+    {
+        foreach (var rule in rules)
+        {
+            string verdict = rule.Verdict switch
+            {
+                AutonomyVerdict.Allow => "allow",
+                AutonomyVerdict.Deny => "deny",
+                _ => "require approval",
+            };
+            sb.Append(indent).Append(verdict).Append(' ').Append(rule.Action);
+            if (rule.Where is not null) sb.Append(" where ").Append(ExprPrinter.Print(rule.Where));
+            sb.AppendLine();
+        }
+    }
+
+    private static string PrintCommand(CommandStmt c) => c.Kind switch
+    {
+        "switch" => $"switch {c.Args[0]} to profile {c.Args[1]}",
+        "assign" => $"assign {c.Args[0]} to {c.Args[1]}",
+        "request revision" => $"request revision of {c.Args[0]}",
+        _ => c.Args.Count == 0 ? c.Kind : $"{c.Kind} {c.Args[0]}",
+    };
 
     /// <summary>The parser stores <c>require contextWindow &gt;= 128k tokens</c> with a value of <c>contextWindow &gt;= 128k tokens</c> — the subject repeated as the left operand — so print only the operator and right-hand side after the name.</summary>
     private static string PrintModelRequirement(ModelRequirement r)
@@ -242,6 +278,20 @@ public static class ModulePrinter
             }
             if (o.Outcome is { } outcome)
                 sb.AppendLine($"    outcome {outcome.Name} = {ExprPrinter.Print(outcome.Value)}");
+            sb.AppendLine("  }");
+        }
+
+        foreach (var r in app.Reactions)
+        {
+            sb.AppendLine($"  on {r.EventType}" + (r.Where is null ? "" : $" where {ExprPrinter.Print(r.Where)}") + " {");
+            foreach (var cmd in r.Commands) sb.AppendLine("    " + PrintCommand(cmd));
+            sb.AppendLine("  }");
+        }
+
+        foreach (var p in app.Policies)
+        {
+            sb.AppendLine($"  policy {p.Name} {{");
+            PrintRules(sb, p.Rules, "    ");
             sb.AppendLine("  }");
         }
 

@@ -84,6 +84,12 @@ public sealed class Lowering
         c.Criteria.Select(k => new CsmCriterion(k.IsMandatory, Slice(k.Check), k.Independence)).ToList(),
         c.Remediation.Select(r => new CsmRemediationStep(r.Kind, r.MaxAttempts, r.Role)).ToList());
 
+    private IReadOnlyList<CsmAutonomyRule> LowerRules(IReadOnlyList<AutonomyRule> rules) =>
+        rules.Select(r => new CsmAutonomyRule(r.Verdict.ToString(), r.Action, r.Where is null ? null : Slice(r.Where))).ToList();
+
+    private IReadOnlyList<CsmModelRequirement> LowerModel(ModelBinding? model) =>
+        model?.Requirements.Select(r => new CsmModelRequirement(r.Kind.ToString(), r.Name, r.Value is null ? null : Slice(r.Value))).ToList() ?? [];
+
     private AgentDefinitionCsm LowerAgent(string module, AgentDecl a)
     {
         var providesIds = a.Provides
@@ -98,7 +104,8 @@ public sealed class Lowering
             providesIds, a.Uses,
             a.Model?.Requirements.Select(r => new CsmModelRequirement(r.Kind.ToString(), r.Name, r.Value is null ? null : Slice(r.Value))).ToList()
                 ?? [],
-            a.Autonomy.Select(r => new CsmAutonomyRule(r.Verdict.ToString(), r.Action, r.Where is null ? null : Slice(r.Where))).ToList());
+            LowerRules(a.Autonomy),
+            a.Profiles.Select(p => new CsmProfile(p.Name, LowerModel(p.Model), LowerRules(p.Autonomy))).ToList());
     }
 
     private ApplicationVersionCsm LowerApplication(string module, ApplicationDecl app)
@@ -108,7 +115,12 @@ public sealed class Lowering
 
         var objectives = app.Objectives.Select(o => LowerObjective(module, o)).ToList();
 
-        return new ApplicationVersionCsm(Id(module, "application", app.Name), app.Name, inputs, budgetLimits, objectives);
+        var reactions = app.Reactions.Select(r => new CsmReaction(
+            r.EventType, r.Where is null ? null : Slice(r.Where),
+            r.Commands.Select(c => new CsmCommand(c.Kind, c.Args)).ToList())).ToList();
+        var policies = app.Policies.Select(p => new CsmPolicy(p.Name, LowerRules(p.Rules))).ToList();
+
+        return new ApplicationVersionCsm(Id(module, "application", app.Name), app.Name, inputs, budgetLimits, objectives, reactions, policies);
     }
 
     private CsmObjective LowerObjective(string module, ObjectiveDecl o)
