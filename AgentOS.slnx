@@ -14,6 +14,7 @@
     <Project Path="src/AgentOS.Kernel/AgentOS.Kernel.csproj" />
     <Project Path="src/AgentOS.Language/AgentOS.Language.csproj" />
     <Project Path="src/AgentOS.LanguageServer/AgentOS.LanguageServer.csproj" />
+    <Project Path="src/AgentOS.Persistence/AgentOS.Persistence.csproj" />
     <Project Path="src/AgentOS.Quality/AgentOS.Quality.csproj" />
     <Project Path="src/AgentOS.Resources/AgentOS.Resources.csproj" />
     <Project Path="src/AgentOS.Runtime.Services/AgentOS.Runtime.Services.csproj" />
@@ -24,6 +25,7 @@
     <Project Path="tests/AgentOS.Cli.Tests/AgentOS.Cli.Tests.csproj" />
     <Project Path="tests/AgentOS.Kernel.Tests/AgentOS.Kernel.Tests.csproj" />
     <Project Path="tests/AgentOS.Language.Tests/AgentOS.Language.Tests.csproj" />
+    <Project Path="tests/AgentOS.Persistence.Tests/AgentOS.Persistence.Tests.csproj" />
     <Project Path="tests/AgentOS.Runtime.Services.Tests/AgentOS.Runtime.Services.Tests.csproj" />
   </Folder>
 </Solution>

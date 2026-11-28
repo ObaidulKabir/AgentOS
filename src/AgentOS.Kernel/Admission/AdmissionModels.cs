@@ -61,6 +61,7 @@ public static class AdmissionActions
     public const string CancelExecution = "execution.cancel";
     public const string PublishArtifact = "artifact.publish";
     public const string ModelCall = "model.call";
+    public const string RecordStep = "step.record";
 }
 
 public sealed class AdmissionCatalog

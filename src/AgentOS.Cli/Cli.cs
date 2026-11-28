@@ -1,8 +1,10 @@
 using AgentOS.Abstractions;
+using AgentOS.Agent;
 using AgentOS.Gateways.Inference;
 using AgentOS.Kernel.Admission;
 using AgentOS.Kernel.State;
 using AgentOS.Language.Ast;
+using AgentOS.Persistence;
 using AgentOS.Runtime.Services;
 using AgentOS.Language.Csm;
 using AgentOS.Language.Diagnostics;
@@ -30,15 +32,17 @@ public static class Cli
                                              canonical JSON (to <path> if given, else stdout).
           aos fmt <file.aol> [-o <path>]     Print the canonical form of a module (parse-only).
           aos test <file.aol>                Check, then run the module's 'test' declarations.
-          aos run --local <file.aol> --offering <id> --input <text> --recording <file>
+          aos run --local <file.aol> --offering <id> --input <text> --recording <file> [--execution <id>]
                                          Run the first achievement work item with a pinned,
-                                         recorded model response.
+                                         recorded model response, then print the admitted events.
+                                         The same --execution resumes that execution. Set
+                                         AGENTOS_POSTGRES to keep the execution after the process exits.
           aos --help                        Show this message.
 
         Not yet implemented: publish, deploy, explain.
         """;
 
-    public static int Run(string[] args, TextWriter stdout, TextWriter stderr)
+    public static int Run(string[] args, TextWriter stdout, TextWriter stderr, IExecutionStore? store = null)
     {
         if (args.Length == 0)
         {
@@ -58,7 +62,7 @@ public static class Cli
             "build" => RunBuild(rest, stdout, stderr),
             "fmt" => RunFmt(rest, stdout, stderr),
             "test" => RunTest(rest, stdout, stderr),
-            "run" => RunLocal(rest, stdout, stderr),
+            "run" => RunLocal(rest, stdout, stderr, store),
             var other => Unknown(other, stderr),
         };
     }
@@ -151,12 +155,13 @@ public static class Cli
         return failed == 0 ? 0 : 1;
     }
 
-    private static int RunLocal(string[] args, TextWriter stdout, TextWriter stderr)
+    private static int RunLocal(string[] args, TextWriter stdout, TextWriter stderr, IExecutionStore? store)
     {
         string? file = null;
         string? offering = null;
         string? input = null;
         string? recordingPath = null;
+        string? execution = null;
         var local = false;
 
         for (int i = 0; i < args.Length; i++)
@@ -184,6 +189,13 @@ public static class Cli
                     if (!TakeValue(args, ref i, out recordingPath))
                     {
                         stderr.WriteLine("aos: --recording needs a path");
+                        return 2;
+                    }
+                    break;
+                case "--execution":
+                    if (!TakeValue(args, ref i, out execution) || string.IsNullOrWhiteSpace(execution))
+                    {
+                        stderr.WriteLine("aos: --execution needs an id");
                         return 2;
                     }
                     break;
@@ -252,14 +264,46 @@ public static class Cli
                 new Grant(tenant, issuer.Id, AdmissionActions.StartExecution),
                 new Grant(tenant, issuer.Id, AdmissionActions.PublishArtifact),
                 new Grant(tenant, issuer.Id, AdmissionActions.ModelCall),
+                new Grant(tenant, issuer.Id, AdmissionActions.RecordStep),
             ]);
-        var store = new InMemoryExecutionStore();
+        var ownsStore = store is null;
+        if (!TryOpenStore(store, stderr, out store))
+        {
+            return 1;
+        }
+
+        try
+        {
+            return RunAgainstStore(store!, catalog, tenant, issuer, declared, offering, input, recordingPath, execution, stdout, stderr);
+        }
+        finally
+        {
+            if (ownsStore && store is IDisposable disposable)
+            {
+                disposable.Dispose();
+            }
+        }
+    }
+
+    private static int RunAgainstStore(
+        IExecutionStore store,
+        AdmissionCatalog catalog,
+        TenantId tenant,
+        Principal issuer,
+        DeclaredWorkItem declared,
+        string offering,
+        string input,
+        string recordingPath,
+        string? execution,
+        TextWriter stdout,
+        TextWriter stderr)
+    {
         var pipeline = new AdmissionPipeline(store, catalog);
         var gateway = new RecordedInferenceGateway(new Dictionary<string, string>
         {
             [offering] = File.ReadAllText(recordingPath),
         });
-        var executionId = new ExecutionId(Guid.NewGuid().ToString("n"));
+        var executionId = new ExecutionId(string.IsNullOrWhiteSpace(execution) ? Guid.NewGuid().ToString("n") : execution);
         var result = new LocalWorkRunner(pipeline, gateway).Run(
             tenant,
             issuer,
@@ -274,18 +318,48 @@ public static class Cli
                 declared.ArtifactType,
                 offering));
 
-        if (!result.Completed || result.Publish?.State is null)
+        var state = result.Publish?.State ?? result.Start.State;
+        var artifact = state?.Artifacts.FirstOrDefault(a => a.WorkItemName == declared.WorkItemName);
+        if (!result.Completed || artifact is null)
         {
             stderr.WriteLine($"aos: run failed — {result.Failure}");
             return 1;
         }
 
-        var artifact = result.Publish.State.Artifacts.Single(a => a.WorkItemName == declared.WorkItemName);
         stdout.WriteLine($"execution {executionId.Value}");
         stdout.WriteLine($"work {declared.WorkItemName} by {declared.Assignee}");
         stdout.WriteLine($"offering {artifact.OfferingId}");
         stdout.WriteLine(artifact.Content);
+        foreach (var happened in store.ExecutionEvents(executionId))
+        {
+            stdout.WriteLine($"event {happened.Sequence} {happened.Type}");
+        }
+
         return 0;
+    }
+
+    private static bool TryOpenStore(IExecutionStore? supplied, TextWriter stderr, out IExecutionStore? store)
+    {
+        if (supplied is not null)
+        {
+            store = supplied;
+            return true;
+        }
+
+        try
+        {
+            var connectionString = Environment.GetEnvironmentVariable("AGENTOS_POSTGRES");
+            store = string.IsNullOrWhiteSpace(connectionString)
+                ? new InMemoryExecutionStore()
+                : PostgresExecutionStore.Open(connectionString);
+            return true;
+        }
+        catch (Exception ex)
+        {
+            stderr.WriteLine($"aos: could not open the execution store — {ex.Message}");
+            store = null;
+            return false;
+        }
     }
 
     private static bool TakeValue(string[] args, ref int index, out string? value)

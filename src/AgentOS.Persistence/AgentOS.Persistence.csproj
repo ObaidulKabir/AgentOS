@@ -1,0 +1,23 @@
+<Project Sdk="Microsoft.NET.Sdk">
+
+  <PropertyGroup>
+    <TargetFramework>net10.0</TargetFramework>
+    <ImplicitUsings>enable</ImplicitUsings>
+    <Nullable>enable</Nullable>
+  </PropertyGroup>
+
+  <ItemGroup>
+    <ProjectReference Include="..\AgentOS.Kernel\AgentOS.Kernel.csproj" />
+    <PackageReference Include="Npgsql" Version="9.0.4" />
+  </ItemGroup>
+
+  <ItemGroup>
+    <EmbeddedResource Include="..\..\db\migrations\0002_execution_log.sql">
+      <LogicalName>AgentOS.Persistence.0002_execution_log.sql</LogicalName>
+    </EmbeddedResource>
+    <EmbeddedResource Include="..\..\db\migrations\0003_step_journal.sql">
+      <LogicalName>AgentOS.Persistence.0003_step_journal.sql</LogicalName>
+    </EmbeddedResource>
+  </ItemGroup>
+
+</Project>

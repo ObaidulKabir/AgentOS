@@ -1,9 +1,8 @@
 namespace AgentOS.Agent;
 
 /// <summary>
-/// AEE supervisor, eight OS interfaces, instance tokens, standard reasoning loop, step journal. See ADR-0014, ADR-0015.
-/// Placeholder scaffold from the MVP build plan (docs/delivery/mvp-build-plan.md, workstream mapping in section 5).
-/// Not yet implemented.
+/// AEE supervisor, eight OS interfaces, and instance tokens. The one-step reasoning loop is
+/// <see cref="StandardLoop"/>. See ADR-0014 and ADR-0015.
 /// </summary>
 public static class PlaceholderMarker
 {

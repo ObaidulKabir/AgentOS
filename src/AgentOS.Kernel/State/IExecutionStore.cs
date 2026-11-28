@@ -89,6 +89,23 @@ public sealed record CompleteModelCallCommit(
     string OfferingId,
     string Content) : CommitRequest(Tenant, ExecutionId, Idempotency, Event);
 
+public sealed record BeginStepCommit(
+    TenantId Tenant,
+    ExecutionId ExecutionId,
+    IdempotencyRecord Idempotency,
+    PendingEvent Event,
+    long ExpectedRevision,
+    StepJournal Step) : CommitRequest(Tenant, ExecutionId, Idempotency, Event);
+
+public sealed record CompleteStepCommit(
+    TenantId Tenant,
+    ExecutionId ExecutionId,
+    IdempotencyRecord Idempotency,
+    PendingEvent Event,
+    long ExpectedRevision,
+    string WorkItemName,
+    string Outcome) : CommitRequest(Tenant, ExecutionId, Idempotency, Event);
+
 public sealed record PublishArtifactCommit(
     TenantId Tenant,
     ExecutionId ExecutionId,

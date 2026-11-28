@@ -2,6 +2,12 @@
 
 Agent OS is a declarative, event-driven, objective-oriented operating environment for developing, executing, coordinating and governing intelligent applications.
 
+## Learning
+
+| Document | What it is |
+|---|---|
+| [AOL guide](language/aol-guide.md) | The language the compiler implements today, with examples you can check, test, and run |
+
 ## Documents
 
 | # | Document | Status | Roadmap phase |

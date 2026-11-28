@@ -1,25 +1,30 @@
+using AgentOS.Abstractions;
+using AgentOS.Kernel.State;
 using Xunit;
 
 namespace AgentOS.Cli.Tests;
 
 public class CliTests
 {
-    private static (int ExitCode, string Stdout, string Stderr) RunDirect(string[] args)
+    private static (int ExitCode, string Stdout, string Stderr) RunDirect(string[] args, IExecutionStore? store = null)
     {
         var stdout = new StringWriter();
         var stderr = new StringWriter();
-        int exitCode = Cli.Run(args, stdout, stderr);
+        int exitCode = Cli.Run(args, stdout, stderr, store);
         return (exitCode, stdout.ToString(), stderr.ToString());
     }
 
     /// <summary>Writes <paramref name="source"/> to a temp .aol file and runs <c>aos &lt;extraArgs&gt; &lt;path&gt;</c>.</summary>
-    private static (int ExitCode, string Stdout, string Stderr) RunWithTempFile(string source, params string[] extraArgs)
+    private static (int ExitCode, string Stdout, string Stderr) RunWithTempFile(string source, params string[] extraArgs) =>
+        RunWithTempFile(source, null, extraArgs);
+
+    private static (int ExitCode, string Stdout, string Stderr) RunWithTempFile(string source, IExecutionStore? store, params string[] extraArgs)
     {
         var path = Path.Combine(Path.GetTempPath(), $"aos-cli-test-{Guid.NewGuid():N}.aol");
         File.WriteAllText(path, source);
         try
         {
-            return RunDirect([..extraArgs, path]);
+            return RunDirect([..extraArgs, path], store);
         }
         finally
         {
@@ -196,15 +201,73 @@ public class CliTests
               }
             }
             """;
+        var store = new InMemoryExecutionStore();
         try
         {
             var (exitCode, stdout, stderr) = RunWithTempFile(
-                source, "run", "--local", "--offering", "pinned-1", "--input", "hello world", "--recording", recording);
+                source, store, "run", "--local", "--offering", "pinned-1", "--input", "hello world", "--recording", recording);
             Assert.Equal(0, exitCode);
             Assert.Contains("offering pinned-1", stdout);
             Assert.Contains("a short summary", stdout);
             Assert.Contains("work summarize by Summarizer", stdout);
             Assert.DoesNotContain("run failed", stderr);
+            Assert.Contains("event 1 Execution.Started", stdout);
+            Assert.Contains("event 2 Step.Started", stdout);
+            Assert.Contains("event 3 ModelCall.IntentRecorded", stdout);
+            Assert.Contains("event 4 ModelCall.Completed", stdout);
+            Assert.Contains("event 5 Artifact.Published", stdout);
+            Assert.Contains("event 6 Step.Completed", stdout);
+        }
+        finally
+        {
+            if (File.Exists(recording)) File.Delete(recording);
+        }
+    }
+
+    [Fact]
+    public void RunLocal_SameExecutionReusesTheJournaledResponse()
+    {
+        var recording = Path.Combine(Path.GetTempPath(), $"aos-cli-test-rec-{Guid.NewGuid():N}.txt");
+        File.WriteAllText(recording, "a short summary");
+        const string source = """
+            module demo.summarize
+
+            capability Summarize(text: Text) -> Text {
+              effects none
+            }
+
+            agent Summarizer {
+              role "You summarize the input."
+              provides Summarize
+            }
+
+            application SummarizeOnce {
+              input text: Text
+
+              objective Produce achievement {
+                work summarize = Summarize(text) by Summarizer
+                outcome summary = summarize.output
+              }
+            }
+            """;
+        var store = new InMemoryExecutionStore();
+        var execution = Guid.NewGuid().ToString("n");
+        try
+        {
+            var first = RunWithTempFile(
+                source, store, "run", "--local", "--execution", execution, "--offering", "pinned-1", "--input", "hello world", "--recording", recording);
+            Assert.Equal(0, first.ExitCode);
+            Assert.Contains("a short summary", first.Stdout);
+
+            File.WriteAllText(recording, "a different summary");
+            var second = RunWithTempFile(
+                source, store, "run", "--local", "--execution", execution, "--offering", "pinned-1", "--input", "hello world", "--recording", recording);
+            Assert.Equal(0, second.ExitCode);
+            Assert.Contains("a short summary", second.Stdout);
+            Assert.DoesNotContain("a different summary", second.Stdout);
+            Assert.Contains("event 6 Step.Completed", second.Stdout);
+            Assert.DoesNotContain("event 7", second.Stdout);
+            Assert.Equal(6, store.ExecutionEvents(new ExecutionId(execution)).Count);
         }
         finally
         {

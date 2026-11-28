@@ -27,6 +27,8 @@ public static class CommandTypes
     public const string PublishArtifact = "PublishArtifact";
     public const string BeginModelCall = "BeginModelCall";
     public const string CompleteModelCall = "CompleteModelCall";
+    public const string BeginStep = "BeginStep";
+    public const string CompleteStep = "CompleteStep";
 }
 
 public static class EventTypes
@@ -36,6 +38,8 @@ public static class EventTypes
     public const string ArtifactPublished = "Artifact.Published";
     public const string ModelCallIntentRecorded = "ModelCall.IntentRecorded";
     public const string ModelCallCompleted = "ModelCall.Completed";
+    public const string StepStarted = "Step.Started";
+    public const string StepCompleted = "Step.Completed";
     public const string CommandRejected = "CommandRejected";
 }
 
@@ -57,6 +61,12 @@ public sealed record BeginModelCallPayload(string WorkItemName, string OfferingI
 
 /// <summary>Records the model response for a call whose intent is already journaled. Recovery reuses this instead of calling again.</summary>
 public sealed record CompleteModelCallPayload(string WorkItemName, string OfferingId, string Content) : CommandPayload;
+
+/// <summary>Opens the one step for a work item. A later begin of the same item is rejected; recovery continues this step.</summary>
+public sealed record BeginStepPayload(string WorkItemName, int StepNumber) : CommandPayload;
+
+/// <summary>Closes an open step after its artifact has been published.</summary>
+public sealed record CompleteStepPayload(string WorkItemName) : CommandPayload;
 
 /// <summary>
 /// A request to change authoritative state (Domain Model §12.4). Carrying one of these does not
