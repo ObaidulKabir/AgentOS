@@ -46,6 +46,17 @@ public sealed record AgentDecl(
     ModelBinding? Model, IReadOnlyList<AutonomyRule> Autonomy,
     string? DocComment, TextSpan Span) : Declaration(DocComment, Span);
 
+/// <param name="Independence">null, a level like <c>L2</c>, or an <c>independent by X</c> form stored as <c>by X</c> — see Resource &amp; Quality §8.3.</param>
+public sealed record CriterionDecl(bool IsMandatory, Expr Check, string? Independence, TextSpan Span);
+
+/// <summary><c>revise</c>, <c>retry</c>, <c>escalate model</c>, <c>reassign</c>, <c>request waiver from role</c>, <c>request human review</c>, <c>fail</c> (Resource &amp; Quality §10.1).</summary>
+public sealed record RemediationStep(string Kind, int? MaxAttempts, string? Role, TextSpan Span);
+
+public sealed record ContractDecl(
+    bool IsPublic, string Name, IReadOnlyList<ParameterDecl> Parameters, TypeRef SubjectType,
+    IReadOnlyList<CriterionDecl> Criteria, IReadOnlyList<RemediationStep> Remediation,
+    string? DocComment, TextSpan Span) : Declaration(DocComment, Span);
+
 public sealed record InputDecl(string Name, TypeRef Type, Expr? DefaultValue, TextSpan Span);
 public sealed record OutputDecl(string Name, TypeRef Type, Expr ValueRef, TextSpan Span);
 public sealed record ConfigDecl(string Name, TypeRef Type, Expr? DefaultValue, TextSpan Span);

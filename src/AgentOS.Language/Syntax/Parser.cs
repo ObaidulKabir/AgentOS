@@ -8,7 +8,7 @@ namespace AgentOS.Language.Syntax;
 ///
 /// Covered: module header and imports; <c>type</c> (record and alias/refinement forms),
 /// <c>artifact</c>, <c>enum</c>; <c>capability</c> (parameters, return type, <c>effects</c>);
-/// <c>agent</c> (<c>role</c>, <c>provides</c>, <c>uses</c>, <c>model</c>, <c>autonomy</c>,
+/// <c>contract</c> (criteria, independence, <c>remediate</c>); <c>agent</c> (<c>role</c>, <c>provides</c>, <c>uses</c>, <c>model</c>, <c>autonomy</c>,
 /// <c>extends</c>/<c>with</c>); <c>application</c> (<c>input</c>, <c>output</c>, <c>config</c>,
 /// <c>budget</c>, <c>space</c>, <c>objective</c> with declared <c>work</c> items); and the full
 /// CEL-shaped expression grammar (AOL §6) these embed — literals, quantities, lists, member and
@@ -16,7 +16,7 @@ namespace AgentOS.Language.Syntax;
 /// ternary, null-coalescing.
 ///
 /// Not yet covered (left for later passes): <c>trait</c>, agent <c>profile</c>/<c>context</c>
-/// sections, <c>union</c> types, <c>contract</c>/<c>evaluator</c>/<c>policy</c>/<c>on</c>/<c>test</c>
+/// sections, <c>union</c> types, <c>evaluator</c>/<c>policy</c>/<c>on</c>/<c>test</c>
 /// declarations, pattern matching (<c>match</c>), competitive work (<c>competing</c>), and
 /// remediation blocks. An unrecognized member inside a body is a diagnostic, not a silent skip.
 /// </summary>
@@ -140,6 +140,7 @@ public sealed class Parser
             SyntaxKind.EnumKeyword => ParseEnumDecl(isPublic),
             SyntaxKind.CapabilityKeyword => ParseCapabilityDecl(isPublic),
             SyntaxKind.AgentKeyword => ParseAgentDecl(isPublic),
+            SyntaxKind.ContractKeyword => ParseContractDecl(isPublic),
             SyntaxKind.ApplicationKeyword => ParseApplicationDecl(isPublic),
             _ => UnrecognizedDeclaration(),
         };
@@ -462,6 +463,124 @@ public sealed class Parser
         }
         Expect(SyntaxKind.CloseBrace, "to close the autonomy block");
         return rules;
+    }
+
+    // ----- contract (quality gates) -----
+
+    private ContractDecl ParseContractDecl(bool isPublic)
+    {
+        int start = Current.Span.Start;
+        Expect(SyntaxKind.ContractKeyword, "");
+        string name = Expect(SyntaxKind.Identifier, "as contract name").Text;
+
+        var parameters = new List<ParameterDecl>();
+        if (Is(SyntaxKind.OpenParen))
+        {
+            Advance();
+            parameters = ParseParameterList();
+            Expect(SyntaxKind.CloseParen, "to close the contract's parameter list");
+        }
+
+        Expect(SyntaxKind.ForKeyword, "after the contract name (expected 'for <SubjectType>')");
+        var subject = ParseTypeRef();
+        Expect(SyntaxKind.OpenBrace, "to start the contract body");
+
+        var criteria = new List<CriterionDecl>();
+        var remediation = new List<RemediationStep>();
+        while (!Is(SyntaxKind.CloseBrace) && !Is(SyntaxKind.EndOfFile))
+        {
+            if (Is(SyntaxKind.RequireKeyword) || Is(SyntaxKind.AdviseKeyword))
+                criteria.Add(ParseCriterion());
+            else if (Is(SyntaxKind.RemediateKeyword))
+                remediation.AddRange(ParseRemediateBlock());
+            else
+            {
+                _diagnostics.ReportError("AOL2016",
+                    $"'{Current.Text}' is not a supported contract member yet (calibrated/fallback/inconclusive/audit are not implemented)", Current.Span);
+                Advance();
+            }
+        }
+        Expect(SyntaxKind.CloseBrace, "to close the contract body");
+        return new ContractDecl(isPublic, name, parameters, subject, criteria, remediation, ConsumeDocCommentBefore(), SpanTo(start));
+    }
+
+    private CriterionDecl ParseCriterion()
+    {
+        int start = Current.Span.Start;
+        bool mandatory = Is(SyntaxKind.RequireKeyword);
+        Advance();
+        var check = ParseExpression();
+
+        string? independence = null;
+        if (Is(SyntaxKind.IndependentKeyword))
+        {
+            Advance();
+            if (Is(SyntaxKind.ByKeyword))
+            {
+                Advance();
+                independence = "by " + Expect(SyntaxKind.Identifier, "after 'independent by'").Text;
+            }
+            else
+            {
+                independence = Expect(SyntaxKind.Identifier, "after 'independent' (expected a level such as L2, or 'by <modelFamily|provider|human>')").Text;
+            }
+        }
+        return new CriterionDecl(mandatory, check, independence, SpanTo(start));
+    }
+
+    private static readonly HashSet<string> RemediationStepWords = ["revise", "retry", "escalate", "reassign", "request", "fail"];
+
+    private List<RemediationStep> ParseRemediateBlock()
+    {
+        Expect(SyntaxKind.RemediateKeyword, "");
+        Expect(SyntaxKind.OpenBrace, "to start the remediate block");
+        var steps = new List<RemediationStep>();
+        while (!Is(SyntaxKind.CloseBrace) && !Is(SyntaxKind.EndOfFile))
+        {
+            if (Is(SyntaxKind.Semicolon)) { Advance(); continue; }
+            int start = Current.Span.Start;
+            if (!Is(SyntaxKind.Identifier) || !RemediationStepWords.Contains(Current.Text))
+            {
+                _diagnostics.ReportError("AOL2017", $"'{Current.Text}' is not a remediation step (revise, retry, escalate model, reassign, request waiver/human review, fail)", Current.Span);
+                Advance();
+                continue;
+            }
+
+            string word = Advance().Text;
+            string kind = word;
+            string? role = null;
+            if (word == "escalate")
+            {
+                Expect(SyntaxKind.ModelKeyword, "after 'escalate'");
+                kind = "escalate model";
+            }
+            else if (word == "request")
+            {
+                string what = Expect(SyntaxKind.Identifier, "after 'request' (expected 'waiver' or 'human')").Text;
+                if (what == "waiver")
+                {
+                    kind = "request waiver";
+                    Expect(SyntaxKind.FromKeyword, "after 'request waiver'");
+                    role = Expect(SyntaxKind.Identifier, "as the role that may grant the waiver").Text;
+                }
+                else if (what == "human")
+                {
+                    kind = "request human review";
+                    if (Is(SyntaxKind.Identifier) && Current.Text == "review") Advance();
+                }
+                else _diagnostics.ReportError("AOL2017", $"Unknown request kind '{what}'", Current.Span);
+            }
+
+            int? max = null;
+            if (Is(SyntaxKind.Identifier) && Current.Text == "max")
+            {
+                Advance();
+                max = Expect(SyntaxKind.IntLiteral, "after 'max'").Value is long n ? (int)n : null;
+            }
+            steps.Add(new RemediationStep(kind, max, role, SpanTo(start)));
+        }
+        Expect(SyntaxKind.CloseBrace, "to close the remediate block");
+        return steps;
     }
 
     // ----- application -----

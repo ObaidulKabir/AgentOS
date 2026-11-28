@@ -35,6 +35,7 @@ public sealed class Checker
                 case ArtifactDecl a: CheckFields(a.Fields); break;
                 case CapabilityDecl c: CheckCapability(c); break;
                 case AgentDecl a: CheckAgent(a); break;
+                case ContractDecl c: CheckContract(c); break;
                 case ApplicationDecl a: CheckApplication(a); break;
             }
         }
@@ -55,6 +56,42 @@ public sealed class Checker
     {
         foreach (var p in c.Parameters) Binder.Resolve(p.Type);
         Binder.Resolve(c.ReturnType);
+    }
+
+    private void CheckContract(ContractDecl c)
+    {
+        foreach (var p in c.Parameters) Binder.Resolve(p.Type);
+        Binder.Resolve(c.SubjectType);
+    }
+
+    /// <summary>
+    /// AOL §5.6: a contract <c>for T</c> can only gate work whose capability returns <c>T</c>;
+    /// the accept expression must be a call to a declared contract with the right argument count.
+    /// </summary>
+    private void CheckAccept(WorkDecl work)
+    {
+        if (work.AcceptContract is not CallExpr { Callee: IdentifierExpr callee } call)
+        {
+            _diagnostics.ReportError("AOL3010", $"Work item '{work.Name}': 'accept' needs a contract call such as accept MyContract(args)", work.Span);
+            return;
+        }
+
+        var contract = Binder.FindContract(callee.Name);
+        if (contract is null)
+        {
+            if (!Binder.IsKnownOrImported(callee.Name))
+                _diagnostics.ReportError("AOL3010", $"Work item '{work.Name}' accepts '{callee.Name}', which is not a contract declared in this module", work.Span);
+            return;
+        }
+
+        if (call.Arguments.Count != contract.Parameters.Count)
+            _diagnostics.ReportError("AOL3012",
+                $"Contract '{contract.Name}' takes {contract.Parameters.Count} argument(s), found {call.Arguments.Count}", work.Span);
+
+        var capability = Binder.FindCapability(work.CapabilityName);
+        if (capability is not null && capability.ReturnType.Name != contract.SubjectType.Name)
+            _diagnostics.ReportError("AOL3011",
+                $"Contract '{contract.Name}' is for '{contract.SubjectType.Name}', but work item '{work.Name}' produces '{capability.ReturnType.Name}'", work.Span);
     }
 
     private void CheckAgent(AgentDecl agent)
@@ -98,6 +135,8 @@ public sealed class Checker
                 _diagnostics.ReportWarning("AOL3008",
                     $"Work item '{work.Name}' is assigned to '{work.Assignee}', which is not a declared agent " +
                     "(it may be a role name, which is not resolved yet)", work.Span);
+
+            if (work.AcceptContract is not null) CheckAccept(work);
 
             foreach (var afterName in work.AfterDependencies)
                 if (!workByName.ContainsKey(afterName))

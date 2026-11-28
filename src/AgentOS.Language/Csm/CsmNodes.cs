@@ -32,6 +32,14 @@ public sealed record CapabilityCsm(
     string Id, string Name, IReadOnlyList<CsmParameter> Parameters, CsmTypeRef ReturnType, string Effects)
     : CsmNode(Id, "capability", Name);
 
+public sealed record CsmCriterion(bool IsMandatory, string CheckSource, string? Independence);
+public sealed record CsmRemediationStep(string Kind, int? MaxAttempts, string? Role);
+
+public sealed record ContractCsm(
+    string Id, string Name, IReadOnlyList<CsmParameter> Parameters, CsmTypeRef SubjectType,
+    IReadOnlyList<CsmCriterion> Criteria, IReadOnlyList<CsmRemediationStep> Remediation)
+    : CsmNode(Id, "contract", Name);
+
 public sealed record CsmModelRequirement(string Kind, string Name, string? ValueSource);
 
 public sealed record CsmAutonomyRule(string Verdict, string Action, string? WhereSource);

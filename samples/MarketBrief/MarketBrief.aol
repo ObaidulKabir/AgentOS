@@ -1,6 +1,6 @@
 /// Two agents research a topic and write a cited market brief (AOL §2's running example),
 /// trimmed to exactly the subset src/AgentOS.Language parses and checks today: no trait,
-/// context, contract, evaluator, policy, on, or test declarations yet — see
+/// context, evaluator, policy, on, or test declarations yet — see
 /// src/AgentOS.Language/Syntax/Parser.cs's doc comment for the full list of what's covered.
 module acme.research.brief
 
@@ -69,6 +69,20 @@ agent Writer {
   }
 }
 
+contract BriefAcceptance(findings: ResearchFindings) for Brief {
+  require CitationCoverage(subject, findings) == 1.0
+  require Consistency(subject, findings) >= 0.8
+    independent by modelFamily
+  advise Readability(subject) >= 0.6
+
+  remediate {
+    revise max 2
+    escalate model max 1
+    request waiver from editor
+    fail
+  }
+}
+
 application MarketBrief {
   input topic: Text
   input deadline: Duration = 30 min
@@ -86,6 +100,7 @@ application MarketBrief {
   objective ProduceBrief achievement {
     work gather = GatherFindings(topic) by Researcher
     work compose = ComposeBrief(gather.output) by Writer
+      accept BriefAcceptance(gather.output)
     outcome brief = compose.output
   }
 }

@@ -36,6 +36,7 @@ public sealed class Binder
                 ArtifactDecl a => a.Name,
                 EnumDecl e => e.Name,
                 CapabilityDecl c => c.Name,
+                ContractDecl c => c.Name,
                 AgentDecl a => a.Name,
                 ApplicationDecl a => a.Name,
                 _ => null,
@@ -74,6 +75,9 @@ public sealed class Binder
 
     public CapabilityDecl? FindCapability(string name) =>
         Declarations.GetValueOrDefault(name) as CapabilityDecl;
+
+    public ContractDecl? FindContract(string name) =>
+        Declarations.GetValueOrDefault(name) as ContractDecl;
 
     public AgentDecl? FindAgent(string name) =>
         Declarations.GetValueOrDefault(name) as AgentDecl;

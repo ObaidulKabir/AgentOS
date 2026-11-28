@@ -43,6 +43,7 @@ public static class ModulePrinter
         EnumDecl e => $"{Vis(e.IsPublic)}enum {e.Name} {{ {string.Join(", ", e.Members)} }}\n",
         CapabilityDecl c => PrintCapability(c),
         AgentDecl a => PrintAgent(a),
+        ContractDecl c => PrintContract(c),
         ApplicationDecl a => PrintApplication(a),
         _ => throw new NotSupportedException($"Cannot print declaration {decl.GetType().Name}"),
     };
@@ -87,6 +88,38 @@ public static class ModulePrinter
         var parameters = string.Join(", ", c.Parameters.Select(p =>
             $"{p.Name}: {PrintTypeRef(p.Type)}" + (p.DefaultValue is null ? "" : $" = {ExprPrinter.Print(p.DefaultValue)}")));
         return $"{Vis(c.IsPublic)}capability {c.Name}({parameters}) -> {PrintTypeRef(c.ReturnType)} {{\n  effects {PrintEffect(c.Effects)}\n}}\n";
+    }
+
+    private static string PrintContract(ContractDecl c)
+    {
+        var sb = new StringBuilder();
+        sb.Append(Vis(c.IsPublic)).Append("contract ").Append(c.Name);
+        if (c.Parameters.Count > 0)
+            sb.Append('(').Append(string.Join(", ", c.Parameters.Select(p =>
+                $"{p.Name}: {PrintTypeRef(p.Type)}" + (p.DefaultValue is null ? "" : $" = {ExprPrinter.Print(p.DefaultValue)}")))).Append(')');
+        sb.Append(" for ").Append(PrintTypeRef(c.SubjectType)).AppendLine(" {");
+
+        foreach (var crit in c.Criteria)
+        {
+            sb.Append("  ").Append(crit.IsMandatory ? "require " : "advise ").Append(ExprPrinter.Print(crit.Check));
+            if (crit.Independence is not null) sb.Append(" independent ").Append(crit.Independence);
+            sb.AppendLine();
+        }
+
+        if (c.Remediation.Count > 0)
+        {
+            sb.AppendLine("  remediate {");
+            foreach (var step in c.Remediation)
+            {
+                sb.Append("    ").Append(step.Kind);
+                if (step.Role is not null) sb.Append(" from ").Append(step.Role);
+                if (step.MaxAttempts is { } max) sb.Append(" max ").Append(max);
+                sb.AppendLine();
+            }
+            sb.AppendLine("  }");
+        }
+        sb.AppendLine("}");
+        return sb.ToString();
     }
 
     private static string PrintAgent(AgentDecl a)

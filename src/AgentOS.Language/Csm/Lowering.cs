@@ -32,6 +32,7 @@ public sealed class Lowering
                 EnumDecl e => lowering.LowerEnum(module.ModuleName, e),
                 CapabilityDecl c => lowering.LowerCapability(module.ModuleName, c),
                 AgentDecl a => lowering.LowerAgent(module.ModuleName, a),
+                ContractDecl c => lowering.LowerContract(module.ModuleName, c),
                 ApplicationDecl a => lowering.LowerApplication(module.ModuleName, a),
                 _ => null, // UnsupportedDecl and anything else the parser could not build
             };
@@ -67,6 +68,13 @@ public sealed class Lowering
         Id(module, "capability", c.Name), c.Name,
         c.Parameters.Select(p => new CsmParameter(p.Name, LowerTypeRef(p.Type))).ToList(),
         LowerTypeRef(c.ReturnType), c.Effects.ToString());
+
+    private ContractCsm LowerContract(string module, ContractDecl c) => new(
+        Id(module, "contract", c.Name), c.Name,
+        c.Parameters.Select(p => new CsmParameter(p.Name, LowerTypeRef(p.Type))).ToList(),
+        LowerTypeRef(c.SubjectType),
+        c.Criteria.Select(k => new CsmCriterion(k.IsMandatory, Slice(k.Check), k.Independence)).ToList(),
+        c.Remediation.Select(r => new CsmRemediationStep(r.Kind, r.MaxAttempts, r.Role)).ToList());
 
     private AgentDefinitionCsm LowerAgent(string module, AgentDecl a)
     {
