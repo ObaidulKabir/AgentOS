@@ -19,6 +19,7 @@
     <Project Path="src/AgentOS.Runtime.Services/AgentOS.Runtime.Services.csproj" />
   </Folder>
   <Folder Name="/tests/">
+    <Project Path="tests/AgentOS.Api.Tests/AgentOS.Api.Tests.csproj" />
     <Project Path="tests/AgentOS.ArchitectureTests/AgentOS.ArchitectureTests.csproj" />
     <Project Path="tests/AgentOS.Cli.Tests/AgentOS.Cli.Tests.csproj" />
     <Project Path="tests/AgentOS.Kernel.Tests/AgentOS.Kernel.Tests.csproj" />
