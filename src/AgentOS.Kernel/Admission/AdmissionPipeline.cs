@@ -101,8 +101,54 @@ public sealed class AdmissionPipeline
             trace.Add(new StageTrace(AdmissionStage.Autonomy, "not-agent-origin", StageOutcome.Passed));
         }
 
-        trace.Add(new StageTrace(AdmissionStage.Policy, "policy-deferred-until-m2", StageOutcome.Deferred));
-        trace.Add(new StageTrace(AdmissionStage.Budget, "budget-deferred-until-m2", StageOutcome.Deferred));
+        var policy = _catalog.PolicyFor(AutonomyKey(command.Type));
+        if (policy != PolicyDecision.Allow)
+        {
+            var (rule, message) = policy == PolicyDecision.Deny
+                ? ("policy-deny", "Policy denies this action.")
+                : ("require-approval", "Policy requires approval, which is not routed yet.");
+            return Reject(epoch, command, AdmissionStage.Policy, rule, "policy", message, trace, appendToExecution: true);
+        }
+
+        trace.Add(new StageTrace(AdmissionStage.Policy, "policy-allows", StageOutcome.Passed));
+        if (command.Type == CommandTypes.BeginModelCall)
+        {
+            var recorded = _store.FindExecution(command.ExecutionId)?.ModelCalls.Count ?? 0;
+            switch (_catalog.ReserveModelCall(recorded))
+            {
+                case ModelCallBudgetDecision.Unevaluable:
+                    return Reject(
+                        epoch,
+                        command,
+                        AdmissionStage.Budget,
+                        "budget-unevaluable",
+                        "budget",
+                        "The model-call budget cannot be evaluated yet.",
+                        trace,
+                        appendToExecution: true);
+                case ModelCallBudgetDecision.Exhausted:
+                    return Reject(
+                        epoch,
+                        command,
+                        AdmissionStage.Budget,
+                        "budget-exhausted",
+                        "budget",
+                        "The model-call budget is exhausted.",
+                        trace,
+                        appendToExecution: true);
+                case ModelCallBudgetDecision.Reserve:
+                    trace.Add(new StageTrace(AdmissionStage.Budget, "budget-reserved", StageOutcome.Passed));
+                    break;
+                default:
+                    trace.Add(new StageTrace(AdmissionStage.Budget, "no-model-call-limit", StageOutcome.Passed));
+                    break;
+            }
+        }
+        else
+        {
+            trace.Add(new StageTrace(AdmissionStage.Budget, "no-reservation", StageOutcome.Passed));
+        }
+
         trace.Add(new StageTrace(AdmissionStage.ApprovalRouting, "no-approval-required", StageOutcome.Passed));
 
         return Apply(epoch, command, trace);

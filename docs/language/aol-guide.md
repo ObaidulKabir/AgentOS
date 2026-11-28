@@ -96,6 +96,80 @@ Leave the `autonomy` block out entirely and the call is denied before it starts:
 aos: run failed — The agent has no allow rule for this action.
 ```
 
+A policy is checked after autonomy, and it applies to every command. `deny` wins over `allow`. This application allows the agent to publish, then the policy refuses it:
+
+```aol
+module demo.summarize
+
+capability Summarize(text: Text) -> Text {
+  effects none
+}
+
+agent Summarizer {
+  role "You summarize the input."
+  provides Summarize
+  autonomy {
+    allow call
+    allow publish
+  }
+}
+
+application SummarizeOnce {
+  input text: Text
+
+  policy Keep {
+    deny publish
+  }
+
+  objective Produce achievement {
+    work summarize = Summarize(text) by Summarizer
+    outcome summary = summarize.output
+  }
+}
+```
+
+```text
+aos: run failed — Policy denies this action.
+```
+
+An action that no policy mentions is allowed. An `allow` with a `where` condition is not treated as an allow yet.
+
+A budget of `modelCalls <= n` counts each work item's model call. The call is reserved before it starts, and it stays counted after the response is recorded. This module allows one call, so the second work item is refused:
+
+```aol
+module demo.calls
+
+capability Summarize(text: Text) -> Text { effects none }
+capability Restate(text: Text) -> Text { effects none }
+
+agent Summarizer {
+  role "You summarize the input."
+  provides Summarize, Restate
+  autonomy {
+    allow call
+    allow publish
+  }
+}
+
+application SummarizeOnce {
+  input text: Text
+
+  budget { modelCalls <= 1 }
+
+  objective Produce achievement {
+    work summarize = Summarize(text) by Summarizer
+    work restate = Restate(summarize.output) by Summarizer
+    outcome summary = restate.output
+  }
+}
+```
+
+```text
+aos: run failed — The model-call budget is exhausted.
+```
+
+The smaller cap wins when several `modelCalls` caps are written. A `modelCalls` cap that is not a plain whole number is not treated as unlimited. Money, tokens, and wall time are not charged yet.
+
 ## Run it
 
 Save that module as `summarize.aol`. A local run does not call a model. `--recording` is a text file whose whole contents are the response for the offering you pin. For `pinned-1`:
@@ -395,15 +469,15 @@ application MarketBrief {
 
 An application collects the inputs a run receives, optional outputs and config, one budget, collaboration spaces, objectives, policies, and reactions.
 
-A budget limit uses `<=` or `>=`. `warn at 80%` is a threshold, not a limit. `80%` is a percentage quantity. Other quantity units are `USD`, `EUR`, `GBP`, `tokens`, `min`, `sec`, `hour`, `hours`, `day`, `days`, and `ms`.
+A budget limit uses `<=` or `>=`. `warn at 80%` is a threshold, not a limit. `80%` is a percentage quantity. Other quantity units are `USD`, `EUR`, `GBP`, `tokens`, `min`, `sec`, `hour`, `hours`, `day`, `days`, and `ms`. The local run enforces `modelCalls <= n` for a whole number `n`. Each work item reserves one call. Money, tokens, and wall time are not charged, and `warn at` does not emit an event.
 
 A space lists its members. The pattern name, such as `directed`, is recorded.
 
 A work item may depend on another. Writing `gather.output` in a later call makes that dependency. `after gather` says it explicitly. `after gather soft` is accepted and stored as an ordinary `after`. The checker rejects a cycle.
 
-Objective kinds are `achievement`, `maintenance`, `optimization`, and `reactive`. The local runner executes the first achievement work item only.
+Objective kinds are `achievement`, `maintenance`, `optimization`, and `reactive`. The local runner executes the achievement work items of the first achievement objective, in dependency order.
 
-A policy is a named `allow` / `deny` block, the same shape as autonomy.
+A policy is a named `allow` / `deny` block, the same shape as autonomy. The local run enforces it after autonomy. `deny` wins, and an action no policy mentions is allowed.
 
 A reaction listens for an event. The family before the first dot must be one the runtime knows, such as `Budget` or `Execution`. `Budget.*` listens for every event in that family. The body may only issue commands:
 
@@ -521,4 +595,4 @@ These words are reserved or described in the architecture, and the compiler reje
 - A language server, and the CLI commands `publish`, `deploy`, and `explain`.
 - The expression function `matches` (regular expressions).
 
-The local runtime is narrower than the language. [Run it](#run-it) executes the achievement work items of the first achievement objective, in dependency order, each as one step around the same recorded model call. Reactions, contracts, and budgets are checked, and they are not executed by that command.
+The local runtime is narrower than the language. [Run it](#run-it) executes the achievement work items of the first achievement objective, in dependency order, each as one step around the same recorded model call. A `modelCalls` cap is enforced. Reactions, contracts, and other budget dimensions are checked, and they are not executed by that command.

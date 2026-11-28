@@ -282,4 +282,98 @@ public class CliTests
             if (File.Exists(recording)) File.Delete(recording);
         }
     }
+
+    [Fact]
+    public void RunLocal_PolicyDenyStopsThePublish()
+    {
+        var recording = Path.Combine(Path.GetTempPath(), $"aos-cli-test-rec-{Guid.NewGuid():N}.txt");
+        File.WriteAllText(recording, "a short summary");
+        const string source = """
+            module demo.summarize
+
+            capability Summarize(text: Text) -> Text {
+              effects none
+            }
+
+            agent Summarizer {
+              role "You summarize the input."
+              provides Summarize
+              autonomy {
+                allow call
+                allow publish
+              }
+            }
+
+            application SummarizeOnce {
+              input text: Text
+
+              policy Keep {
+                deny publish
+              }
+
+              objective Produce achievement {
+                work summarize = Summarize(text) by Summarizer
+                outcome summary = summarize.output
+              }
+            }
+            """;
+        try
+        {
+            var (exitCode, stdout, stderr) = RunWithTempFile(
+                source, "run", "--local", "--offering", "pinned-1", "--input", "hello world", "--recording", recording);
+            Assert.Equal(1, exitCode);
+            Assert.Contains("Policy denies this action.", stderr);
+            Assert.Empty(stdout);
+        }
+        finally
+        {
+            if (File.Exists(recording)) File.Delete(recording);
+        }
+    }
+
+    [Fact]
+    public void RunLocal_ModelCallBudgetStopsTheSecondCall()
+    {
+        var recording = Path.Combine(Path.GetTempPath(), $"aos-cli-test-rec-{Guid.NewGuid():N}.txt");
+        File.WriteAllText(recording, "a short summary");
+        const string source = """
+            module demo.calls
+
+            capability Summarize(text: Text) -> Text { effects none }
+            capability Restate(text: Text) -> Text { effects none }
+
+            agent Summarizer {
+              role "You summarize the input."
+              provides Summarize, Restate
+              autonomy {
+                allow call
+                allow publish
+              }
+            }
+
+            application SummarizeOnce {
+              input text: Text
+
+              budget { modelCalls <= 1 }
+
+              objective Produce achievement {
+                work summarize = Summarize(text) by Summarizer
+                work restate = Restate(summarize.output) by Summarizer
+                outcome summary = restate.output
+              }
+            }
+            """;
+        try
+        {
+            var (exitCode, stdout, stderr) = RunWithTempFile(
+                source, "run", "--local", "--offering", "pinned-1", "--input", "hello world", "--recording", recording);
+            Assert.Equal(1, exitCode);
+            Assert.Contains("The model-call budget is exhausted.", stderr);
+            Assert.Empty(stdout);
+        }
+        finally
+        {
+            if (File.Exists(recording)) File.Delete(recording);
+        }
+    }
 }

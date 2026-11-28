@@ -74,7 +74,11 @@ public sealed record CsmWorkItem(
 public sealed record CsmObjective(string Name, string Kind, IReadOnlyList<CsmWorkItem> WorkItems, string? OutcomeName, string? OutcomeSource);
 
 public sealed record CsmInput(string Name, CsmTypeRef Type, string? DefaultValueSource);
-public sealed record CsmBudgetLimit(string Dimension, string LimitSource);
+/// <summary>
+/// One budget limit. <see cref="IsUpperBound"/> is true for <c>&lt;=</c>, which is a hard cap.
+/// A <c>&gt;=</c> limit is a floor and is not a cap.
+/// </summary>
+public sealed record CsmBudgetLimit(string Dimension, string LimitSource, bool IsUpperBound);
 public sealed record CsmRequires(string Kind, string Name, CsmTypeRef? Type);
 
 public sealed record ApplicationVersionCsm(

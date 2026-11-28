@@ -124,7 +124,9 @@ public sealed class Lowering
     private ApplicationVersionCsm LowerApplication(string module, ApplicationDecl app)
     {
         var inputs = app.Inputs.Select(i => new CsmInput(i.Name, LowerTypeRef(i.Type), i.DefaultValue is null ? null : Slice(i.DefaultValue))).ToList();
-        var budgetLimits = app.Budget?.Limits.Select(l => new CsmBudgetLimit(l.Dimension, Slice(l.Limit))).ToList() ?? [];
+        var budgetLimits = app.Budget?.Limits
+            .Select(l => new CsmBudgetLimit(l.Dimension, Slice(l.Limit), l.IsUpperBound))
+            .ToList() ?? [];
 
         var objectives = app.Objectives.Select(o => LowerObjective(module, o)).ToList();
 

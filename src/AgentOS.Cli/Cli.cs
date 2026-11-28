@@ -272,6 +272,8 @@ public static class Cli
             new(tenant, issuer.Id, AdmissionActions.RecordStep),
         };
         var autonomy = new List<AutonomyConstraint>();
+        var policies = new List<PolicyConstraint>();
+        var modelCalls = new List<ModelCallBudgetRule>();
         foreach (var name in plan.Select(item => item.Assignee).Distinct())
         {
             var agentId = new PrincipalId(name);
@@ -281,25 +283,45 @@ public static class Cli
             var definition = compiled.Nodes.OfType<AgentDefinitionCsm>().FirstOrDefault(agent => agent.Name == name);
             foreach (var rule in definition?.EffectiveAutonomy ?? [])
             {
-                if (!Enum.TryParse<AgentOS.Kernel.Admission.AutonomyVerdict>(rule.Verdict, out var verdict))
+                if (!TryGovernedRule(rule.Verdict, rule.Action, rule.WhereSource, out var verdict, out var key))
                 {
                     continue;
                 }
 
-                if (verdict == AgentOS.Kernel.Admission.AutonomyVerdict.Allow && rule.WhereSource is not null)
-                {
-                    continue;
-                }
-
-                var key = rule.Action.Split(' ', 2)[0];
-                if (key.Length > 0)
-                {
-                    autonomy.Add(new AutonomyConstraint(agentId, key, verdict));
-                }
+                autonomy.Add(new AutonomyConstraint(agentId, key, verdict));
             }
         }
 
-        var catalog = new AdmissionCatalog(known, grants, autonomy);
+        var application = compiled.Nodes.OfType<ApplicationVersionCsm>().FirstOrDefault();
+        foreach (var policy in application?.Policies ?? [])
+        {
+            foreach (var rule in policy.Rules)
+            {
+                if (!TryGovernedRule(rule.Verdict, rule.Action, rule.WhereSource, out var verdict, out var key))
+                {
+                    continue;
+                }
+
+                policies.Add(new PolicyConstraint(key, verdict));
+            }
+        }
+
+        foreach (var limit in application?.BudgetLimits ?? [])
+        {
+            if (limit.Dimension != "modelCalls" || !limit.IsUpperBound)
+            {
+                continue;
+            }
+
+            var readable = long.TryParse(
+                limit.LimitSource.Trim(),
+                System.Globalization.NumberStyles.None,
+                System.Globalization.CultureInfo.InvariantCulture,
+                out var hard);
+            modelCalls.Add(new ModelCallBudgetRule(readable && hard >= 0 ? hard : null));
+        }
+
+        var catalog = new AdmissionCatalog(known, grants, autonomy, policies, modelCalls);
         var ownsStore = store is null;
         if (!TryOpenStore(store, stderr, out store))
         {
@@ -405,6 +427,28 @@ public static class Cli
             store = null;
             return false;
         }
+    }
+
+    private static bool TryGovernedRule(
+        string verdictName,
+        string action,
+        string? where,
+        out AgentOS.Kernel.Admission.AutonomyVerdict verdict,
+        out string key)
+    {
+        key = "";
+        if (!Enum.TryParse(verdictName, out verdict))
+        {
+            return false;
+        }
+
+        if (verdict == AgentOS.Kernel.Admission.AutonomyVerdict.Allow && where is not null)
+        {
+            return false;
+        }
+
+        key = action.Split(' ', 2)[0];
+        return key.Length > 0;
     }
 
     private static bool TakeValue(string[] args, ref int index, out string? value)

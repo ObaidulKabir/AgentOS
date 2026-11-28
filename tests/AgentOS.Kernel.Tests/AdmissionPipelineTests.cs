@@ -46,7 +46,7 @@ public class AdmissionPipelineTests
             },
             result.Trace.Select(t => t.Stage).ToArray());
         Assert.Equal(
-            new[] { AdmissionStage.Policy, AdmissionStage.Budget },
+            Array.Empty<AdmissionStage>(),
             result.Trace.Where(t => t.Outcome == StageOutcome.Deferred).Select(t => t.Stage).ToArray());
     }
 
@@ -245,6 +245,101 @@ public class AdmissionPipelineTests
         var parked = approval.Submit(AgentPublish(agent, "pub-approval", waiting.State!.Revision));
         Assert.Equal("require-approval", parked.Rule);
         Assert.Empty(parked.State!.Artifacts);
+    }
+
+    [Fact]
+    public void PolicyDenyRejectsAPublishThatAutonomyAllows()
+    {
+        var agent = new Principal(new PrincipalId("Summarizer"), CommandOrigin.Agent);
+        var (pipeline, store) = PolicyPipeline(
+            new AutonomyConstraint(agent.Id, "publish", AutonomyVerdict.Allow),
+            new PolicyConstraint("publish", AutonomyVerdict.Allow),
+            new PolicyConstraint("publish", AutonomyVerdict.Deny));
+        var started = pipeline.Submit(Start());
+        var blocked = pipeline.Submit(AgentPublish(agent, "pub-policy", started.State!.Revision));
+
+        Assert.Equal("policy-deny", blocked.Rule);
+        Assert.Equal("policy", blocked.RejectionCode);
+        Assert.Empty(blocked.State!.Artifacts);
+        Assert.Contains(EventTypes.CommandRejected, store.ExecutionEvents(new ExecutionId("exec-1")).Select(e => e.Type));
+
+        var (open, _) = PolicyPipeline(new AutonomyConstraint(agent.Id, "publish", AutonomyVerdict.Allow));
+        var running = open.Submit(Start());
+        var published = open.Submit(AgentPublish(agent, "pub-clear", running.State!.Revision));
+        Assert.True(published.Accepted, published.Message);
+    }
+
+    [Fact]
+    public void ASecondModelCallIsRejectedWhenOneCallIsReserved()
+    {
+        var (pipeline, store) = BudgetPipeline(new ModelCallBudgetRule(1));
+        var started = pipeline.Submit(Start());
+        var first = pipeline.Submit(BeginCall("gather", "begin-gather", started.State!.Revision));
+
+        Assert.True(first.Accepted, first.Message);
+        Assert.Equal("budget-reserved", first.Trace.Single(t => t.Stage == AdmissionStage.Budget).Rule);
+        Assert.Null(first.State!.ModelCalls.Single().Content);
+
+        var second = pipeline.Submit(BeginCall("compose", "begin-compose", first.State.Revision));
+        Assert.Equal("budget-exhausted", second.Rule);
+        Assert.Equal("budget", second.RejectionCode);
+        Assert.Single(second.State!.ModelCalls);
+        Assert.Contains(EventTypes.CommandRejected, store.ExecutionEvents(new ExecutionId("exec-1")).Select(e => e.Type));
+    }
+
+    [Fact]
+    public void TheSmallerModelCallLimitWinsAndAnUnreadableLimitDoesNotWiden()
+    {
+        var (tighter, _) = BudgetPipeline(new ModelCallBudgetRule(3), new ModelCallBudgetRule(0));
+        var started = tighter.Submit(Start());
+        var blocked = tighter.Submit(BeginCall("gather", "begin-zero", started.State!.Revision));
+        Assert.Equal("budget-exhausted", blocked.Rule);
+        Assert.Empty(blocked.State!.ModelCalls);
+
+        var (unreadable, _) = BudgetPipeline(new ModelCallBudgetRule(5), new ModelCallBudgetRule(null));
+        var running = unreadable.Submit(Start());
+        var rejected = unreadable.Submit(BeginCall("gather", "begin-unread", running.State!.Revision));
+        Assert.Equal("budget-unevaluable", rejected.Rule);
+        Assert.Equal("budget", rejected.RejectionCode);
+        Assert.Empty(rejected.State!.ModelCalls);
+    }
+
+    private static (AdmissionPipeline Pipeline, InMemoryExecutionStore Store) BudgetPipeline(
+        params ModelCallBudgetRule[] rules)
+    {
+        var store = new InMemoryExecutionStore();
+        var pipeline = new AdmissionPipeline(store, Catalog(rules), new FixedClock(When), new SequentialIds());
+        return (pipeline, store);
+    }
+
+    private static CommandEnvelope BeginCall(string workItem, string key, long revision) =>
+        Build(
+            key,
+            "exec-1",
+            Acme,
+            Operator,
+            "cmd-" + key,
+            revision,
+            CommandTypes.BeginModelCall,
+            1,
+            new BeginModelCallPayload(workItem, "pinned-1", "model:" + workItem),
+            target: null);
+
+    private static (AdmissionPipeline Pipeline, InMemoryExecutionStore Store) PolicyPipeline(
+        AutonomyConstraint autonomy,
+        params PolicyConstraint[] policies)
+    {
+        var agent = new PrincipalId("Summarizer");
+        var store = new InMemoryExecutionStore();
+        var pipeline = new AdmissionPipeline(store, new AdmissionCatalog(
+            [Operator.Id, agent],
+            [
+                new Grant(Acme, Operator.Id, AdmissionActions.StartExecution),
+                new Grant(Acme, agent, AdmissionActions.PublishArtifact),
+            ],
+            [autonomy],
+            policies), new FixedClock(When), new SequentialIds());
+        return (pipeline, store);
     }
 
     private static (AdmissionPipeline Pipeline, InMemoryExecutionStore Store) AgentPipeline(params AutonomyConstraint[] rules)
@@ -474,7 +569,7 @@ public class AdmissionPipelineTests
         return (pipeline, store);
     }
 
-    private static AdmissionCatalog Catalog() => new(
+    private static AdmissionCatalog Catalog(IEnumerable<ModelCallBudgetRule>? modelCalls = null) => new(
         [Operator.Id, Intruder.Id],
         [
             new Grant(Acme, Operator.Id, AdmissionActions.StartExecution),
@@ -484,7 +579,8 @@ public class AdmissionPipelineTests
             new Grant(Acme, Operator.Id, AdmissionActions.PublishArtifact),
             new Grant(Acme, Operator.Id, AdmissionActions.ModelCall),
             new Grant(Acme, Operator.Id, AdmissionActions.RecordStep),
-        ]);
+        ],
+        modelCalls: modelCalls);
 
     private static CommandEnvelope Start(
         string key = "k1",
