@@ -1,0 +1,59 @@
+namespace AgentOS.Abstractions;
+
+/// <summary>Who issued a command. All four origins go through the same admission pipeline (ADR-0004).</summary>
+public enum CommandOrigin
+{
+    Application,
+    Agent,
+    Human,
+    System,
+}
+
+/// <summary>The principal a command claims to be. Authority is checked later, against grants.</summary>
+public sealed record Principal(PrincipalId Id, CommandOrigin Origin);
+
+/// <summary>Identity of the object a command or event is about. References cross aggregates by id only (ADR-0002).</summary>
+public sealed record SubjectRef(string Kind, string Id);
+
+public static class SubjectKinds
+{
+    public const string Execution = "execution";
+}
+
+public static class CommandTypes
+{
+    public const string StartExecution = "StartExecution";
+    public const string CancelExecution = "CancelExecution";
+}
+
+public static class EventTypes
+{
+    public const string ExecutionStarted = "Execution.Started";
+    public const string ExecutionCancelled = "Execution.Cancelled";
+    public const string CommandRejected = "CommandRejected";
+}
+
+public abstract record CommandPayload;
+
+/// <summary>Opens an execution of a named application. The application body is not interpreted here.</summary>
+public sealed record StartExecutionPayload(string ApplicationName) : CommandPayload;
+
+public sealed record CancelExecutionPayload(string Reason) : CommandPayload;
+
+/// <summary>
+/// A request to change authoritative state (Domain Model §12.4). Carrying one of these does not
+/// mean it happened; the kernel admission pipeline decides that.
+/// </summary>
+public sealed record CommandEnvelope(
+    CommandId Id,
+    string IdempotencyKey,
+    string Type,
+    int TypeVersion,
+    SubjectRef Target,
+    long? ExpectedRevision,
+    Principal Issuer,
+    TenantId Tenant,
+    ExecutionId ExecutionId,
+    CorrelationId CorrelationId,
+    string? CausationId,
+    CommandPayload Payload);

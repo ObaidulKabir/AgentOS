@@ -1,0 +1,186 @@
+using AgentOS.Abstractions;
+
+namespace AgentOS.Kernel.State;
+
+/// <summary>
+/// Single-node store for local execution and tests. The lock is the whole node: one owner
+/// processes an execution's commits serially (ADR-0003). PostgreSQL replaces this behind the
+/// same port; callers should not depend on it being in memory.
+/// </summary>
+public sealed class InMemoryExecutionStore : IExecutionStore
+{
+    private readonly object _gate = new();
+    private long _epoch = 1;
+    private readonly Dictionary<ExecutionId, ExecutionState> _executions = [];
+    private readonly Dictionary<ExecutionId, List<EventEnvelope>> _events = [];
+    private readonly Dictionary<TenantId, List<EventEnvelope>> _rejections = [];
+    private readonly Dictionary<(TenantId Tenant, string Key), IdempotencyRecord> _idempotency = [];
+
+    public long Epoch
+    {
+        get
+        {
+            lock (_gate)
+            {
+                return _epoch;
+            }
+        }
+    }
+
+    /// <summary>Lease handoff. Commits that already read the previous epoch fail closed.</summary>
+    public void AdvanceEpoch()
+    {
+        lock (_gate)
+        {
+            _epoch++;
+        }
+    }
+
+    public ExecutionState? FindExecution(ExecutionId id)
+    {
+        lock (_gate)
+        {
+            return _executions.TryGetValue(id, out var state) ? state : null;
+        }
+    }
+
+    public IdempotencyRecord? FindIdempotency(TenantId tenant, string idempotencyKey)
+    {
+        lock (_gate)
+        {
+            return _idempotency.TryGetValue((tenant, idempotencyKey), out var record) ? record : null;
+        }
+    }
+
+    public IReadOnlyList<EventEnvelope> ExecutionEvents(ExecutionId id)
+    {
+        lock (_gate)
+        {
+            return _events.TryGetValue(id, out var list) ? list.ToArray() : [];
+        }
+    }
+
+    public IReadOnlyList<EventEnvelope> TenantRejections(TenantId tenant)
+    {
+        lock (_gate)
+        {
+            return _rejections.TryGetValue(tenant, out var list) ? list.ToArray() : [];
+        }
+    }
+
+    public CommitOutcome Commit(long expectedEpoch, CommitRequest request)
+    {
+        ArgumentNullException.ThrowIfNull(request);
+        lock (_gate)
+        {
+            if (expectedEpoch != _epoch)
+            {
+                return new CommitOutcome(CommitOutcomeKind.StaleEpoch, null, null);
+            }
+
+            var idemKey = (request.Idempotency.Tenant, request.Idempotency.Key);
+            if (_idempotency.TryGetValue(idemKey, out var existing))
+            {
+                _executions.TryGetValue(request.ExecutionId, out var current);
+                return new CommitOutcome(CommitOutcomeKind.Duplicate, existing, current);
+            }
+
+            switch (request)
+            {
+                case CreateExecutionCommit create:
+                    if (_executions.ContainsKey(create.ExecutionId))
+                    {
+                        return new CommitOutcome(CommitOutcomeKind.Conflict, null, null);
+                    }
+
+                    var created = new ExecutionState(
+                        create.ExecutionId, create.Tenant, create.ApplicationName, ExecutionPhase.Running, Revision: 1);
+                    AppendExecution(created, create.Event, sequence: 1);
+                    _executions[created.Id] = created;
+                    _idempotency[idemKey] = create.Idempotency;
+                    return new CommitOutcome(CommitOutcomeKind.Committed, create.Idempotency, created);
+
+                case ApplyTransitionCommit apply:
+                    if (!_executions.TryGetValue(apply.ExecutionId, out var running)
+                        || running.Tenant != apply.Tenant
+                        || running.Revision != apply.ExpectedRevision
+                        || running.Phase != ExecutionPhase.Running)
+                    {
+                        return new CommitOutcome(CommitOutcomeKind.Conflict, null, null);
+                    }
+
+                    var next = running with { Phase = apply.Phase, Revision = running.Revision + 1 };
+                    AppendExecution(next, apply.Event, next.Revision);
+                    _executions[next.Id] = next;
+                    _idempotency[idemKey] = apply.Idempotency;
+                    return new CommitOutcome(CommitOutcomeKind.Committed, apply.Idempotency, next);
+
+                case RecordRejectionCommit rejection:
+                    ExecutionState? state = null;
+                    if (rejection.AppendToExecutionIfPresent
+                        && _executions.TryGetValue(rejection.ExecutionId, out var target)
+                        && target.Tenant == rejection.Tenant)
+                    {
+                        state = target with { Revision = target.Revision + 1 };
+                        AppendExecution(state, rejection.Event, state.Revision);
+                        _executions[state.Id] = state;
+                    }
+                    else
+                    {
+                        AppendTenant(rejection.Tenant, rejection.ExecutionId, rejection.Event);
+                    }
+
+                    _idempotency[idemKey] = rejection.Idempotency;
+                    return new CommitOutcome(CommitOutcomeKind.Committed, rejection.Idempotency, state);
+
+                default:
+                    throw new InvalidOperationException($"Unknown commit request {request.GetType().Name}.");
+            }
+        }
+    }
+
+    private void AppendExecution(ExecutionState state, PendingEvent pending, long sequence)
+    {
+        if (!_events.TryGetValue(state.Id, out var list))
+        {
+            list = [];
+            _events[state.Id] = list;
+        }
+
+        if (list.Count + 1 != sequence)
+        {
+            throw new InvalidOperationException(
+                $"Refusing to write event sequence {sequence} onto a stream of {list.Count}.");
+        }
+
+        list.Add(ToEnvelope(state.Tenant, state.Id, sequence, pending));
+    }
+
+    private void AppendTenant(TenantId tenant, ExecutionId executionId, PendingEvent pending)
+    {
+        if (!_rejections.TryGetValue(tenant, out var list))
+        {
+            list = [];
+            _rejections[tenant] = list;
+        }
+
+        list.Add(ToEnvelope(tenant, executionId, list.Count + 1, pending));
+    }
+
+    private static EventEnvelope ToEnvelope(TenantId tenant, ExecutionId executionId, long sequence, PendingEvent pending)
+    {
+        return new EventEnvelope(
+            pending.Id,
+            pending.Type,
+            pending.TypeVersion,
+            pending.Subject,
+            tenant,
+            executionId,
+            sequence,
+            pending.OccurredAt,
+            pending.Actor,
+            pending.CorrelationId,
+            pending.CausationId,
+            pending.PayloadJson);
+    }
+}
