@@ -1,0 +1,173 @@
+using AgentOS.Language.Ast;
+using AgentOS.Language.Diagnostics;
+
+namespace AgentOS.Language.Semantics;
+
+/// <summary>
+/// Semantic checks over a parsed <see cref="ModuleFile"/> (AOL §11). Scope of this first pass:
+/// type resolution for fields/parameters/return types; capability conformance for
+/// <c>provides</c>/work-item calls; and the single check that matters architecturally more than
+/// any other at this stage — that a <c>work</c> item's inferred and explicit dependencies form a
+/// DAG (AOL-10, Domain Model §5.4, checked statically per AOL-11 "Hard work dependencies form a
+/// DAG"). Agent-name resolution for <c>uses</c>/assignees is advisory (warnings), since roles and
+/// cross-module imports are not resolved yet — see <see cref="Binder.IsKnownOrImported"/>.
+/// </summary>
+public sealed class Checker
+{
+    private readonly ModuleFile _module;
+    private readonly DiagnosticBag _diagnostics;
+    public Binder Binder { get; }
+
+    public Checker(ModuleFile module, DiagnosticBag diagnostics)
+    {
+        _module = module;
+        _diagnostics = diagnostics;
+        Binder = new Binder(module, diagnostics);
+    }
+
+    public void Check()
+    {
+        foreach (var decl in _module.Declarations)
+        {
+            switch (decl)
+            {
+                case TypeDecl t: CheckTypeDecl(t); break;
+                case ArtifactDecl a: CheckFields(a.Fields); break;
+                case CapabilityDecl c: CheckCapability(c); break;
+                case AgentDecl a: CheckAgent(a); break;
+                case ApplicationDecl a: CheckApplication(a); break;
+            }
+        }
+    }
+
+    private void CheckTypeDecl(TypeDecl t)
+    {
+        if (t.AliasOf is { } alias) Binder.Resolve(alias);
+        CheckFields(t.Fields);
+    }
+
+    private void CheckFields(IReadOnlyList<FieldDecl> fields)
+    {
+        foreach (var f in fields) Binder.Resolve(f.Type);
+    }
+
+    private void CheckCapability(CapabilityDecl c)
+    {
+        foreach (var p in c.Parameters) Binder.Resolve(p.Type);
+        Binder.Resolve(c.ReturnType);
+    }
+
+    private void CheckAgent(AgentDecl agent)
+    {
+        foreach (var provided in agent.Provides)
+        {
+            if (Binder.FindCapability(provided) is null)
+                _diagnostics.ReportError("AOL3004",
+                    $"Agent '{agent.Name}' provides '{provided}', which is not a capability declared in this module", agent.Span);
+        }
+
+        foreach (var used in agent.Uses)
+        {
+            if (!Binder.IsKnownOrImported(used))
+                _diagnostics.ReportWarning("AOL3006",
+                    $"Agent '{agent.Name}' uses '{used}', which is neither declared nor imported in this module " +
+                    "(cross-module capability resolution is not implemented yet)", agent.Span);
+        }
+
+        if (agent.ExtendsAgent is { } baseAgent && Binder.FindAgent(baseAgent) is null)
+            _diagnostics.ReportError("AOL3007", $"Agent '{agent.Name}' extends undeclared agent '{baseAgent}'", agent.Span);
+    }
+
+    private void CheckApplication(ApplicationDecl app)
+    {
+        foreach (var objective in app.Objectives)
+            CheckObjective(objective);
+    }
+
+    private void CheckObjective(ObjectiveDecl objective)
+    {
+        var workByName = objective.WorkItems.ToDictionary(w => w.Name);
+
+        foreach (var work in objective.WorkItems)
+        {
+            if (Binder.FindCapability(work.CapabilityName) is null)
+                _diagnostics.ReportError("AOL3003",
+                    $"Work item '{work.Name}' calls '{work.CapabilityName}', which is not a capability declared in this module", work.Span);
+
+            if (Binder.FindAgent(work.Assignee) is null && work.Assignee != "any")
+                _diagnostics.ReportWarning("AOL3008",
+                    $"Work item '{work.Name}' is assigned to '{work.Assignee}', which is not a declared agent " +
+                    "(it may be a role name, which is not resolved yet)", work.Span);
+
+            foreach (var afterName in work.AfterDependencies)
+                if (!workByName.ContainsKey(afterName))
+                    _diagnostics.ReportError("AOL3009",
+                        $"Work item '{work.Name}' declares 'after {afterName}', but '{afterName}' is not a work item in objective '{objective.Name}'",
+                        work.Span);
+        }
+
+        CheckDependencyGraphIsAcyclic(objective, workByName);
+    }
+
+    /// <summary>
+    /// Builds the work-item dependency graph — explicit <c>after</c> edges plus edges inferred
+    /// from data flow (referencing another work item's result, e.g. <c>gather.output</c> inside
+    /// <c>ComposeBrief(gather.output)</c> — AOL §4.6) — and rejects cycles.
+    /// </summary>
+    private void CheckDependencyGraphIsAcyclic(ObjectiveDecl objective, Dictionary<string, WorkDecl> workByName)
+    {
+        var edges = new Dictionary<string, List<string>>();
+        foreach (var work in objective.WorkItems)
+        {
+            var deps = new HashSet<string>(work.AfterDependencies);
+            foreach (var arg in work.Arguments)
+                foreach (var referenced in ExprWalker.CollectIdentifierNames(arg))
+                    if (referenced != work.Name && workByName.ContainsKey(referenced))
+                        deps.Add(referenced);
+            edges[work.Name] = deps.ToList();
+        }
+
+        var state = new Dictionary<string, int>(); // 0 = unvisited, 1 = in progress, 2 = done
+        foreach (var work in objective.WorkItems)
+        {
+            if (!state.ContainsKey(work.Name))
+            {
+                var cyclePath = FindCycleFrom(work.Name, edges, state);
+                if (cyclePath is not null)
+                    _diagnostics.ReportError("AOL3005",
+                        $"Work items in objective '{objective.Name}' form a dependency cycle: {string.Join(" -> ", cyclePath)}",
+                        work.Span);
+            }
+        }
+    }
+
+    /// <summary>Returns the cycle as a path of work-item names if one is reachable from <paramref name="start"/>, else null.</summary>
+    private static List<string>? FindCycleFrom(string start, Dictionary<string, List<string>> edges, Dictionary<string, int> state)
+    {
+        var stack = new List<string>();
+        return Visit(start);
+
+        List<string>? Visit(string node)
+        {
+            state[node] = 1;
+            stack.Add(node);
+            foreach (var next in edges.GetValueOrDefault(node, []))
+            {
+                if (!state.TryGetValue(next, out var s))
+                {
+                    var found = Visit(next);
+                    if (found is not null) return found;
+                }
+                else if (s == 1)
+                {
+                    int cycleStart = stack.IndexOf(next);
+                    return stack.Skip(cycleStart).Append(next).ToList();
+                }
+            }
+            stack.RemoveAt(stack.Count - 1);
+            state[node] = 2;
+            return null;
+        }
+    }
+
+}

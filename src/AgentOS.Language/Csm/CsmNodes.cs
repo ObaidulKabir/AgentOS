@@ -1,0 +1,62 @@
+namespace AgentOS.Language.Csm;
+
+/// <summary>
+/// The Canonical Specification Model (ADR-0011): one node per AOL declaration (AOL-02), each
+/// with a stable <see cref="Id"/>. This is a first, reduced model covering only what the
+/// checked MVP subset produces — <c>type</c>/<c>artifact</c>/<c>enum</c>/<c>capability</c>/
+/// <c>agent</c>/<c>application</c> — not the full domain model's definition objects.
+///
+/// <see cref="Id"/> is currently derived from (module, kind, name) — deterministic across
+/// recompiles of unchanged source, but NOT yet the rename-surviving identity ADR-0011
+/// ultimately requires (that needs an explicit ID scheme or a persisted id map; not
+/// implemented yet, and noted as an open gap rather than silently assumed solved).
+/// </summary>
+public abstract record CsmNode(string Id, string Kind, string Name);
+
+public sealed record CsmTypeRef(string Name, IReadOnlyList<CsmTypeRef> TypeArguments, bool IsOptional, string? RefinementSource);
+
+public sealed record CsmField(string Name, CsmTypeRef Type, string? DefaultValueSource);
+
+public sealed record DataTypeCsm(string Id, string Name, CsmTypeRef? AliasOf, IReadOnlyList<CsmField> Fields)
+    : CsmNode(Id, "type", Name);
+
+public sealed record ArtifactTypeCsm(string Id, string Name, IReadOnlyList<CsmField> Fields)
+    : CsmNode(Id, "artifact", Name);
+
+public sealed record EnumTypeCsm(string Id, string Name, IReadOnlyList<string> Members)
+    : CsmNode(Id, "enum", Name);
+
+public sealed record CsmParameter(string Name, CsmTypeRef Type);
+
+public sealed record CapabilityCsm(
+    string Id, string Name, IReadOnlyList<CsmParameter> Parameters, CsmTypeRef ReturnType, string Effects)
+    : CsmNode(Id, "capability", Name);
+
+public sealed record CsmModelRequirement(string Kind, string Name, string? ValueSource);
+
+public sealed record CsmAutonomyRule(string Verdict, string Action, string? WhereSource);
+
+public sealed record AgentDefinitionCsm(
+    string Id, string Name, string? ExtendsAgentId, IReadOnlyList<string> Traits,
+    string? RoleInstructionSource, IReadOnlyList<string> ProvidesCapabilityIds,
+    IReadOnlyList<string> Uses, IReadOnlyList<CsmModelRequirement> ModelRequirements,
+    IReadOnlyList<CsmAutonomyRule> Autonomy) : CsmNode(Id, "agent", Name);
+
+public sealed record CsmWorkItem(
+    string Name, string CapabilityId, IReadOnlyList<string> ArgumentSources, string Assignee,
+    IReadOnlyList<string> DependsOn, string? AcceptContractSource);
+
+public sealed record CsmObjective(string Name, string Kind, IReadOnlyList<CsmWorkItem> WorkItems, string? OutcomeName, string? OutcomeSource);
+
+public sealed record CsmInput(string Name, CsmTypeRef Type, string? DefaultValueSource);
+public sealed record CsmBudgetLimit(string Dimension, string LimitSource);
+
+public sealed record ApplicationVersionCsm(
+    string Id, string Name, IReadOnlyList<CsmInput> Inputs, IReadOnlyList<CsmBudgetLimit> BudgetLimits,
+    IReadOnlyList<CsmObjective> Objectives) : CsmNode(Id, "application", Name);
+
+/// <summary>The compiled result of one module: every CSM node it declares, keyed by stable id.</summary>
+public sealed record CompiledModule(string ModuleName, IReadOnlyList<CsmNode> Nodes)
+{
+    public CsmNode? FindById(string id) => Nodes.FirstOrDefault(n => n.Id == id);
+}
