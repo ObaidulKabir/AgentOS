@@ -4,7 +4,7 @@ namespace AgentOS.Gateways.Inference;
 /// A request for one pinned offering. The offering id is chosen by the caller; this gateway
 /// does not select a model (M1: pinned offering, recorded response).
 /// </summary>
-public sealed record InferenceRequest(string OfferingId, string WorkItemName, string Instruction, string InputText);
+public sealed record InferenceRequest(string OfferingId, string WorkItemName, string Instruction, string InputText, string IdempotencyKey);
 
 public sealed record InferenceResponse(string OfferingId, string Content);
 
@@ -22,12 +22,16 @@ public interface IInferenceGateway
 public sealed class RecordedInferenceGateway : IInferenceGateway
 {
     private readonly Dictionary<string, string> _recordings;
+    private readonly Dictionary<string, InferenceResponse> _byKey = new(StringComparer.Ordinal);
 
     public RecordedInferenceGateway(IReadOnlyDictionary<string, string> recordings)
     {
         ArgumentNullException.ThrowIfNull(recordings);
         _recordings = new Dictionary<string, string>(recordings, StringComparer.Ordinal);
     }
+
+    /// <summary>Runs after a new response is stored. A throw here leaves the response cached for the same idempotency key.</summary>
+    public Action<InferenceRequest>? AfterRecord { get; set; }
 
     public int CallCount { get; private set; }
 
@@ -36,13 +40,25 @@ public sealed class RecordedInferenceGateway : IInferenceGateway
     public InferenceResponse Complete(InferenceRequest request)
     {
         ArgumentNullException.ThrowIfNull(request);
-        CallCount++;
         LastRequest = request;
+        if (!string.IsNullOrWhiteSpace(request.IdempotencyKey) && _byKey.TryGetValue(request.IdempotencyKey, out var cached))
+        {
+            return cached;
+        }
+
         if (!_recordings.TryGetValue(request.OfferingId, out var content) || string.IsNullOrWhiteSpace(content))
         {
             throw new InferenceException($"No recording for offering '{request.OfferingId}'.");
         }
 
-        return new InferenceResponse(request.OfferingId, content);
+        CallCount++;
+        var response = new InferenceResponse(request.OfferingId, content);
+        if (!string.IsNullOrWhiteSpace(request.IdempotencyKey))
+        {
+            _byKey[request.IdempotencyKey] = response;
+        }
+
+        AfterRecord?.Invoke(request);
+        return response;
     }
 }

@@ -2,21 +2,28 @@ using AgentOS.Abstractions;
 
 namespace AgentOS.Kernel.State;
 
+/// <summary>One immutable output of a work item, recorded with the offering that produced it.</summary>
+public sealed record PublishedArtifact(string WorkItemName, string ArtifactType, string OfferingId, string Content);
+
+/// <summary>
+/// A model call for one work item. <see cref="Content"/> is null until the response is recorded.
+/// Recovery reuses a recorded response and does not send the call again (ADR-0014).
+/// </summary>
+public sealed record ModelCallJournal(string WorkItemName, string OfferingId, string IdempotencyKey, string? Content);
+
 /// <summary>
 /// Authoritative condition of one execution. <see cref="Revision"/> is the sequence number of
 /// the latest event in this execution's stream, so a command's expected revision and the event
 /// order cannot drift apart (ADR-0003).
 /// </summary>
-/// <summary>One immutable output of a work item, recorded with the offering that produced it.</summary>
-public sealed record PublishedArtifact(string WorkItemName, string ArtifactType, string OfferingId, string Content);
-
 public sealed record ExecutionState(
     ExecutionId Id,
     TenantId Tenant,
     string ApplicationName,
     ExecutionPhase Phase,
     long Revision,
-    IReadOnlyList<PublishedArtifact> Artifacts);
+    IReadOnlyList<PublishedArtifact> Artifacts,
+    IReadOnlyList<ModelCallJournal> ModelCalls);
 
 public enum ExecutionPhase
 {

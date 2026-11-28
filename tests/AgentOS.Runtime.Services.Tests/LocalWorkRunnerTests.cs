@@ -42,7 +42,7 @@ public class LocalWorkRunnerTests
         {
             ["pinned-1"] = "a short summary",
         });
-        var (runner, store) = Runner(gateway);
+        var (runner, store, _) = Runner(gateway);
         var executionId = new ExecutionId("exec-summarize");
         var step = Step(declared, "hello world", "pinned-1");
 
@@ -58,8 +58,47 @@ public class LocalWorkRunnerTests
         Assert.Null(second.Publish);
         Assert.Equal(1, gateway.CallCount);
         Assert.Equal(
-            new[] { EventTypes.ExecutionStarted, EventTypes.ArtifactPublished },
+            new[] { EventTypes.ExecutionStarted, EventTypes.ModelCallIntentRecorded, EventTypes.ModelCallCompleted, EventTypes.ArtifactPublished },
             store.ExecutionEvents(executionId).Select(e => e.Type).ToArray());
+    }
+
+    [Fact]
+    public void ACrashAfterTheCallReusesTheGatewayResult()
+    {
+        var declared = Compile();
+        var gateway = new RecordedInferenceGateway(new Dictionary<string, string> { ["pinned-1"] = "a short summary" });
+        gateway.AfterRecord = _ => throw new InferenceException("killed after the call");
+        var (runner, store, pipeline) = Runner(gateway);
+        var executionId = new ExecutionId("exec-crash-call");
+        var step = Step(declared, "hello", "pinned-1");
+
+        var killed = runner.Run(Tenant, Issuer, executionId, new CorrelationId("corr"), step);
+        gateway.AfterRecord = null;
+        var resumed = new LocalWorkRunner(pipeline, gateway).Run(Tenant, Issuer, executionId, new CorrelationId("corr"), step);
+
+        Assert.False(killed.Completed);
+        Assert.True(resumed.Completed, resumed.Failure);
+        Assert.Equal(1, gateway.CallCount);
+        Assert.Equal("a short summary", Assert.Single(store.FindExecution(executionId)!.Artifacts).Content);
+    }
+
+    [Fact]
+    public void ACrashAfterTheJournaledResponseDoesNotCallAgain()
+    {
+        var declared = Compile();
+        var gateway = new RecordedInferenceGateway(new Dictionary<string, string> { ["pinned-1"] = "a short summary" });
+        var (runner, store, pipeline) = Runner(gateway);
+        runner.BeforePublish = () => throw new InvalidOperationException("killed before publish");
+        var executionId = new ExecutionId("exec-crash-journal");
+        var step = Step(declared, "hello", "pinned-1");
+
+        Assert.Throws<InvalidOperationException>(() => runner.Run(Tenant, Issuer, executionId, new CorrelationId("corr"), step));
+        var resumed = new LocalWorkRunner(pipeline, gateway).Run(Tenant, Issuer, executionId, new CorrelationId("corr"), step);
+
+        Assert.True(resumed.Completed, resumed.Failure);
+        Assert.Equal(1, gateway.CallCount);
+        Assert.Equal("a short summary", Assert.Single(store.FindExecution(executionId)!.Artifacts).Content);
+        Assert.Equal("a short summary", store.FindExecution(executionId)!.ModelCalls.Single().Content);
     }
 
     [Fact]
@@ -70,7 +109,7 @@ public class LocalWorkRunnerTests
         {
             ["pinned-1"] = "a short summary",
         });
-        var (runner, store) = Runner(gateway);
+        var (runner, store, _) = Runner(gateway);
         var executionId = new ExecutionId("exec-miss");
 
         var result = runner.Run(Tenant, Issuer, executionId, new CorrelationId("corr"), Step(declared, "hello", "other-model"));
@@ -78,14 +117,16 @@ public class LocalWorkRunnerTests
         Assert.False(result.Completed);
         Assert.Null(result.Publish);
         Assert.Empty(store.FindExecution(executionId)!.Artifacts);
-        Assert.Equal(1, gateway.CallCount);
-        Assert.Equal(new[] { EventTypes.ExecutionStarted }, store.ExecutionEvents(executionId).Select(e => e.Type).ToArray());
+        Assert.Equal(0, gateway.CallCount);
+        Assert.Equal(
+            new[] { EventTypes.ExecutionStarted, EventTypes.ModelCallIntentRecorded },
+            store.ExecutionEvents(executionId).Select(e => e.Type).ToArray());
     }
 
     private static readonly TenantId Tenant = new("local");
     private static readonly Principal Issuer = new(new PrincipalId("aos-local"), CommandOrigin.System);
 
-    private static (LocalWorkRunner Runner, InMemoryExecutionStore Store) Runner(RecordedInferenceGateway gateway)
+    private static (LocalWorkRunner Runner, InMemoryExecutionStore Store, AdmissionPipeline Pipeline) Runner(RecordedInferenceGateway gateway)
     {
         var store = new InMemoryExecutionStore();
         var catalog = new AdmissionCatalog(
@@ -93,9 +134,11 @@ public class LocalWorkRunnerTests
             [
                 new Grant(Tenant, Issuer.Id, AdmissionActions.StartExecution),
                 new Grant(Tenant, Issuer.Id, AdmissionActions.PublishArtifact),
+                new Grant(Tenant, Issuer.Id, AdmissionActions.ModelCall),
             ]);
-        var runner = new LocalWorkRunner(new AdmissionPipeline(store, catalog), gateway);
-        return (runner, store);
+        var pipeline = new AdmissionPipeline(store, catalog);
+        var runner = new LocalWorkRunner(pipeline, gateway);
+        return (runner, store, pipeline);
     }
 
     private static WorkStep Step(DeclaredWorkItem declared, string input, string offering) =>

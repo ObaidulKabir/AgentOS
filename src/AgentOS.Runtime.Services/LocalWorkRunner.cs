@@ -22,10 +22,10 @@ public sealed record LocalRunResult(
     string? Failure);
 
 /// <summary>
-/// Starts an execution, asks the inference gateway once, and publishes the response as an
-/// admitted artifact. The kernel never calls the gateway. A second run of the same execution
-/// and work item sees the published artifact and does not call the gateway again. A crash
-/// between the call and the publish is not journaled yet; that is the step journal's job.
+/// Starts an execution, journals a model call before sending it, and publishes the response
+/// as an admitted artifact. The kernel never calls the gateway. A later run reuses a journaled
+/// response and, if the response was not journaled, repeats the call with the same idempotency
+/// key so the gateway returns the first result (ADR-0014).
 /// </summary>
 public sealed class LocalWorkRunner
 {
@@ -37,6 +37,9 @@ public sealed class LocalWorkRunner
         _pipeline = pipeline ?? throw new ArgumentNullException(nameof(pipeline));
         _gateway = gateway ?? throw new ArgumentNullException(nameof(gateway));
     }
+
+    /// <summary>Test seam. Runs after the response is journaled and before the artifact is published.</summary>
+    public Action? BeforePublish { get; set; }
 
     public LocalRunResult Run(TenantId tenant, Principal issuer, ExecutionId executionId, CorrelationId correlationId, WorkStep step)
     {
@@ -62,27 +65,70 @@ public sealed class LocalWorkRunner
             return new LocalRunResult(true, start, null, new InferenceResponse(already.OfferingId, already.Content), null);
         }
 
+        var callKey = "model:" + executionId.Value + ":" + step.WorkItemName;
+        var begun = _pipeline.Submit(Command(
+            tenant, issuer, executionId, correlationId,
+            commandId: "begin-" + executionId.Value,
+            key: "begin:" + callKey,
+            type: CommandTypes.BeginModelCall,
+            revision: start.State.Revision,
+            payload: new BeginModelCallPayload(step.WorkItemName, step.PinnedOfferingId, callKey)));
+        if (!begun.Accepted || begun.State is null)
+        {
+            return new LocalRunResult(false, start, null, null, begun.Message);
+        }
+
+        var journal = begun.State.ModelCalls.FirstOrDefault(c => c.WorkItemName == step.WorkItemName);
+        if (journal is null || journal.OfferingId != step.PinnedOfferingId)
+        {
+            return new LocalRunResult(false, start, null, null, "The journaled model call does not match this run.");
+        }
+
         InferenceResponse inference;
-        try
+        var revision = begun.State.Revision;
+        if (journal.Content is not null)
         {
-            inference = _gateway.Complete(new InferenceRequest(step.PinnedOfferingId, step.WorkItemName, step.Instruction, step.InputText));
+            inference = new InferenceResponse(journal.OfferingId, journal.Content);
         }
-        catch (InferenceException ex)
+        else
         {
-            return new LocalRunResult(false, start, null, null, ex.Message);
+            try
+            {
+                inference = _gateway.Complete(new InferenceRequest(
+                    step.PinnedOfferingId, step.WorkItemName, step.Instruction, step.InputText, journal.IdempotencyKey));
+            }
+            catch (InferenceException ex)
+            {
+                return new LocalRunResult(false, start, null, null, ex.Message);
+            }
+
+            if (inference.OfferingId != step.PinnedOfferingId)
+            {
+                return new LocalRunResult(false, start, null, inference, "The gateway answered with a different offering than the one pinned for this run.");
+            }
+
+            var completed = _pipeline.Submit(Command(
+                tenant, issuer, executionId, correlationId,
+                commandId: "complete-" + executionId.Value,
+                key: "complete:" + callKey,
+                type: CommandTypes.CompleteModelCall,
+                revision: revision,
+                payload: new CompleteModelCallPayload(step.WorkItemName, inference.OfferingId, inference.Content)));
+            if (!completed.Accepted || completed.State is null)
+            {
+                return new LocalRunResult(false, start, null, inference, completed.Message);
+            }
+
+            revision = completed.State.Revision;
         }
 
-        if (inference.OfferingId != step.PinnedOfferingId)
-        {
-            return new LocalRunResult(false, start, null, inference, "The gateway answered with a different offering than the one pinned for this run.");
-        }
-
+        BeforePublish?.Invoke();
         var publish = _pipeline.Submit(Command(
             tenant, issuer, executionId, correlationId,
             commandId: "publish-" + executionId.Value,
             key: "publish:" + executionId.Value + ":" + step.WorkItemName,
             type: CommandTypes.PublishArtifact,
-            revision: start.State.Revision,
+            revision: revision,
             payload: new PublishArtifactPayload(step.WorkItemName, step.ArtifactType, inference.OfferingId, inference.Content)));
 
         return new LocalRunResult(publish.Accepted, start, publish, inference, publish.Accepted ? null : publish.Message);

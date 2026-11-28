@@ -105,6 +105,32 @@ public sealed class AdmissionPipeline
                 EventFor(command, EventTypes.ExecutionCancelled, JsonSerializer.Serialize(new { reason = cancel.Reason })),
                 ExecutionPhase.Cancelled,
                 command.ExpectedRevision ?? throw new InvalidOperationException("State stage requires a revision.")),
+            BeginModelCallPayload begin => new BeginModelCallCommit(
+                command.Tenant,
+                command.ExecutionId,
+                record,
+                EventFor(command, EventTypes.ModelCallIntentRecorded, JsonSerializer.Serialize(new
+                {
+                    workItemName = begin.WorkItemName,
+                    offeringId = begin.OfferingId,
+                    idempotencyKey = begin.IdempotencyKey,
+                })),
+                command.ExpectedRevision ?? throw new InvalidOperationException("State stage requires a revision."),
+                new ModelCallJournal(begin.WorkItemName, begin.OfferingId, begin.IdempotencyKey, Content: null)),
+            CompleteModelCallPayload done => new CompleteModelCallCommit(
+                command.Tenant,
+                command.ExecutionId,
+                record,
+                EventFor(command, EventTypes.ModelCallCompleted, JsonSerializer.Serialize(new
+                {
+                    workItemName = done.WorkItemName,
+                    offeringId = done.OfferingId,
+                    content = done.Content,
+                })),
+                command.ExpectedRevision ?? throw new InvalidOperationException("State stage requires a revision."),
+                done.WorkItemName,
+                done.OfferingId,
+                done.Content),
             PublishArtifactPayload publish => new PublishArtifactCommit(
                 command.Tenant,
                 command.ExecutionId,
@@ -213,6 +239,14 @@ public sealed class AdmissionPipeline
                 return CheckText(start.ApplicationName, "application-name", "Application name", MaxNameLength, out problem);
             case CommandTypes.CancelExecution when command.Payload is CancelExecutionPayload cancel:
                 return CheckText(cancel.Reason, "reason", "Cancel reason", MaxReasonLength, out problem);
+            case CommandTypes.BeginModelCall when command.Payload is BeginModelCallPayload begin:
+                return CheckText(begin.WorkItemName, "work-item-name", "Work item name", MaxNameLength, out problem)
+                    && CheckText(begin.OfferingId, "offering-id", "Offering id", MaxNameLength, out problem)
+                    && CheckText(begin.IdempotencyKey, "idempotency-key", "Model call idempotency key", MaxIdempotencyKeyLength, out problem);
+            case CommandTypes.CompleteModelCall when command.Payload is CompleteModelCallPayload done:
+                return CheckText(done.WorkItemName, "work-item-name", "Work item name", MaxNameLength, out problem)
+                    && CheckText(done.OfferingId, "offering-id", "Offering id", MaxNameLength, out problem)
+                    && CheckText(done.Content, "content", "Model response", MaxPayloadChars, out problem);
             case CommandTypes.PublishArtifact when command.Payload is PublishArtifactPayload publish:
                 return CheckText(publish.WorkItemName, "work-item-name", "Work item name", MaxNameLength, out problem)
                     && CheckText(publish.ArtifactType, "artifact-type", "Artifact type", MaxNameLength, out problem)
@@ -220,6 +254,8 @@ public sealed class AdmissionPipeline
                     && CheckText(publish.Content, "content", "Artifact content", MaxPayloadChars, out problem);
             case CommandTypes.StartExecution:
             case CommandTypes.CancelExecution:
+            case CommandTypes.BeginModelCall:
+            case CommandTypes.CompleteModelCall:
             case CommandTypes.PublishArtifact:
                 problem = new CheckProblem("payload-type-mismatch", "Payload does not match the command type.");
                 return false;
@@ -279,6 +315,42 @@ public sealed class AdmissionPipeline
                 return false;
             case CancelExecutionPayload when command.ExpectedRevision != visible.Revision:
                 problem = new CheckProblem("revision-mismatch", "Expected revision does not match the execution.");
+                return false;
+            case BeginModelCallPayload when visible is null:
+                problem = new CheckProblem("execution-missing", "Execution does not exist.");
+                return false;
+            case BeginModelCallPayload when visible.Phase != ExecutionPhase.Running:
+                problem = new CheckProblem("phase-disallows", "Execution is not running.");
+                return false;
+            case BeginModelCallPayload when command.ExpectedRevision is null:
+                problem = new CheckProblem("revision-required", "BeginModelCall requires the expected revision.");
+                return false;
+            case BeginModelCallPayload when command.ExpectedRevision != visible.Revision:
+                problem = new CheckProblem("revision-mismatch", "Expected revision does not match the execution.");
+                return false;
+            case BeginModelCallPayload begin when visible.ModelCalls.Any(c => c.WorkItemName == begin.WorkItemName):
+                problem = new CheckProblem("model-call-exists", "This work item already has a model call.");
+                return false;
+            case CompleteModelCallPayload when visible is null:
+                problem = new CheckProblem("execution-missing", "Execution does not exist.");
+                return false;
+            case CompleteModelCallPayload when visible.Phase != ExecutionPhase.Running:
+                problem = new CheckProblem("phase-disallows", "Execution is not running.");
+                return false;
+            case CompleteModelCallPayload when command.ExpectedRevision is null:
+                problem = new CheckProblem("revision-required", "CompleteModelCall requires the expected revision.");
+                return false;
+            case CompleteModelCallPayload when command.ExpectedRevision != visible.Revision:
+                problem = new CheckProblem("revision-mismatch", "Expected revision does not match the execution.");
+                return false;
+            case CompleteModelCallPayload done when visible.ModelCalls.FirstOrDefault(c => c.WorkItemName == done.WorkItemName) is null:
+                problem = new CheckProblem("model-call-missing", "This work item has no model call to complete.");
+                return false;
+            case CompleteModelCallPayload done when visible.ModelCalls.First(c => c.WorkItemName == done.WorkItemName).OfferingId != done.OfferingId:
+                problem = new CheckProblem("offering-mismatch", "The offering does not match the journaled model call.");
+                return false;
+            case CompleteModelCallPayload done when visible.ModelCalls.First(c => c.WorkItemName == done.WorkItemName).Content is not null:
+                problem = new CheckProblem("model-call-completed", "This model call already has a recorded response.");
                 return false;
             case PublishArtifactPayload when visible is null:
                 problem = new CheckProblem("execution-missing", "Execution does not exist.");
@@ -425,6 +497,8 @@ public sealed class AdmissionPipeline
         CommandTypes.StartExecution => AdmissionActions.StartExecution,
         CommandTypes.CancelExecution => AdmissionActions.CancelExecution,
         CommandTypes.PublishArtifact => AdmissionActions.PublishArtifact,
+        CommandTypes.BeginModelCall => AdmissionActions.ModelCall,
+        CommandTypes.CompleteModelCall => AdmissionActions.ModelCall,
         _ => type,
     };
 
