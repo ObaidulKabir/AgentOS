@@ -1,0 +1,97 @@
+# Architecture Decision Records
+
+The charter ([00-charter.md](../00-charter.md)) locks a set of foundational decisions (Charter §3). Those decisions, and any later decision promoted from **[PROPOSED]** to **[LOCKED]**, change only through an ADR in this folder.
+
+## When to write an ADR
+
+- Changing or reversing a charter §3 locked decision.
+- Promoting a **[PROPOSED]** decision (e.g. `DM-01`…`DM-11` in the domain model) to **[LOCKED]**.
+- Resolving an item from Charter §17 or a document's open-questions table.
+- Any technology choice that would be expensive to reverse (storage engine, event infrastructure, language runtime).
+
+## Process
+
+1. Copy the template below to `NNNN-short-title.md` (next free number).
+2. Status starts as `Proposed`. Link it from the document(s) it affects.
+3. After review, set `Accepted` (or `Rejected`) and update the affected document's status markers in the same change.
+4. Superseding an accepted ADR: write a new ADR and set the old one to `Superseded by NNNN`.
+
+## Template
+
+```markdown
+# NNNN — Title
+
+| Field | Value |
+|---|---|
+| Status | Proposed \| Accepted \| Rejected \| Superseded by NNNN |
+| Date | YYYY-MM-DD |
+| Affects | e.g. Charter §3 "Coordination"; Domain Model DM-04 |
+
+## Context
+What problem or open question forces a decision, and what constraints apply.
+
+## Decision
+The decision, stated in one or two sentences, then details.
+
+## Alternatives considered
+Each option with the reason it was not chosen.
+
+## Consequences
+What becomes easier, what becomes harder, and what follow-up work it creates.
+```
+
+## Index
+
+| ADR | Title | Locks | Status |
+|---|---|---|---|
+| [0001](0001-three-tier-identity.md) | Three-tier identity: Definition, Logical Entity, Instance | DM-01 | Accepted |
+| [0002](0002-immutable-definitions-and-version-pinning.md) | Immutable published definitions, identity references and version pinning | DM-02, DM-03, RT-12 | Accepted |
+| [0003](0003-execution-consistency-and-single-owner.md) | Execution consistency boundary, single fenced owner, atomic state-and-event commits | DM-04, RT-01, RT-02 | Accepted |
+| [0004](0004-admission-of-all-state-changes.md) | All state changes go through one admission pipeline | DM-05, AOL-07, RT-04 | Accepted |
+| [0005](0005-default-deny-and-non-widening-delegation.md) | Default-deny authority; delegation and composition never widen it | DM-06 | Accepted |
+| [0006](0006-quality-dominance-and-independent-gates.md) | Mandatory quality dominates optimization; independent mandatory gates | DM-07, DM-11 | Accepted |
+| [0007](0007-hierarchical-reserve-commit-budgets.md) | Hierarchical, multi-dimensional budgets with reserve/commit | DM-08 | Accepted |
+| [0008](0008-modellattice-anti-corruption-layer.md) | ModelLattice anti-corruption layer with local projections | DM-09 | Accepted |
+| [0009](0009-immutable-content-addressed-artifacts.md) | Immutable, content-addressed artifacts passed by reference | DM-10 | Accepted |
+| [0010](0010-aol-total-specification-language.md) | AOL is a total, pure specification language; imperative code in host-language extensions | AOL-01, AOL-08 | Accepted |
+| [0011](0011-canonical-specification-model.md) | Canonical Specification Model as source of truth; one declaration, one domain object | AOL-02, AOL-09 | Accepted |
+| [0012](0012-aol-nominal-type-system.md) | Nominal type system with refinements, units and no null | AOL-04 | Accepted |
+| [0013](0013-typed-instructions-and-untrusted-data.md) | Typed instructions; interpolated runtime data marked untrusted | AOL-06 | Accepted |
+| [0014](0014-durable-steps-journal-and-reconciliation.md) | Durable journaled steps, reconciliation of unknown outcomes, durable timers | RT-05, RT-11, RT-13 | Accepted |
+| [0015](0015-capability-mediated-aee-and-gateways.md) | Agents reach the world only through the AEE supervisor and two gateways | RT-06, RT-07 | Accepted |
+| [0016](0016-event-delivery-guarantees.md) | Event Fabric delivery, ordering, replay and versioning guarantees | RT-03 | Accepted |
+| [0017](0017-ports-and-postgresql-first-mvp.md) | Infrastructure behind ports; PostgreSQL-first MVP; FlowOS behind ports only | RT-09 | Accepted |
+| [0018](0018-context-entries-and-derivatives.md) | Context entries are references; derivatives are regenerable cache reached only through authorized entries | CX-01 | Accepted |
+| [0019](0019-context-resolution-pipeline-and-pushdown-authorization.md) | One context resolution pipeline with authorization pushed down before retrieval | CX-02, CX-03 | Accepted |
+| [0020](0020-per-step-context-snapshots.md) | Each agent step reads a snapshot of shared context | CX-04 | Accepted |
+| [0021](0021-memory-write-paths.md) | Memory write paths: private memory journaled, shared writes are commands, one conversation source (clarifies 0004) | CX-05, CX-09 | Accepted |
+| [0022](0022-budgeted-frames-and-compression.md) | Pinned, required and optional context classes; compression of data only, with recorded fidelity | CX-06, CX-07 | Accepted |
+| [0023](0023-knowledge-access-intersection.md) | Knowledge-source access is the intersection of agent and initiator permissions | CX-08 | Accepted |
+| [0024](0024-lineage-based-invalidation.md) | Invalidation follows lineage; policy decides the response | CX-10 | Accepted |
+| [0025](0025-evaluator-context-isolation.md) | Evaluator context isolated from the producer, with faithful copies of the subject (extends 0006) | CX-11 | Accepted |
+| [0026](0026-two-stage-selection-and-allocation-timescales.md) | Two-stage selection at three timescales, with a joint evaluator plan | RQ-01, RQ-02 | Accepted |
+| [0027](0027-optimize-expected-cost-of-accepted-outcome.md) | Optimize the expected cost of an accepted outcome; lexicographic default; uncertainty-aware success constraints | RQ-04, RQ-05 | Accepted |
+| [0028](0028-estimates-and-safe-learning.md) | Estimates as distributions learned from per-tenant history; evaluator-gaming safeguard; people never ranked | RQ-03, RQ-13 | Accepted |
+| [0029](0029-adaptive-changes-at-step-boundaries.md) | Adaptive changes at step boundaries, with hysteresis, as admitted commands | RQ-06 | Accepted |
+| [0030](0030-independence-levels.md) | Four independence levels; mandatory model-evaluated criteria default to L2 | RQ-07 | Accepted |
+| [0031](0031-evaluation-order-verdicts-and-calibration.md) | Evaluation order, verdict semantics and evaluator calibration | RQ-08, RQ-09 | Accepted |
+| [0032](0032-remediation-feedback-as-untrusted-data.md) | Remediation feedback is structured and delivered as untrusted data | RQ-10 | Accepted |
+| [0033](0033-response-caching-policy.md) | Response caching off by default; never for mandatory evaluation or remediation | RQ-12 | Accepted |
+| [0034](0034-human-review-resource-pools.md) | Human reviewers and approvers are governed resource pools | RQ-11 | Accepted |
+| [0035](0035-expression-language-cel.md) | AOL expressions use CEL semantics and checked AST, with an Agent OS–owned .NET evaluator | AOL-05 (AOL Q1) | Accepted, validation spike pending |
+| [0036](0036-durable-execution-built-on-kernel.md) | Durable step execution built on the kernel, not an external workflow engine | Runtime Q1 | Accepted, validation spike pending |
+
+### Deliberately not locked
+
+| ID | Why it stays proposed | Next step |
+|---|---|---|
+| AOL-03 Kind keyword set | Depends on concrete syntax | Syntax usability study (AOL Q5) |
+| AOL-10 Inferred dependencies | Sound, but should be validated against real applications | Confirm after MVP |
+| AOL-11 Static invariant checks | Follows from locked decisions; list will grow | Maintained in the language reference |
+| AOL-12 Specification tests | Scope of test kinds still settling | Confirm after MVP |
+| RT-08 Control-plane independence | Cache age vs. revocation latency is a security trade-off | Security review (Runtime Q11) |
+| RT-10 Isolation tiers | Isolation technology and tier rules need threat modeling | Security review |
+| CX-12 Stable-first frames for prompt caching | Performance choice; should be confirmed against measured provider cache behaviour | Measure during MVP |
+| CX-13 Crypto-shredding for erasure | Legal acceptability varies by jurisdiction | Legal and security review (Context OS Q5) |
+| Exploration policy (Resource & Quality §5.4) | Rate, caps and benefit need measurement | After MVP (Resource & Quality Q3) |
+| Reservation sizing at p90 (Resource & Quality §6.1) | Percentile should be tuned from real cost distributions | After MVP |
