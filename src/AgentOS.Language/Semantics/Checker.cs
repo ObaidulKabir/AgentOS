@@ -442,10 +442,10 @@ public sealed class Checker
 
             if (work.AcceptContract is not null) CheckAccept(work);
 
-            foreach (var afterName in work.AfterDependencies)
-                if (!workByName.ContainsKey(afterName))
+            foreach (var afterDep in work.AfterDependencies)
+                if (!workByName.ContainsKey(afterDep.Name))
                     _diagnostics.ReportError("AOL3009",
-                        $"Work item '{work.Name}' declares 'after {afterName}', but '{afterName}' is not a work item in objective '{objective.Name}'",
+                        $"Work item '{work.Name}' declares 'after {afterDep.Name}', but '{afterDep.Name}' is not a work item in objective '{objective.Name}'",
                         work.Span);
         }
 
@@ -462,7 +462,7 @@ public sealed class Checker
         var edges = new Dictionary<string, List<string>>();
         foreach (var work in objective.WorkItems)
         {
-            var deps = new HashSet<string>(work.AfterDependencies);
+            var deps = new HashSet<string>(work.AfterDependencies.Select(d => d.Name));
             foreach (var arg in work.Arguments)
                 foreach (var referenced in ExprWalker.CollectIdentifierNames(arg))
                     if (referenced != work.Name && workByName.ContainsKey(referenced))

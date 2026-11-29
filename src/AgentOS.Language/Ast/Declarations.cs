@@ -106,10 +106,18 @@ public sealed record BudgetDecl(IReadOnlyList<BudgetLimit> Limits, Expr? WarnAt,
 
 public sealed record SpaceDecl(string Name, string Pattern, IReadOnlyList<string> Members, TextSpan Span);
 
-/// <summary><c>work name = Capability(args) by Assignee [after x] [accept Contract(args)]</c> (AOL §4.6).</summary>
+/// <summary>
+/// One <c>after</c> completion dependency. <paramref name="IsSoft"/> is AOL §4.6's <c>soft</c>
+/// flag (AOL §13 grammar: <c>"after" name ["soft"]</c>): a soft dependency is a preferred
+/// ordering the scheduler may violate (Domain Model §9, "soft"), not a hard constraint like a
+/// plain <c>after</c> or a data-flow-inferred dependency.
+/// </summary>
+public sealed record WorkDependency(string Name, bool IsSoft);
+
+/// <summary><c>work name = Capability(args) by Assignee [after x [soft]] [accept Contract(args)]</c> (AOL §4.6).</summary>
 public sealed record WorkDecl(
     string Name, string CapabilityName, IReadOnlyList<Expr> Arguments, string Assignee,
-    IReadOnlyList<string> AfterDependencies, Expr? AcceptContract, TextSpan Span);
+    IReadOnlyList<WorkDependency> AfterDependencies, Expr? AcceptContract, TextSpan Span);
 
 public enum ObjectiveKind { Achievement, Maintenance, Optimization, Reactive }
 

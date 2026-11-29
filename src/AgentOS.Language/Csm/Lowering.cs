@@ -148,7 +148,9 @@ public sealed class Lowering
             var inferred = w.Arguments
                 .SelectMany(ExprWalker.CollectIdentifierNames)
                 .Where(name => name != w.Name && workNames.Contains(name));
-            var dependsOn = w.AfterDependencies.Concat(inferred).Distinct().ToList();
+            var afterNames = w.AfterDependencies.Select(d => d.Name);
+            var dependsOn = afterNames.Concat(inferred).Distinct().ToList();
+            var softDependsOn = w.AfterDependencies.Where(d => d.IsSoft).Select(d => d.Name).Distinct().ToList();
 
             string? capabilityId = _binder.FindCapability(w.CapabilityName) is not null
                 ? Id(module, "capability", w.CapabilityName)
@@ -156,7 +158,7 @@ public sealed class Lowering
 
             return new CsmWorkItem(
                 w.Name, capabilityId, w.Arguments.Select(a => Slice(a)).ToList(), w.Assignee,
-                dependsOn, w.AcceptContract is null ? null : Slice(w.AcceptContract));
+                dependsOn, w.AcceptContract is null ? null : Slice(w.AcceptContract), softDependsOn);
         }).ToList();
 
         return new CsmObjective(o.Name, o.Kind.ToString(), workItems,

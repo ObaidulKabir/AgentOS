@@ -100,6 +100,43 @@ public class CsmLoweringTests
     }
 
     [Fact]
+    public void WorkItem_AfterSoftDependency_IsHardForOrderingButFlaggedAsSoft()
+    {
+        var compiled = Compile("""
+            module m
+
+            capability A() -> Text { effects none }
+            capability B() -> Text { effects none }
+
+            agent Ag { role "r" provides A, B }
+
+            application App {
+              objective O achievement {
+                work one = A() by Ag
+                work two = B() by Ag after one soft
+              }
+            }
+            """);
+        var app = Assert.IsType<ApplicationVersionCsm>(compiled.FindById("m/application:App"));
+        var two = app.Objectives[0].WorkItems.Single(w => w.Name == "two");
+        Assert.Equal(["one"], two.DependsOn);
+        Assert.Equal(["one"], two.SoftDependsOn);
+
+        var one = app.Objectives[0].WorkItems.Single(w => w.Name == "one");
+        Assert.Empty(one.SoftDependsOn);
+    }
+
+    [Fact]
+    public void WorkItem_PlainAfterDependency_IsNotFlaggedAsSoft()
+    {
+        var compiled = Compile(MarketBriefSource);
+        var app = Assert.IsType<ApplicationVersionCsm>(compiled.FindById("acme.research.brief/application:MarketBrief"));
+        var compose = app.Objectives[0].WorkItems.Single(w => w.Name == "compose");
+        Assert.Equal(["gather"], compose.DependsOn);
+        Assert.Empty(compose.SoftDependsOn);
+    }
+
+    [Fact]
     public void WorkItem_CapabilityReference_ResolvesToStableId()
     {
         var compiled = Compile(MarketBriefSource);
