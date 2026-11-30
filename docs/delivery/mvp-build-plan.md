@@ -244,7 +244,43 @@ Model calls in automated tests use **recorded providers** by default; a smaller 
 4. Write the AOL MVP subset grammar and start the syntax study with two or three target developers.
 5. Request ModelLattice API access and model provider accounts.
 
-## 12. Traceability
+## 12. Design Review — 30 November 2026
+
+A review of the M1/M2 runtime and its seam with the language, against the locked ADRs. Each fix below started as a failing test.
+
+**Fixed**
+
+| # | Problem | Fix |
+|---|---|---|
+| 1 | `aos run` kept only the first word of an autonomy or policy action, so `allow call WebSearch` became `allow call` — a widening that ADR-0005 forbids | A qualified or conditional allow is not installed; a deny cut to its key only gets stricter, so it stays |
+| 2 | The model received the role as CEL source text, quotes and escapes included (`'Don\'t guess.\nCite sources.'`) | `DeclaredWork` evaluates the role expression |
+| 3 | A stale expected revision was remembered under the idempotency key, so recovery's same-key re-issue (Runtime §10) could never succeed, and each stale attempt appended an event | A stale revision writes nothing and returns the current state, as an apply-time conflict already did |
+| 4 | Command ids repeated across work items, so an event's causation id did not identify one command | Ids include the work item |
+| 5 | Inputs were matched to dependencies by substring (`regather.output` received `gather`'s artifact) | Whole identifiers, through the AOL lexer |
+| 6 | Declared budget caps other than model calls were silently ignored by `run --local` | Each one is reported as a warning |
+
+**Added**
+
+- **Execution completion.** `CompleteExecution` → `Execution.Completed` and a terminal `Completed` phase (Domain Model §12.1), admitted only when no step or model call is open. The SSE stream closes after a terminal event, so a caller can await an execution.
+- **Async I/O end to end.** The store port, admission, the inference gateway, the agent loop, the REST API and the CLI are asynchronous and cancellable; the PostgreSQL store uses Npgsql's async API.
+- **Parallel work.** `RunPlanAsync` starts each work item as soon as the items it depends on have published, so independent items run concurrently. A command that loses a revision race is re-sent at the current revision by `CommandSender`; admission re-checks every work-item rule on each attempt, so retries cannot duplicate an effect, and tests show the model-call budget cannot be overspent under contention. `aos test` evaluates test declarations in parallel and reports them in declaration order.
+
+**Open gaps (not fixed here)**
+
+| Gap | Why it matters |
+|---|---|
+| The REST host has no deployment: its catalog grants only `StartExecution`, carries no application autonomy, policy or budget, and starting an execution runs no work. Compiling governance into a catalog lives in the CLI | MVP item 11 needs REST-started executions to run under the same governance as `run --local` |
+| The admission catalog is global per pipeline, not scoped per application or deployment | Two applications on one host would share policy |
+| The action vocabulary (`call`, `publish`, `step`) is the kernel's; AOL's own actions (`spend`, `delegate`, `message`, `split`, `tools`) have no mapping | Most declared autonomy is not enforceable yet; needs an ADR |
+| Only the model-call count is budgeted; no money, tokens or time, and no reserve/commit | MVP item 8 |
+| Failures are not recorded: a failed model call leaves an open step and there is no `Execution.Failed` | The trace does not show why an execution stopped |
+| PostgreSQL commits serialize on the lease row | Correct for one node, and tenant-rejection sequencing relies on it; revisit with multi-node leases |
+| The SSE stream polls the store every 20 ms | Should be fed by the outbox and event fabric (W2) |
+| A work item gets one text input; a capability with several arguments sees only the first dependency's artifact | Data flow beyond chains is lossy |
+| `after x soft` is recorded in the CSM but scheduled as a hard dependency | Scheduler does not use the flag yet |
+| Migration 0002 was edited after release; 0003 is a compatibility shim | Migrations should be append-only |
+
+## 13. Traceability
 
 | Source | Covered by |
 |---|---|

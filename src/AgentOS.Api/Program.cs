@@ -6,9 +6,9 @@ using AgentOS.Persistence;
 var connectionString = Environment.GetEnvironmentVariable("AGENTOS_POSTGRES");
 IExecutionStore store = string.IsNullOrWhiteSpace(connectionString)
     ? new InMemoryExecutionStore()
-    : PostgresExecutionStore.Open(connectionString);
+    : await PostgresExecutionStore.OpenAsync(connectionString);
 var pipeline = new AdmissionPipeline(store, ExecutionApi.LocalCatalog());
 var app = ExecutionApi.Create(store, pipeline, args);
 if (store is IDisposable disposable)
     app.Lifetime.ApplicationStopped.Register(disposable.Dispose);
-app.Run();
+await app.RunAsync();

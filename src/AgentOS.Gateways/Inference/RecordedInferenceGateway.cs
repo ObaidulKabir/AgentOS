@@ -10,9 +10,10 @@ public sealed record InferenceResponse(string OfferingId, string Content);
 
 public sealed class InferenceException(string message) : Exception(message);
 
+/// <summary>Model calls are network I/O, so the port is asynchronous and cancellable. Implementations must allow concurrent calls.</summary>
 public interface IInferenceGateway
 {
-    InferenceResponse Complete(InferenceRequest request);
+    Task<InferenceResponse> CompleteAsync(InferenceRequest request, CancellationToken cancellationToken = default);
 }
 
 /// <summary>
@@ -21,8 +22,11 @@ public interface IInferenceGateway
 /// </summary>
 public sealed class RecordedInferenceGateway : IInferenceGateway
 {
+    private readonly object _gate = new();
     private readonly Dictionary<string, string> _recordings;
     private readonly Dictionary<string, InferenceResponse> _byKey = new(StringComparer.Ordinal);
+    private int _callCount;
+    private InferenceRequest? _lastRequest;
 
     public RecordedInferenceGateway(IReadOnlyDictionary<string, string> recordings)
     {
@@ -33,32 +37,58 @@ public sealed class RecordedInferenceGateway : IInferenceGateway
     /// <summary>Runs after a new response is stored. A throw here leaves the response cached for the same idempotency key.</summary>
     public Action<InferenceRequest>? AfterRecord { get; set; }
 
-    public int CallCount { get; private set; }
+    public int CallCount => Volatile.Read(ref _callCount);
 
-    public InferenceRequest? LastRequest { get; private set; }
+    public InferenceRequest? LastRequest
+    {
+        get
+        {
+            lock (_gate)
+            {
+                return _lastRequest;
+            }
+        }
+    }
 
-    public InferenceResponse Complete(InferenceRequest request)
+    public Task<InferenceResponse> CompleteAsync(InferenceRequest request, CancellationToken cancellationToken = default)
     {
         ArgumentNullException.ThrowIfNull(request);
-        LastRequest = request;
-        if (!string.IsNullOrWhiteSpace(request.IdempotencyKey) && _byKey.TryGetValue(request.IdempotencyKey, out var cached))
+        if (cancellationToken.IsCancellationRequested)
         {
-            return cached;
+            return Task.FromCanceled<InferenceResponse>(cancellationToken);
         }
 
-        if (!_recordings.TryGetValue(request.OfferingId, out var content) || string.IsNullOrWhiteSpace(content))
+        InferenceResponse response;
+        lock (_gate)
         {
-            throw new InferenceException($"No recording for offering '{request.OfferingId}'.");
+            _lastRequest = request;
+            if (!string.IsNullOrWhiteSpace(request.IdempotencyKey) && _byKey.TryGetValue(request.IdempotencyKey, out var cached))
+            {
+                return Task.FromResult(cached);
+            }
+
+            if (!_recordings.TryGetValue(request.OfferingId, out var content) || string.IsNullOrWhiteSpace(content))
+            {
+                return Task.FromException<InferenceResponse>(new InferenceException($"No recording for offering '{request.OfferingId}'."));
+            }
+
+            _callCount++;
+            response = new InferenceResponse(request.OfferingId, content);
+            if (!string.IsNullOrWhiteSpace(request.IdempotencyKey))
+            {
+                _byKey[request.IdempotencyKey] = response;
+            }
         }
 
-        CallCount++;
-        var response = new InferenceResponse(request.OfferingId, content);
-        if (!string.IsNullOrWhiteSpace(request.IdempotencyKey))
+        try
         {
-            _byKey[request.IdempotencyKey] = response;
+            AfterRecord?.Invoke(request);
+        }
+        catch (Exception ex)
+        {
+            return Task.FromException<InferenceResponse>(ex);
         }
 
-        AfterRecord?.Invoke(request);
-        return response;
+        return Task.FromResult(response);
     }
 }

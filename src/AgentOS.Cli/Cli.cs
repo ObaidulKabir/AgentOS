@@ -33,16 +33,19 @@ public static class Cli
           aos fmt <file.aol> [-o <path>]     Print the canonical form of a module (parse-only).
           aos test <file.aol>                Check, then run the module's 'test' declarations.
           aos run --local <file.aol> --offering <id> --input <text> --recording <file> [--execution <id>]
-                                         Run the first achievement work item with a pinned,
-                                         recorded model response, then print the admitted events.
-                                         The same --execution resumes that execution. Set
-                                         AGENTOS_POSTGRES to keep the execution after the process exits.
+                                         Run the first achievement objective's work items with a
+                                         pinned, recorded model response (independent items run
+                                         concurrently), complete the execution, then print the
+                                         admitted events. The same --execution resumes that
+                                         execution. Set AGENTOS_POSTGRES to keep the execution
+                                         after the process exits.
           aos --help                        Show this message.
 
         Not yet implemented: publish, deploy, explain.
         """;
 
-    public static int Run(string[] args, TextWriter stdout, TextWriter stderr, IExecutionStore? store = null)
+    public static async Task<int> RunAsync(
+        string[] args, TextWriter stdout, TextWriter stderr, IExecutionStore? store = null, CancellationToken cancellationToken = default)
     {
         if (args.Length == 0)
         {
@@ -62,7 +65,7 @@ public static class Cli
             "build" => RunBuild(rest, stdout, stderr),
             "fmt" => RunFmt(rest, stdout, stderr),
             "test" => RunTest(rest, stdout, stderr),
-            "run" => RunLocal(rest, stdout, stderr, store),
+            "run" => await RunLocalAsync(rest, stdout, stderr, store, cancellationToken).ConfigureAwait(false),
             var other => Unknown(other, stderr),
         };
     }
@@ -155,7 +158,7 @@ public static class Cli
         return failed == 0 ? 0 : 1;
     }
 
-    private static int RunLocal(string[] args, TextWriter stdout, TextWriter stderr, IExecutionStore? store)
+    private static async Task<int> RunLocalAsync(string[] args, TextWriter stdout, TextWriter stderr, IExecutionStore? store, CancellationToken cancellationToken)
     {
         string? file = null;
         string? offering = null;
@@ -270,6 +273,7 @@ public static class Cli
             new(tenant, issuer.Id, AdmissionActions.PublishArtifact),
             new(tenant, issuer.Id, AdmissionActions.ModelCall),
             new(tenant, issuer.Id, AdmissionActions.RecordStep),
+            new(tenant, issuer.Id, AdmissionActions.CompleteExecution),
         };
         var autonomy = new List<AutonomyConstraint>();
         var policies = new List<PolicyConstraint>();
@@ -308,8 +312,14 @@ public static class Cli
 
         foreach (var limit in application?.BudgetLimits ?? [])
         {
-            if (limit.Dimension != "modelCalls" || !limit.IsUpperBound)
+            if (!limit.IsUpperBound)
             {
+                continue;
+            }
+
+            if (limit.Dimension != "modelCalls")
+            {
+                stderr.WriteLine($"aos: warning: budget limit '{limit.Dimension} <= {limit.LimitSource}' is not enforced by run --local");
                 continue;
             }
 
@@ -323,25 +333,26 @@ public static class Cli
 
         var catalog = new AdmissionCatalog(known, grants, autonomy, policies, modelCalls);
         var ownsStore = store is null;
-        if (!TryOpenStore(store, stderr, out store))
+        store ??= await OpenStoreAsync(stderr, cancellationToken).ConfigureAwait(false);
+        if (store is null)
         {
             return 1;
         }
 
         try
         {
-            return RunAgainstStore(store!, catalog, tenant, issuer, plan, offering, input, recordingPath, execution, stdout, stderr);
+            return await RunAgainstStoreAsync(store, catalog, tenant, issuer, plan, offering, input, recordingPath, execution, stdout, stderr, cancellationToken).ConfigureAwait(false);
         }
         finally
         {
-            if (ownsStore && store is IDisposable disposable)
+            if (ownsStore && store is IAsyncDisposable disposable)
             {
-                disposable.Dispose();
+                await disposable.DisposeAsync().ConfigureAwait(false);
             }
         }
     }
 
-    private static int RunAgainstStore(
+    private static async Task<int> RunAgainstStoreAsync(
         IExecutionStore store,
         AdmissionCatalog catalog,
         TenantId tenant,
@@ -352,15 +363,16 @@ public static class Cli
         string recordingPath,
         string? execution,
         TextWriter stdout,
-        TextWriter stderr)
+        TextWriter stderr,
+        CancellationToken cancellationToken)
     {
         var pipeline = new AdmissionPipeline(store, catalog);
         var gateway = new RecordedInferenceGateway(new Dictionary<string, string>
         {
-            [offering] = File.ReadAllText(recordingPath),
+            [offering] = await File.ReadAllTextAsync(recordingPath, cancellationToken).ConfigureAwait(false),
         });
         var executionId = new ExecutionId(string.IsNullOrWhiteSpace(execution) ? Guid.NewGuid().ToString("n") : execution);
-        var result = new LocalWorkRunner(pipeline, gateway).RunSequence(
+        var result = await new LocalWorkRunner(pipeline, gateway).RunPlanAsync(
             tenant,
             issuer,
             executionId,
@@ -374,9 +386,10 @@ public static class Cli
                 offering,
                 item.DependsOn,
                 item.ArgumentSources)).ToArray(),
-            input);
+            input,
+            cancellationToken).ConfigureAwait(false);
 
-        var state = result.Publish?.State ?? result.Start.State;
+        var state = result.State;
         if (!result.Completed || state is null)
         {
             stderr.WriteLine($"aos: run failed — {result.Failure}");
@@ -397,7 +410,7 @@ public static class Cli
             stdout.WriteLine($"offering {artifact.OfferingId}");
             stdout.WriteLine(artifact.Content);
         }
-        foreach (var happened in store.ExecutionEvents(executionId))
+        foreach (var happened in await store.ExecutionEventsAsync(executionId, cancellationToken: cancellationToken).ConfigureAwait(false))
         {
             stdout.WriteLine($"event {happened.Sequence} {happened.Type}");
         }
@@ -405,27 +418,19 @@ public static class Cli
         return 0;
     }
 
-    private static bool TryOpenStore(IExecutionStore? supplied, TextWriter stderr, out IExecutionStore? store)
+    private static async Task<IExecutionStore?> OpenStoreAsync(TextWriter stderr, CancellationToken cancellationToken)
     {
-        if (supplied is not null)
-        {
-            store = supplied;
-            return true;
-        }
-
         try
         {
             var connectionString = Environment.GetEnvironmentVariable("AGENTOS_POSTGRES");
-            store = string.IsNullOrWhiteSpace(connectionString)
+            return string.IsNullOrWhiteSpace(connectionString)
                 ? new InMemoryExecutionStore()
-                : PostgresExecutionStore.Open(connectionString);
-            return true;
+                : await PostgresExecutionStore.OpenAsync(connectionString, cancellationToken).ConfigureAwait(false);
         }
         catch (Exception ex)
         {
             stderr.WriteLine($"aos: could not open the execution store — {ex.Message}");
-            store = null;
-            return false;
+            return null;
         }
     }
 
@@ -442,13 +447,20 @@ public static class Cli
             return false;
         }
 
-        if (verdict == AgentOS.Kernel.Admission.AutonomyVerdict.Allow && where is not null)
+        var words = action.Split(' ', StringSplitOptions.RemoveEmptyEntries);
+        if (words.Length == 0)
         {
             return false;
         }
 
-        key = action.Split(' ', 2)[0];
-        return key.Length > 0;
+        // A qualified allow is narrower than its bare key, so installing it as the key would widen it (ADR-0005).
+        if (verdict == AgentOS.Kernel.Admission.AutonomyVerdict.Allow && (where is not null || words.Length > 1))
+        {
+            return false;
+        }
+
+        key = words[0];
+        return true;
     }
 
     private static bool TakeValue(string[] args, ref int index, out string? value)

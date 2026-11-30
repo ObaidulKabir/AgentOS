@@ -12,8 +12,13 @@ public sealed record TestResult(string Description, bool Passed, string? Failure
 /// </summary>
 public static class TestRunner
 {
+    /// <summary>Tests share no state and the evaluator is pure, so they run in parallel; results keep declaration order.</summary>
     public static List<TestResult> Run(ModuleFile module, string sourceDirectory) =>
-        module.Declarations.OfType<TestDecl>().Select(t => RunOne(t, sourceDirectory)).ToList();
+        module.Declarations.OfType<TestDecl>()
+            .AsParallel()
+            .AsOrdered()
+            .Select(t => RunOne(t, sourceDirectory))
+            .ToList();
 
     private static TestResult RunOne(TestDecl test, string sourceDirectory)
     {

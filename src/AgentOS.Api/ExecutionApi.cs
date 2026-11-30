@@ -47,15 +47,15 @@ public static class ExecutionApi
         });
 
         var app = builder.Build();
-        app.MapPost("/v1/executions", (HttpRequest request, CancellationToken cancellation) => Start(request, pipeline, cancellation));
-        app.MapGet("/v1/executions/{id}", (string id, HttpRequest request) => ReadExecution(id, request, store));
-        app.MapGet("/v1/executions/{id}/events", (string id, HttpRequest request) => ReadEvents(id, request, store));
+        app.MapPost("/v1/executions", (HttpRequest request, CancellationToken cancellation) => StartAsync(request, pipeline, cancellation));
+        app.MapGet("/v1/executions/{id}", (string id, HttpRequest request, CancellationToken cancellation) => ReadExecutionAsync(id, request, store, cancellation));
+        app.MapGet("/v1/executions/{id}/events", (string id, HttpRequest request, CancellationToken cancellation) => ReadEventsAsync(id, request, store, cancellation));
         app.MapGet("/v1/executions/{id}/events/stream", (HttpContext context, string id, long? after, CancellationToken cancellation) =>
-            StreamEvents(context, id, after, store, cancellation));
+            StreamEventsAsync(context, id, after, store, cancellation));
         return app;
     }
 
-    private static async Task<IResult> Start(HttpRequest request, AdmissionPipeline pipeline, CancellationToken cancellation)
+    private static async Task<IResult> StartAsync(HttpRequest request, AdmissionPipeline pipeline, CancellationToken cancellation)
     {
         if (!TryCaller(request, out var tenant, out var principal, out var headerError))
         {
@@ -92,19 +92,19 @@ public static class ExecutionApi
             CausationId: null,
             new StartExecutionPayload(body.ApplicationName ?? ""));
 
-        var result = pipeline.Submit(command);
+        var result = await pipeline.SubmitAsync(command, cancellation).ConfigureAwait(false);
         var visible = Visible(result.State, tenant);
         return Results.Json(ToResponse(result, visible), Json, statusCode: StatusFor(result));
     }
 
-    private static IResult ReadExecution(string id, HttpRequest request, IExecutionStore store)
+    private static async Task<IResult> ReadExecutionAsync(string id, HttpRequest request, IExecutionStore store, CancellationToken cancellation)
     {
         if (!TryCaller(request, out var tenant, out _, out var headerError))
         {
             return headerError;
         }
 
-        var state = store.FindExecution(new ExecutionId(id));
+        var state = await store.FindExecutionAsync(new ExecutionId(id), cancellation).ConfigureAwait(false);
         if (state is null || state.Tenant.Value != tenant)
         {
             return Results.NotFound();
@@ -113,7 +113,7 @@ public static class ExecutionApi
         return Results.Json(ToExecution(state), Json);
     }
 
-    private static IResult ReadEvents(string id, HttpRequest request, IExecutionStore store)
+    private static async Task<IResult> ReadEventsAsync(string id, HttpRequest request, IExecutionStore store, CancellationToken cancellation)
     {
         if (!TryCaller(request, out var tenant, out _, out var headerError))
         {
@@ -121,23 +121,25 @@ public static class ExecutionApi
         }
 
         var executionId = new ExecutionId(id);
-        var state = store.FindExecution(executionId);
+        var state = await store.FindExecutionAsync(executionId, cancellation).ConfigureAwait(false);
         if (state is null || state.Tenant.Value != tenant)
         {
             return Results.NotFound();
         }
 
-        var events = store.ExecutionEvents(executionId).Select(ToEvent).ToArray();
+        var events = (await store.ExecutionEventsAsync(executionId, cancellationToken: cancellation).ConfigureAwait(false)).Select(ToEvent).ToArray();
         return Results.Json(new EventListResponse(id, state.Revision, events), Json);
     }
 
     /// <summary>
     /// Server-sent events for one execution, in sequence order. <paramref name="after"/>, or the
     /// Last-Event-ID header when the query is omitted, is the last sequence the caller already has.
-    /// Events at or below that sequence are not sent again. The connection then stays open and
-    /// sends events that commit later.
+    /// Events at or below that sequence are not sent again. The connection then stays open, sends
+    /// events that commit later, and closes after the event that ends the execution (completed or
+    /// cancelled), so a caller can await the outcome. Rejections recorded after that stay readable
+    /// from <c>/events</c>.
     /// </summary>
-    private static async Task StreamEvents(HttpContext context, string id, long? after, IExecutionStore store, CancellationToken cancellation)
+    private static async Task StreamEventsAsync(HttpContext context, string id, long? after, IExecutionStore store, CancellationToken cancellation)
     {
         var response = context.Response;
         if (!TryCaller(context.Request, out var tenant, out _, out _))
@@ -155,7 +157,7 @@ public static class ExecutionApi
         }
 
         var executionId = new ExecutionId(id);
-        var state = store.FindExecution(executionId);
+        var state = await store.FindExecutionAsync(executionId, cancellation).ConfigureAwait(false);
         if (state is null || state.Tenant.Value != tenant)
         {
             response.StatusCode = StatusCodes.Status404NotFound;
@@ -171,24 +173,25 @@ public static class ExecutionApi
         {
             while (!cancellation.IsCancellationRequested)
             {
-                state = store.FindExecution(executionId);
+                // State first: the events read next include everything up to its revision.
+                state = await store.FindExecutionAsync(executionId, cancellation).ConfigureAwait(false);
                 if (state is null || state.Tenant.Value != tenant)
                 {
                     break;
                 }
 
-                foreach (var item in store.ExecutionEvents(executionId))
+                foreach (var item in await store.ExecutionEventsAsync(executionId, position, cancellation).ConfigureAwait(false))
                 {
-                    if (item.Sequence <= position)
-                    {
-                        continue;
-                    }
-
-                    await WriteEvent(response, item, cancellation);
+                    await WriteEventAsync(response, item, cancellation).ConfigureAwait(false);
                     position = item.Sequence;
                 }
 
-                await Task.Delay(StreamPollInterval, cancellation);
+                if (state.Phase is ExecutionPhase.Completed or ExecutionPhase.Cancelled)
+                {
+                    break;
+                }
+
+                await Task.Delay(StreamPollInterval, cancellation).ConfigureAwait(false);
             }
         }
         catch (OperationCanceledException) when (cancellation.IsCancellationRequested)
@@ -230,7 +233,7 @@ public static class ExecutionApi
         return false;
     }
 
-    private static async Task WriteEvent(HttpResponse response, EventEnvelope item, CancellationToken cancellation)
+    private static async Task WriteEventAsync(HttpResponse response, EventEnvelope item, CancellationToken cancellation)
     {
         var payload = JsonSerializer.Serialize(ToEvent(item), Json);
         await response.WriteAsync($"id: {item.Sequence}\n", cancellation);

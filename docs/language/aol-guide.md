@@ -199,11 +199,12 @@ event 3 ModelCall.IntentRecorded
 event 4 ModelCall.Completed
 event 5 Artifact.Published
 event 6 Step.Completed
+event 7 Execution.Completed
 ```
 
-`Execution.Started` opens the execution. `Step.Started` opens the one step for `summarize`. `ModelCall.IntentRecorded` is written before the recorded response is used. `ModelCall.Completed` stores that response. `Artifact.Published` is the work item's output. `Step.Completed` closes the step, and only after the artifact is there.
+`Execution.Started` opens the execution. `Step.Started` opens the one step for `summarize`. `ModelCall.IntentRecorded` is written before the recorded response is used. `ModelCall.Completed` stores that response. `Artifact.Published` is the work item's output. `Step.Completed` closes the step, and only after the artifact is there. `Execution.Completed` ends the execution once no step or model call is open; after it, no command changes the execution.
 
-An objective can declare several work items. They run in dependency order, even when a later item is written first. The item that passes `gather.output` receives the artifact `gather` published:
+An objective can declare several work items. Each one starts as soon as the items it depends on have published, even when a later item is written first, and items that do not depend on each other run at the same time. The item that passes `gather.output` receives the artifact `gather` published:
 
 ```aol
 module learn.order
@@ -247,7 +248,7 @@ Change `pinned.txt` to `a different summary` and run the same command again:
 dotnet run --project src/AgentOS.Cli -- run --local summarize.aol --offering pinned-1 --input "hello world" --recording pinned.txt --execution demo0001
 ```
 
-The second process prints the first response. The trace is still those six events, not a second copy:
+The second process prints the first response. The trace is still those seven events, not a second copy:
 
 ```text
 execution demo0001
@@ -260,6 +261,7 @@ event 3 ModelCall.IntentRecorded
 event 4 ModelCall.Completed
 event 5 Artifact.Published
 event 6 Step.Completed
+event 7 Execution.Completed
 ```
 
 The journal already held `a short summary`, so the new recording is not used. Leave `AGENTOS_POSTGRES` unset and each process keeps its execution in memory: the same `--execution` starts over, and the new recording is what gets published.
@@ -475,7 +477,7 @@ A space lists its members. The pattern name, such as `directed`, is recorded.
 
 A work item may depend on another. Writing `gather.output` in a later call makes that dependency. `after gather` says it explicitly. `after gather soft` is accepted and stored as an ordinary `after`. The checker rejects a cycle.
 
-Objective kinds are `achievement`, `maintenance`, `optimization`, and `reactive`. The local runner executes the achievement work items of the first achievement objective, in dependency order.
+Objective kinds are `achievement`, `maintenance`, `optimization`, and `reactive`. The local runner executes the achievement work items of the first achievement objective, each as soon as its dependencies have published, so independent items run concurrently.
 
 A policy is a named `allow` / `deny` block, the same shape as autonomy. The local run enforces it after autonomy. `deny` wins, and an action no policy mentions is allowed.
 
@@ -595,4 +597,4 @@ These words are reserved or described in the architecture, and the compiler reje
 - A language server, and the CLI commands `publish`, `deploy`, and `explain`.
 - The expression function `matches` (regular expressions).
 
-The local runtime is narrower than the language. [Run it](#run-it) executes the achievement work items of the first achievement objective, in dependency order, each as one step around the same recorded model call. A `modelCalls` cap is enforced. Reactions, contracts, and other budget dimensions are checked, and they are not executed by that command.
+The local runtime is narrower than the language. [Run it](#run-it) executes the achievement work items of the first achievement objective, each as one step around the same recorded model call, running independent items concurrently, then completes the execution. A `modelCalls` cap is enforced. Reactions, contracts, and other budget dimensions are checked, and they are not executed by that command; a cap it does not enforce is reported as a warning. An autonomy or policy `allow` with a qualifier or a `where` condition is not enforceable yet, so it is left out, and the action stays denied.

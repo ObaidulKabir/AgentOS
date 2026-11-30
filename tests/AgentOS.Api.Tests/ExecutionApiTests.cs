@@ -80,8 +80,8 @@ public class ExecutionApiTests
         Assert.False(body.GetProperty("accepted").GetBoolean());
         Assert.Equal("unauthenticated", body.GetProperty("rejectionCode").GetString());
         Assert.Equal(JsonValueKind.Null, body.GetProperty("execution").ValueKind);
-        Assert.Null(api.Store.FindExecution(new ExecutionId("exec-1")));
-        Assert.Empty(api.Store.ExecutionEvents(new ExecutionId("exec-1")));
+        Assert.Null(await api.Store.FindExecutionAsync(new ExecutionId("exec-1")));
+        Assert.Empty(await api.Store.ExecutionEventsAsync(new ExecutionId("exec-1")));
     }
 
     [Fact]
@@ -97,7 +97,7 @@ public class ExecutionApiTests
         var body = await response.Content.ReadFromJsonAsync<JsonElement>(Json);
         Assert.Equal("forbidden", body.GetProperty("rejectionCode").GetString());
         Assert.Equal(JsonValueKind.Null, body.GetProperty("execution").ValueKind);
-        Assert.Null(api.Store.FindExecution(new ExecutionId("exec-1")));
+        Assert.Null(await api.Store.FindExecutionAsync(new ExecutionId("exec-1")));
     }
 
     [Fact]
@@ -118,8 +118,8 @@ public class ExecutionApiTests
         Assert.Equal(HttpStatusCode.Conflict, taken.StatusCode);
         Assert.DoesNotContain("secret-app", takenBody, StringComparison.Ordinal);
         Assert.DoesNotContain("acme", takenBody, StringComparison.Ordinal);
-        Assert.Equal(1, api.Store.FindExecution(new ExecutionId("exec-1"))!.Revision);
-        Assert.Single(api.Store.ExecutionEvents(new ExecutionId("exec-1")));
+        Assert.Equal(1, (await api.Store.FindExecutionAsync(new ExecutionId("exec-1")))!.Revision);
+        Assert.Single(await api.Store.ExecutionEventsAsync(new ExecutionId("exec-1")));
     }
 
     [Fact]
@@ -128,7 +128,7 @@ public class ExecutionApiTests
         await using var api = await RunningApi.Start();
         Assert.Equal(HttpStatusCode.Created, (await api.Client.PostAsJsonAsync("/v1/executions", Body(), Json)).StatusCode);
 
-        var published = api.Pipeline.Submit(new CommandEnvelope(
+        var published = await api.Pipeline.SubmitAsync(new CommandEnvelope(
             new CommandId("cmd-pub"),
             "publish:exec-1",
             CommandTypes.PublishArtifact,
@@ -172,7 +172,7 @@ public class ExecutionApiTests
         Assert.Contains("event: Execution.Started", replay, StringComparison.Ordinal);
         Assert.Contains("\"applicationName\":\"summarize\"", replay, StringComparison.Ordinal);
 
-        var published = api.Pipeline.Submit(Publish());
+        var published = await api.Pipeline.SubmitAsync(Publish());
         Assert.True(published.Accepted);
 
         var followed = await ReadEventAsync(reader, timeout.Token);
@@ -185,7 +185,7 @@ public class ExecutionApiTests
     {
         await using var api = await RunningApi.Start();
         Assert.Equal(HttpStatusCode.Created, (await api.Client.PostAsJsonAsync("/v1/executions", Body(), Json)).StatusCode);
-        Assert.True(api.Pipeline.Submit(Publish()).Accepted);
+        Assert.True((await api.Pipeline.SubmitAsync(Publish())).Accepted);
 
         using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(5));
         using var request = new HttpRequestMessage(HttpMethod.Get, "/v1/executions/exec-1/events/stream");
@@ -198,6 +198,41 @@ public class ExecutionApiTests
         var resumed = await ReadUntilAsync(reader, "event: Artifact.Published", timeout.Token);
         Assert.DoesNotContain("Execution.Started", resumed, StringComparison.Ordinal);
         Assert.Contains("id: 2", resumed, StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public async Task TheEventStreamClosesAfterTheExecutionEnds()
+    {
+        await using var api = await RunningApi.Start();
+        Assert.Equal(HttpStatusCode.Created, (await api.Client.PostAsJsonAsync("/v1/executions", Body(), Json)).StatusCode);
+
+        using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(5));
+        using var response = await api.Client.GetAsync(
+            "/v1/executions/exec-1/events/stream",
+            HttpCompletionOption.ResponseHeadersRead,
+            timeout.Token);
+        await using var body = await response.Content.ReadAsStreamAsync(timeout.Token);
+        using var reader = new StreamReader(body);
+        await ReadEventAsync(reader, timeout.Token);
+
+        var cancelled = await api.Pipeline.SubmitAsync(new CommandEnvelope(
+            new CommandId("cmd-cancel"),
+            "cancel:exec-1",
+            CommandTypes.CancelExecution,
+            1,
+            new SubjectRef(SubjectKinds.Execution, "exec-1"),
+            1,
+            new Principal(new PrincipalId("operator"), CommandOrigin.System),
+            Acme,
+            new ExecutionId("exec-1"),
+            new CorrelationId("corr-1"),
+            null,
+            new CancelExecutionPayload("done")));
+        Assert.True(cancelled.Accepted, cancelled.Message);
+
+        var rest = await reader.ReadToEndAsync(timeout.Token);
+        Assert.Contains("event: Execution.Cancelled", rest, StringComparison.Ordinal);
+        Assert.EndsWith("\n\n", rest.Replace("\r\n", "\n"), StringComparison.Ordinal);
     }
 
     [Fact]
@@ -238,8 +273,8 @@ public class ExecutionApiTests
         var response = await bare.PostAsJsonAsync("/v1/executions", Body(), Json);
 
         Assert.Equal(HttpStatusCode.BadRequest, response.StatusCode);
-        Assert.Null(api.Store.FindExecution(new ExecutionId("exec-1")));
-        Assert.Empty(api.Store.TenantRejections(Acme));
+        Assert.Null(await api.Store.FindExecutionAsync(new ExecutionId("exec-1")));
+        Assert.Empty(await api.Store.TenantRejectionsAsync(Acme));
     }
 
     private static CommandEnvelope Publish() => new(
@@ -318,6 +353,7 @@ public class ExecutionApiTests
                 [
                     new Grant(Acme, new PrincipalId("operator"), AdmissionActions.StartExecution),
                     new Grant(Acme, new PrincipalId("operator"), AdmissionActions.PublishArtifact),
+                    new Grant(Acme, new PrincipalId("operator"), AdmissionActions.CancelExecution),
                     new Grant(Other, new PrincipalId("operator"), AdmissionActions.StartExecution),
                 ]));
             var app = ExecutionApi.Create(store, pipeline, listenUrl: "http://127.0.0.1:0");

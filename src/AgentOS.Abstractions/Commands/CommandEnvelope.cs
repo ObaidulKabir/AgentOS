@@ -29,12 +29,14 @@ public static class CommandTypes
     public const string CompleteModelCall = "CompleteModelCall";
     public const string BeginStep = "BeginStep";
     public const string CompleteStep = "CompleteStep";
+    public const string CompleteExecution = "CompleteExecution";
 }
 
 public static class EventTypes
 {
     public const string ExecutionStarted = "Execution.Started";
     public const string ExecutionCancelled = "Execution.Cancelled";
+    public const string ExecutionCompleted = "Execution.Completed";
     public const string ArtifactPublished = "Artifact.Published";
     public const string ModelCallIntentRecorded = "ModelCall.IntentRecorded";
     public const string ModelCallCompleted = "ModelCall.Completed";
@@ -67,6 +69,9 @@ public sealed record BeginStepPayload(string WorkItemName, int StepNumber) : Com
 
 /// <summary>Closes an open step after its artifact has been published.</summary>
 public sealed record CompleteStepPayload(string WorkItemName) : CommandPayload;
+
+/// <summary>Ends a running execution whose work is done. Admission refuses it while a step or model call is open.</summary>
+public sealed record CompleteExecutionPayload : CommandPayload;
 
 /// <summary>
 /// A request to change authoritative state (Domain Model §12.4). Carrying one of these does not

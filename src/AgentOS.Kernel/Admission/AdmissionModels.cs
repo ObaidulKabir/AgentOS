@@ -37,7 +37,9 @@ public sealed record StageTrace(AdmissionStage Stage, string Rule, StageOutcome 
 /// <see cref="State"/> is the execution after this call's commit, or null when the caller must
 /// not be shown it (a forbidden or unauthenticated command) or when no execution exists.
 /// On a duplicate of an admitted command, <see cref="State"/> is the execution as it is now,
-/// which may have moved on since the original decision.
+/// which may have moved on since the original decision. <see cref="IsRetryableConflict"/> means
+/// the command lost a revision race: nothing was written, the key is still free, and
+/// <see cref="State"/> is the current execution to retry against.
 /// </summary>
 public sealed record AdmissionResult(
     bool Accepted,
@@ -47,7 +49,11 @@ public sealed record AdmissionResult(
     string? RejectionCode,
     string Message,
     ExecutionState? State,
-    IReadOnlyList<StageTrace> Trace);
+    IReadOnlyList<StageTrace> Trace)
+{
+    public bool IsRetryableConflict =>
+        !Accepted && !Duplicate && Rule is "revision-mismatch" or "concurrent-modification";
+}
 
 /// <summary>
 /// Who may issue which action in which tenant. Grants are not inferred from being a known
@@ -106,6 +112,7 @@ public static class AdmissionActions
     public const string PublishArtifact = "artifact.publish";
     public const string ModelCall = "model.call";
     public const string RecordStep = "step.record";
+    public const string CompleteExecution = "execution.complete";
 }
 
 public enum AutonomyDecision

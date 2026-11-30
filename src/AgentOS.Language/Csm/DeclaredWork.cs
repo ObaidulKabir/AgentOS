@@ -1,3 +1,7 @@
+using AgentOS.Language.Diagnostics;
+using AgentOS.Language.Evaluation;
+using AgentOS.Language.Syntax;
+
 namespace AgentOS.Language.Csm;
 
 /// <summary>
@@ -58,12 +62,40 @@ public static class DeclaredWork
                 application.Name,
                 work.Name,
                 work.Assignee,
-                agent?.RoleInstructionSource ?? "",
+                InstructionText(agent?.RoleInstructionSource),
                 capability?.ReturnType.Name ?? "Text",
                 work.CapabilityId,
                 work.DependsOn,
                 work.ArgumentSources);
         }).ToList();
+    }
+
+    /// <summary>
+    /// The CSM keeps the role as CEL source (<c>'Don\'t guess.'</c>); the model needs its value.
+    /// A role that needs run-time bindings cannot be evaluated here and stays as source.
+    /// </summary>
+    private static string InstructionText(string? source)
+    {
+        if (string.IsNullOrEmpty(source))
+        {
+            return "";
+        }
+
+        var diagnostics = new DiagnosticBag();
+        var expr = new Parser(new Lexer(source, diagnostics).Tokenize(), diagnostics).ParseExpression();
+        if (diagnostics.HasErrors)
+        {
+            return source;
+        }
+
+        try
+        {
+            return Evaluator.Evaluate(expr, EvalContext.Empty) as string ?? source;
+        }
+        catch (EvaluationException)
+        {
+            return source;
+        }
     }
 
     private static List<DeclaredWorkItem> Order(List<DeclaredWorkItem> items)

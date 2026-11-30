@@ -6,25 +6,25 @@ namespace AgentOS.Cli.Tests;
 
 public class CliTests
 {
-    private static (int ExitCode, string Stdout, string Stderr) RunDirect(string[] args, IExecutionStore? store = null)
+    private static async Task<(int ExitCode, string Stdout, string Stderr)> RunDirect(string[] args, IExecutionStore? store = null)
     {
         var stdout = new StringWriter();
         var stderr = new StringWriter();
-        int exitCode = Cli.Run(args, stdout, stderr, store);
+        int exitCode = await Cli.RunAsync(args, stdout, stderr, store);
         return (exitCode, stdout.ToString(), stderr.ToString());
     }
 
     /// <summary>Writes <paramref name="source"/> to a temp .aol file and runs <c>aos &lt;extraArgs&gt; &lt;path&gt;</c>.</summary>
-    private static (int ExitCode, string Stdout, string Stderr) RunWithTempFile(string source, params string[] extraArgs) =>
+    private static Task<(int ExitCode, string Stdout, string Stderr)> RunWithTempFile(string source, params string[] extraArgs) =>
         RunWithTempFile(source, null, extraArgs);
 
-    private static (int ExitCode, string Stdout, string Stderr) RunWithTempFile(string source, IExecutionStore? store, params string[] extraArgs)
+    private static async Task<(int ExitCode, string Stdout, string Stderr)> RunWithTempFile(string source, IExecutionStore? store, params string[] extraArgs)
     {
         var path = Path.Combine(Path.GetTempPath(), $"aos-cli-test-{Guid.NewGuid():N}.aol");
         File.WriteAllText(path, source);
         try
         {
-            return RunDirect([..extraArgs, path], store);
+            return await RunDirect([..extraArgs, path], store);
         }
         finally
         {
@@ -47,82 +47,82 @@ public class CliTests
         """;
 
     [Fact]
-    public void NoArguments_PrintsUsageAndReturnsExitCode2()
+    public async Task NoArguments_PrintsUsageAndReturnsExitCode2()
     {
-        var (exitCode, _, stderr) = RunDirect([]);
+        var (exitCode, _, stderr) = await RunDirect([]);
         Assert.Equal(2, exitCode);
         Assert.Contains("Usage", stderr);
     }
 
     [Fact]
-    public void Help_PrintsUsageAndReturnsZero()
+    public async Task Help_PrintsUsageAndReturnsZero()
     {
-        var (exitCode, stdout, _) = RunDirect(["--help"]);
+        var (exitCode, stdout, _) = await RunDirect(["--help"]);
         Assert.Equal(0, exitCode);
         Assert.Contains("Usage", stdout);
     }
 
     [Fact]
-    public void UnknownCommand_ReturnsExitCode2()
+    public async Task UnknownCommand_ReturnsExitCode2()
     {
-        var (exitCode, _, stderr) = RunDirect(["frobnicate"]);
+        var (exitCode, _, stderr) = await RunDirect(["frobnicate"]);
         Assert.Equal(2, exitCode);
         Assert.Contains("unknown command", stderr);
     }
 
     [Fact]
-    public void Check_OnCleanModule_ReturnsZeroAndReportsNoDiagnostics()
+    public async Task Check_OnCleanModule_ReturnsZeroAndReportsNoDiagnostics()
     {
-        var (exitCode, stdout, _) = RunWithTempFile(CleanSource, "check");
+        var (exitCode, stdout, _) = await RunWithTempFile(CleanSource, "check");
         Assert.Equal(0, exitCode);
         Assert.Contains("no diagnostics", stdout);
     }
 
     [Fact]
-    public void Check_OnFileWithCheckerError_ReturnsOneAndPrintsDiagnosticWithCode()
+    public async Task Check_OnFileWithCheckerError_ReturnsOneAndPrintsDiagnosticWithCode()
     {
-        var (exitCode, stdout, _) = RunWithTempFile(SourceWithCheckerError, "check");
+        var (exitCode, stdout, _) = await RunWithTempFile(SourceWithCheckerError, "check");
         Assert.Equal(1, exitCode);
         Assert.Contains("AOL3001", stdout);
         Assert.Contains("error", stdout);
     }
 
     [Fact]
-    public void Check_OnMissingFile_ReturnsThreeAndPrintsToStderr()
+    public async Task Check_OnMissingFile_ReturnsThreeAndPrintsToStderr()
     {
-        var (exitCode, _, stderr) = RunDirect(["check", "/no/such/file.aol"]);
+        var (exitCode, _, stderr) = await RunDirect(["check", "/no/such/file.aol"]);
         Assert.Equal(3, exitCode);
         Assert.Contains("file not found", stderr);
     }
 
     [Fact]
-    public void Check_WithWrongArgumentCount_ReturnsExitCode2()
+    public async Task Check_WithWrongArgumentCount_ReturnsExitCode2()
     {
-        var (exitCode, _, _) = RunDirect(["check"]);
+        var (exitCode, _, _) = await RunDirect(["check"]);
         Assert.Equal(2, exitCode);
     }
 
     [Fact]
-    public void Fmt_PrintsCanonicalFormToStdout()
+    public async Task Fmt_PrintsCanonicalFormToStdout()
     {
-        var (exitCode, stdout, _) = RunWithTempFile("module   m\ntype   X{a:Int}", "fmt");
+        var (exitCode, stdout, _) = await RunWithTempFile("module   m\ntype   X{a:Int}", "fmt");
         Assert.Equal(0, exitCode);
         Assert.Equal("module m\n\ntype X {\n  a: Int\n}\n", stdout.Replace("\r\n", "\n"));
     }
 
     [Fact]
-    public void Fmt_OnFileThatDoesNotParse_ReturnsOneAndPrintsNothing()
+    public async Task Fmt_OnFileThatDoesNotParse_ReturnsOneAndPrintsNothing()
     {
-        var (exitCode, stdout, stderr) = RunWithTempFile("module m\ntype X { a: }", "fmt");
+        var (exitCode, stdout, stderr) = await RunWithTempFile("module m\ntype X { a: }", "fmt");
         Assert.Equal(1, exitCode);
         Assert.Empty(stdout);
         Assert.Contains("does not parse", stderr);
     }
 
     [Fact]
-    public void Test_RunsDeclaredTestsAndReportsPassFail()
+    public async Task Test_RunsDeclaredTestsAndReportsPassFail()
     {
-        var (exitCode, stdout, _) = RunWithTempFile(
+        var (exitCode, stdout, _) = await RunWithTempFile(
             "module m\ntest \"ok\" { expect 1 + 1 == 2 }\ntest \"bad\" { expect 1 == 2 }", "test");
         Assert.Equal(1, exitCode);
         Assert.Contains("[PASS] ok", stdout);
@@ -131,38 +131,38 @@ public class CliTests
     }
 
     [Fact]
-    public void Test_OnModuleWithNoTests_ReportsSoAndReturnsZero()
+    public async Task Test_OnModuleWithNoTests_ReportsSoAndReturnsZero()
     {
-        var (exitCode, stdout, _) = RunWithTempFile(CleanSource, "test");
+        var (exitCode, stdout, _) = await RunWithTempFile(CleanSource, "test");
         Assert.Equal(0, exitCode);
         Assert.Contains("no test declarations found", stdout);
     }
 
     [Fact]
-    public void Build_OnCleanModule_PrintsCanonicalJsonToStdout()
+    public async Task Build_OnCleanModule_PrintsCanonicalJsonToStdout()
     {
-        var (exitCode, stdout, _) = RunWithTempFile(CleanSource, "build");
+        var (exitCode, stdout, _) = await RunWithTempFile(CleanSource, "build");
         Assert.Equal(0, exitCode);
         Assert.Contains("\"ModuleName\":\"m\"", stdout);
         Assert.Contains("\"Kind\":\"type\"", stdout);
     }
 
     [Fact]
-    public void Build_OnFileWithCheckerError_DoesNotProduceOutputAndReturnsOne()
+    public async Task Build_OnFileWithCheckerError_DoesNotProduceOutputAndReturnsOne()
     {
-        var (exitCode, stdout, stderr) = RunWithTempFile(SourceWithCheckerError, "build");
+        var (exitCode, stdout, stderr) = await RunWithTempFile(SourceWithCheckerError, "build");
         Assert.Equal(1, exitCode);
         Assert.Empty(stdout);
         Assert.Contains("build failed", stderr);
     }
 
     [Fact]
-    public void Build_WithOutputFlag_WritesToFileInsteadOfStdout()
+    public async Task Build_WithOutputFlag_WritesToFileInsteadOfStdout()
     {
         var outPath = Path.Combine(Path.GetTempPath(), $"aos-cli-test-out-{Guid.NewGuid():N}.json");
         try
         {
-            var (exitCode, stdout, stderr) = RunWithTempFile(CleanSource, "build", "-o", outPath);
+            var (exitCode, stdout, stderr) = await RunWithTempFile(CleanSource, "build", "-o", outPath);
             Assert.Equal(0, exitCode);
             Assert.Empty(stdout);
             Assert.True(File.Exists(outPath));
@@ -176,7 +176,7 @@ public class CliTests
     }
 
     [Fact]
-    public void RunLocal_PublishesTheRecordedModelResponse()
+    public async Task RunLocal_PublishesTheRecordedModelResponse()
     {
         var recording = Path.Combine(Path.GetTempPath(), $"aos-cli-test-rec-{Guid.NewGuid():N}.txt");
         File.WriteAllText(recording, "a short summary");
@@ -208,7 +208,7 @@ public class CliTests
         var store = new InMemoryExecutionStore();
         try
         {
-            var (exitCode, stdout, stderr) = RunWithTempFile(
+            var (exitCode, stdout, stderr) = await RunWithTempFile(
                 source, store, "run", "--local", "--offering", "pinned-1", "--input", "hello world", "--recording", recording);
             Assert.Equal(0, exitCode);
             Assert.Contains("offering pinned-1", stdout);
@@ -221,6 +221,7 @@ public class CliTests
             Assert.Contains("event 4 ModelCall.Completed", stdout);
             Assert.Contains("event 5 Artifact.Published", stdout);
             Assert.Contains("event 6 Step.Completed", stdout);
+            Assert.Contains("event 7 Execution.Completed", stdout);
         }
         finally
         {
@@ -229,7 +230,7 @@ public class CliTests
     }
 
     [Fact]
-    public void RunLocal_SameExecutionReusesTheJournaledResponse()
+    public async Task RunLocal_SameExecutionReusesTheJournaledResponse()
     {
         var recording = Path.Combine(Path.GetTempPath(), $"aos-cli-test-rec-{Guid.NewGuid():N}.txt");
         File.WriteAllText(recording, "a short summary");
@@ -262,20 +263,20 @@ public class CliTests
         var execution = Guid.NewGuid().ToString("n");
         try
         {
-            var first = RunWithTempFile(
+            var first = await RunWithTempFile(
                 source, store, "run", "--local", "--execution", execution, "--offering", "pinned-1", "--input", "hello world", "--recording", recording);
             Assert.Equal(0, first.ExitCode);
             Assert.Contains("a short summary", first.Stdout);
 
             File.WriteAllText(recording, "a different summary");
-            var second = RunWithTempFile(
+            var second = await RunWithTempFile(
                 source, store, "run", "--local", "--execution", execution, "--offering", "pinned-1", "--input", "hello world", "--recording", recording);
             Assert.Equal(0, second.ExitCode);
             Assert.Contains("a short summary", second.Stdout);
             Assert.DoesNotContain("a different summary", second.Stdout);
-            Assert.Contains("event 6 Step.Completed", second.Stdout);
-            Assert.DoesNotContain("event 7", second.Stdout);
-            Assert.Equal(6, store.ExecutionEvents(new ExecutionId(execution)).Count);
+            Assert.Contains("event 7 Execution.Completed", second.Stdout);
+            Assert.DoesNotContain("event 8", second.Stdout);
+            Assert.Equal(7, (await store.ExecutionEventsAsync(new ExecutionId(execution))).Count);
         }
         finally
         {
@@ -284,7 +285,7 @@ public class CliTests
     }
 
     [Fact]
-    public void RunLocal_PolicyDenyStopsThePublish()
+    public async Task RunLocal_PolicyDenyStopsThePublish()
     {
         var recording = Path.Combine(Path.GetTempPath(), $"aos-cli-test-rec-{Guid.NewGuid():N}.txt");
         File.WriteAllText(recording, "a short summary");
@@ -319,7 +320,7 @@ public class CliTests
             """;
         try
         {
-            var (exitCode, stdout, stderr) = RunWithTempFile(
+            var (exitCode, stdout, stderr) = await RunWithTempFile(
                 source, "run", "--local", "--offering", "pinned-1", "--input", "hello world", "--recording", recording);
             Assert.Equal(1, exitCode);
             Assert.Contains("Policy denies this action.", stderr);
@@ -332,7 +333,89 @@ public class CliTests
     }
 
     [Fact]
-    public void RunLocal_ModelCallBudgetStopsTheSecondCall()
+    public async Task RunLocal_AQualifiedAllowDoesNotBecomeABroadAllow()
+    {
+        // 'allow call WebSearch' allows less than 'allow call'. The kernel cannot check the
+        // qualifier yet, so the rule must not be installed as 'allow call' (ADR-0005: never widen).
+        var recording = Path.Combine(Path.GetTempPath(), $"aos-cli-test-rec-{Guid.NewGuid():N}.txt");
+        File.WriteAllText(recording, "a short summary");
+        const string source = """
+            module demo.summarize
+
+            capability Summarize(text: Text) -> Text { effects none }
+
+            agent Summarizer {
+              role "You summarize the input."
+              provides Summarize
+              autonomy {
+                allow call WebSearch
+                allow publish
+              }
+            }
+
+            application SummarizeOnce {
+              input text: Text
+              objective Produce achievement {
+                work summarize = Summarize(text) by Summarizer
+              }
+            }
+            """;
+        try
+        {
+            var (exitCode, stdout, stderr) = await RunWithTempFile(
+                source, "run", "--local", "--offering", "pinned-1", "--input", "hello world", "--recording", recording);
+            Assert.Equal(1, exitCode);
+            Assert.Contains("The agent has no allow rule for this action.", stderr);
+            Assert.Empty(stdout);
+        }
+        finally
+        {
+            if (File.Exists(recording)) File.Delete(recording);
+        }
+    }
+
+    [Fact]
+    public async Task RunLocal_WarnsAboutBudgetLimitsItDoesNotEnforce()
+    {
+        var recording = Path.Combine(Path.GetTempPath(), $"aos-cli-test-rec-{Guid.NewGuid():N}.txt");
+        File.WriteAllText(recording, "a short summary");
+        const string source = """
+            module demo.summarize
+
+            capability Summarize(text: Text) -> Text { effects none }
+
+            agent Summarizer {
+              role "You summarize the input."
+              provides Summarize
+              autonomy {
+                allow call
+                allow publish
+              }
+            }
+
+            application SummarizeOnce {
+              input text: Text
+              budget { money <= 10 USD }
+              objective Produce achievement {
+                work summarize = Summarize(text) by Summarizer
+              }
+            }
+            """;
+        try
+        {
+            var (exitCode, _, stderr) = await RunWithTempFile(
+                source, "run", "--local", "--offering", "pinned-1", "--input", "hello world", "--recording", recording);
+            Assert.Equal(0, exitCode);
+            Assert.Contains("warning: budget limit 'money <= 10 USD' is not enforced by run --local", stderr);
+        }
+        finally
+        {
+            if (File.Exists(recording)) File.Delete(recording);
+        }
+    }
+
+    [Fact]
+    public async Task RunLocal_ModelCallBudgetStopsTheSecondCall()
     {
         var recording = Path.Combine(Path.GetTempPath(), $"aos-cli-test-rec-{Guid.NewGuid():N}.txt");
         File.WriteAllText(recording, "a short summary");
@@ -365,7 +448,7 @@ public class CliTests
             """;
         try
         {
-            var (exitCode, stdout, stderr) = RunWithTempFile(
+            var (exitCode, stdout, stderr) = await RunWithTempFile(
                 source, "run", "--local", "--offering", "pinned-1", "--input", "hello world", "--recording", recording);
             Assert.Equal(1, exitCode);
             Assert.Contains("The model-call budget is exhausted.", stderr);
