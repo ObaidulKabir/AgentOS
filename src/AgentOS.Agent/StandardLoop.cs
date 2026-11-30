@@ -15,14 +15,19 @@ public sealed record WorkStep(
     string ArtifactType,
     string PinnedOfferingId);
 
-/// <summary><see cref="State"/> is the execution after this run's last admitted command.</summary>
+/// <summary>
+/// <see cref="State"/> is the execution after this run's last admitted command.
+/// <see cref="Rejection"/> is the admission decision that stopped the run, when a command was
+/// refused; it is null when the run stopped for another reason, such as a failed model call.
+/// </summary>
 public sealed record LocalRunResult(
     bool Completed,
     AdmissionResult Start,
     AdmissionResult? Publish,
     InferenceResponse? Inference,
     string? Failure,
-    ExecutionState? State = null);
+    ExecutionState? State = null,
+    AdmissionResult? Rejection = null);
 
 /// <summary>
 /// The T0 reasoning loop for one work item. It admits a step, journals the model call before
@@ -69,7 +74,7 @@ public sealed class StandardLoop
 
         if (!start.Accepted || start.State is null)
         {
-            return new LocalRunResult(false, start, null, null, start.Message);
+            return new LocalRunResult(false, start, null, null, start.Message, Rejection: start);
         }
 
         var state = start.State;
@@ -85,6 +90,12 @@ public sealed class StandardLoop
             return new LocalRunResult(true, start, null, new InferenceResponse(done.OfferingId, done.Content), null, state);
         }
 
+        if (state.Phase.IsTerminal())
+        {
+            // Nothing can change a finished execution, so send nothing rather than collect rejections.
+            return new LocalRunResult(false, start, null, null, $"The execution is {state.Phase}.", state);
+        }
+
         if (journalStep is null)
         {
             var opened = await SubmitAsync(tenant, issuer, executionId, correlationId,
@@ -96,7 +107,7 @@ public sealed class StandardLoop
                 cancellationToken).ConfigureAwait(false);
             if (!opened.Accepted || opened.State is null)
             {
-                return new LocalRunResult(false, start, null, null, opened.Message);
+                return new LocalRunResult(false, start, null, null, opened.Message, Rejection: opened);
             }
 
             state = opened.State;
@@ -130,7 +141,7 @@ public sealed class StandardLoop
                 cancellationToken).ConfigureAwait(false);
             if (!publish.Accepted || publish.State is null)
             {
-                return new LocalRunResult(false, start, publish, inference, publish.Message);
+                return new LocalRunResult(false, start, publish, inference, publish.Message, Rejection: publish);
             }
 
             state = publish.State;
@@ -144,7 +155,9 @@ public sealed class StandardLoop
             revision: state.Revision,
             payload: new CompleteStepPayload(step.WorkItemName),
             cancellationToken).ConfigureAwait(false);
-        return new LocalRunResult(closed.Accepted, start, publish, inference, closed.Accepted ? null : closed.Message, closed.State);
+        return closed.Accepted
+            ? new LocalRunResult(true, start, publish, inference, null, closed.State)
+            : new LocalRunResult(false, start, publish, inference, closed.Message, closed.State, closed);
     }
 
     private async Task<(ExecutionState? State, InferenceResponse? Response, LocalRunResult? Failed)> CallModelAsync(
@@ -170,7 +183,7 @@ public sealed class StandardLoop
                 cancellationToken).ConfigureAwait(false);
             if (!begun.Accepted || begun.State is null)
             {
-                return (null, null, new LocalRunResult(false, start, null, null, begun.Message));
+                return (null, null, new LocalRunResult(false, start, null, null, begun.Message, Rejection: begun));
             }
 
             state = begun.State;
@@ -212,7 +225,7 @@ public sealed class StandardLoop
             cancellationToken).ConfigureAwait(false);
         if (!completed.Accepted || completed.State is null)
         {
-            return (null, null, new LocalRunResult(false, start, null, inference, completed.Message));
+            return (null, null, new LocalRunResult(false, start, null, inference, completed.Message, Rejection: completed));
         }
 
         return (completed.State, inference, null);

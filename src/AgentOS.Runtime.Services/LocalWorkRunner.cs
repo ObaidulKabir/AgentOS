@@ -47,7 +47,9 @@ public sealed class LocalWorkRunner
     /// earlier item receives that item's artifact as its input. A completed item is not run
     /// again (ADR-0014). The plan must list every dependency before the items that need it.
     /// The result is the first failure in plan order, or the last item's result once the
-    /// execution is completed.
+    /// execution is completed. When that failure is a governance rejection the execution can
+    /// never finish, so it is failed; any other failure, such as a model call that did not
+    /// return, leaves it running for a later run to resume.
     /// </summary>
     public async Task<LocalRunResult> RunPlanAsync(
         TenantId tenant,
@@ -85,35 +87,52 @@ public sealed class LocalWorkRunner
                 cancellationToken);
         }
 
-        var results = await Task.WhenAll(runs.Values).ConfigureAwait(false);
-        foreach (var item in plan)
+        var results = await Task.WhenAll(plan.Select(item => runs[item.WorkItemName])).ConfigureAwait(false);
+        var revision = results.Max(result => result.State?.Revision ?? 0);
+        var byItem = plan.Select((item, index) => (item.WorkItemName, Result: results[index])).ToArray();
+
+        // A refusal anywhere means the execution can never finish, whatever else failed first.
+        var refused = byItem.FirstOrDefault(entry => entry.Result.Rejection is { IsGovernanceRejection: true });
+        if (refused.Result is { Rejection: { } rejection })
         {
-            var result = await runs[item.WorkItemName].ConfigureAwait(false);
-            if (!result.Completed)
-            {
-                return result;
-            }
+            var failed = await _sender.SendAsync(ExecutionCommand(
+                tenant, issuer, executionId, correlationId, "fail", CommandTypes.FailExecution, revision,
+                new FailExecutionPayload($"Work item '{refused.WorkItemName}' was refused at {rejection.DecidingStage} ({rejection.Rule}): {rejection.Message}")),
+                cancellationToken).ConfigureAwait(false);
+            return failed.Accepted ? refused.Result with { State = failed.State } : refused.Result;
         }
 
-        var last = await runs[plan[^1].WorkItemName].ConfigureAwait(false);
-        var completed = await _sender.SendAsync(new CommandEnvelope(
-            new CommandId("complete-execution-" + executionId.Value),
-            "complete:execution:" + executionId.Value,
-            CommandTypes.CompleteExecution,
-            TypeVersion: 1,
-            new SubjectRef(SubjectKinds.Execution, executionId.Value),
-            results.Max(result => result.State?.Revision ?? 0),
-            issuer,
-            tenant,
-            executionId,
-            correlationId,
-            null,
+        var firstFailure = byItem.FirstOrDefault(entry => !entry.Result.Completed);
+        if (firstFailure.Result is not null)
+        {
+            return firstFailure.Result;
+        }
+
+        var last = results[^1];
+        var completed = await _sender.SendAsync(ExecutionCommand(
+            tenant, issuer, executionId, correlationId, "complete", CommandTypes.CompleteExecution, revision,
             new CompleteExecutionPayload()), cancellationToken).ConfigureAwait(false);
 
         return completed.Accepted
             ? last with { State = completed.State }
-            : last with { Completed = false, Failure = completed.Message, State = completed.State };
+            : last with { Completed = false, Failure = completed.Message, State = completed.State, Rejection = completed };
     }
+
+    private static CommandEnvelope ExecutionCommand(
+        TenantId tenant, Principal issuer, ExecutionId executionId, CorrelationId correlationId,
+        string action, string type, long revision, CommandPayload payload) => new(
+        new CommandId(action + "-execution-" + executionId.Value),
+        action + ":execution:" + executionId.Value,
+        type,
+        TypeVersion: 1,
+        new SubjectRef(SubjectKinds.Execution, executionId.Value),
+        revision,
+        issuer,
+        tenant,
+        executionId,
+        correlationId,
+        null,
+        payload);
 
     private async Task<LocalRunResult> RunWhenReadyAsync(
         TenantId tenant,

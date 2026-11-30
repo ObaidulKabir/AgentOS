@@ -318,13 +318,16 @@ public class CliTests
               }
             }
             """;
+        var store = new InMemoryExecutionStore();
         try
         {
             var (exitCode, stdout, stderr) = await RunWithTempFile(
-                source, "run", "--local", "--offering", "pinned-1", "--input", "hello world", "--recording", recording);
+                source, store, "run", "--local", "--execution", "denied", "--offering", "pinned-1", "--input", "hello world", "--recording", recording);
             Assert.Equal(1, exitCode);
             Assert.Contains("Policy denies this action.", stderr);
+            Assert.Contains("execution denied failed and cannot be resumed", stderr);
             Assert.Empty(stdout);
+            Assert.Equal(ExecutionPhase.Failed, (await store.FindExecutionAsync(new ExecutionId("denied")))!.Phase);
         }
         finally
         {

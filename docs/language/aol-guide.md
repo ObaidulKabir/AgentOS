@@ -88,12 +88,16 @@ dotnet run --project src/AgentOS.Cli -- run --local summarize.aol --offering pin
 
 ```text
 aos: run failed — The agent's autonomy denies this action.
+aos: execution demo-deny failed and cannot be resumed
 ```
+
+A refusal ends the execution with `Execution.Failed`, whose payload names the work item, the stage and the rule. The decision is remembered, so running the same execution again would only be refused again; a model call that fails, by contrast, leaves the execution running for a later run to resume.
 
 Leave the `autonomy` block out entirely and the call is denied before it starts:
 
 ```text
 aos: run failed — The agent has no allow rule for this action.
+aos: execution demo-deny failed and cannot be resumed
 ```
 
 A policy is checked after autonomy, and it applies to every command. `deny` wins over `allow`. This application allows the agent to publish, then the policy refuses it:
@@ -202,7 +206,7 @@ event 6 Step.Completed
 event 7 Execution.Completed
 ```
 
-`Execution.Started` opens the execution. `Step.Started` opens the one step for `summarize`. `ModelCall.IntentRecorded` is written before the recorded response is used. `ModelCall.Completed` stores that response. `Artifact.Published` is the work item's output. `Step.Completed` closes the step, and only after the artifact is there. `Execution.Completed` ends the execution once no step or model call is open; after it, no command changes the execution.
+`Execution.Started` opens the execution. `Step.Started` opens the one step for `summarize`. `ModelCall.IntentRecorded` is written before the recorded response is used. `ModelCall.Completed` stores that response. `Artifact.Published` is the work item's output. `Step.Completed` closes the step, and only after the artifact is there. `Execution.Completed` ends the execution once no step or model call is open; after it, no command changes the execution's phase, journals or artifacts.
 
 An objective can declare several work items. Each one starts as soon as the items it depends on have published, even when a later item is written first, and items that do not depend on each other run at the same time. The item that passes `gather.output` receives the artifact `gather` published:
 

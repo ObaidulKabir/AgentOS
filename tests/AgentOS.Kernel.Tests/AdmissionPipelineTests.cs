@@ -157,6 +157,39 @@ public class AdmissionPipelineTests
     }
 
     [Fact]
+    public async Task FailExecutionEndsTheExecutionEvenWithAnOpenStep()
+    {
+        var (pipeline, store) = Harness();
+        await pipeline.SubmitAsync(Start());
+        var id = new ExecutionId("exec-1");
+        var opened = await pipeline.SubmitAsync(StepCommand(CommandTypes.BeginStep, "step", 1, new BeginStepPayload("summarize", 1)));
+
+        var failed = await pipeline.SubmitAsync(StepCommand(CommandTypes.FailExecution, "fail", opened.State!.Revision, new FailExecutionPayload("refused")));
+
+        Assert.True(failed.Accepted, failed.Message);
+        Assert.Equal(ExecutionPhase.Failed, failed.State!.Phase);
+        Assert.Null(Assert.Single(failed.State.Steps).Outcome);
+        var last = (await store.ExecutionEventsAsync(id))[^1];
+        Assert.Equal(EventTypes.ExecutionFailed, last.Type);
+        Assert.Contains("refused", last.PayloadJson, StringComparison.Ordinal);
+
+        var complete = await pipeline.SubmitAsync(StepCommand(CommandTypes.CompleteExecution, "done", failed.State.Revision, new CompleteExecutionPayload()));
+        Assert.Equal("phase-disallows", complete.Rule);
+    }
+
+    [Fact]
+    public async Task FailExecutionNeedsAReason()
+    {
+        var (pipeline, _) = Harness();
+        await pipeline.SubmitAsync(Start());
+
+        var result = await pipeline.SubmitAsync(StepCommand(CommandTypes.FailExecution, "fail", 1, new FailExecutionPayload(" ")));
+
+        Assert.Equal(AdmissionStage.Envelope, result.DecidingStage);
+        Assert.Equal("reason", result.Rule);
+    }
+
+    [Fact]
     public async Task CompleteExecutionWaitsForOpenStepsAndModelCalls()
     {
         var (pipeline, _) = Harness();
@@ -656,6 +689,7 @@ public class AdmissionPipelineTests
             new Grant(Acme, Operator.Id, AdmissionActions.ModelCall),
             new Grant(Acme, Operator.Id, AdmissionActions.RecordStep),
             new Grant(Acme, Operator.Id, AdmissionActions.CompleteExecution),
+            new Grant(Acme, Operator.Id, AdmissionActions.FailExecution),
         ],
         modelCalls: modelCalls);
 

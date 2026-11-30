@@ -135,9 +135,9 @@ public static class ExecutionApi
     /// Server-sent events for one execution, in sequence order. <paramref name="after"/>, or the
     /// Last-Event-ID header when the query is omitted, is the last sequence the caller already has.
     /// Events at or below that sequence are not sent again. The connection then stays open, sends
-    /// events that commit later, and closes after the event that ends the execution (completed or
-    /// cancelled), so a caller can await the outcome. Rejections recorded after that stay readable
-    /// from <c>/events</c>.
+    /// events that commit later, and closes after the event that ends the execution (completed,
+    /// failed or cancelled), so a caller can await the outcome. Rejections recorded after that stay
+    /// readable from <c>/events</c>.
     /// </summary>
     private static async Task StreamEventsAsync(HttpContext context, string id, long? after, IExecutionStore store, CancellationToken cancellation)
     {
@@ -186,7 +186,7 @@ public static class ExecutionApi
                     position = item.Sequence;
                 }
 
-                if (state.Phase is ExecutionPhase.Completed or ExecutionPhase.Cancelled)
+                if (state.Phase.IsTerminal())
                 {
                     break;
                 }

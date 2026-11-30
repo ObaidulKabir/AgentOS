@@ -262,6 +262,7 @@ A review of the M1/M2 runtime and its seam with the language, against the locked
 **Added**
 
 - **Execution completion.** `CompleteExecution` → `Execution.Completed` and a terminal `Completed` phase (Domain Model §12.1), admitted only when no step or model call is open. The SSE stream closes after a terminal event, so a caller can await an execution.
+- **Execution failure.** `FailExecution` → `Execution.Failed` and a terminal `Failed` phase (Domain Model §12.1, Active → Failed). The runner fails an execution when governance (authentication, permission, autonomy, policy or budget) refuses any of its work items: that decision is remembered under its key, so the execution could never finish and used to stay running forever. The event names the work item, stage and rule. A failed model call does not fail the execution, so a later run resumes it. A run against a finished execution sends no commands.
 - **Async I/O end to end.** The store port, admission, the inference gateway, the agent loop, the REST API and the CLI are asynchronous and cancellable; the PostgreSQL store uses Npgsql's async API.
 - **Parallel work.** `RunPlanAsync` starts each work item as soon as the items it depends on have published, so independent items run concurrently. A command that loses a revision race is re-sent at the current revision by `CommandSender`; admission re-checks every work-item rule on each attempt, so retries cannot duplicate an effect, and tests show the model-call budget cannot be overspent under contention. `aos test` evaluates test declarations in parallel and reports them in declaration order.
 
@@ -273,7 +274,7 @@ A review of the M1/M2 runtime and its seam with the language, against the locked
 | The admission catalog is global per pipeline, not scoped per application or deployment | Two applications on one host would share policy |
 | The action vocabulary (`call`, `publish`, `step`) is the kernel's; AOL's own actions (`spend`, `delegate`, `message`, `split`, `tools`) have no mapping | Most declared autonomy is not enforceable yet; needs an ADR |
 | Only the model-call count is budgeted; no money, tokens or time, and no reserve/commit | MVP item 8 |
-| Failures are not recorded: a failed model call leaves an open step and there is no `Execution.Failed` | The trace does not show why an execution stopped |
+| A model call that keeps failing leaves the execution running with an open step; nothing gives up after a limit | Needs a retry budget and timers (M3) before such an execution is failed automatically |
 | PostgreSQL commits serialize on the lease row | Correct for one node, and tenant-rejection sequencing relies on it; revisit with multi-node leases |
 | The SSE stream polls the store every 20 ms | Should be fed by the outbox and event fabric (W2) |
 | A work item gets one text input; a capability with several arguments sees only the first dependency's artifact | Data flow beyond chains is lossy |

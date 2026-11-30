@@ -32,10 +32,19 @@ public sealed record ExecutionState(
     IReadOnlyList<ModelCallJournal> ModelCalls,
     IReadOnlyList<StepJournal> Steps);
 
-/// <summary>Completed and Cancelled are terminal (Domain Model §12.1): no later command changes the execution.</summary>
+/// <summary>
+/// Completed, Failed and Cancelled are terminal (Domain Model §12.1): no later command changes
+/// the phase, the journals or the artifacts.
+/// </summary>
 public enum ExecutionPhase
 {
     Running,
     Cancelled,
     Completed,
+    Failed,
+}
+
+public static class ExecutionPhases
+{
+    public static bool IsTerminal(this ExecutionPhase phase) => phase != ExecutionPhase.Running;
 }

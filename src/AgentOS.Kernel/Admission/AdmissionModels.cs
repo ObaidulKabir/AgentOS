@@ -53,6 +53,14 @@ public sealed record AdmissionResult(
 {
     public bool IsRetryableConflict =>
         !Accepted && !Duplicate && Rule is "revision-mismatch" or "concurrent-modification";
+
+    /// <summary>
+    /// A governance stage (who may do what) refused the command. The decision is remembered
+    /// under its key, so re-sending the command returns it again: work that needs it cannot finish.
+    /// </summary>
+    public bool IsGovernanceRejection =>
+        !Accepted && DecidingStage is AdmissionStage.Authentication or AdmissionStage.Permission
+            or AdmissionStage.Autonomy or AdmissionStage.Policy or AdmissionStage.Budget;
 }
 
 /// <summary>
@@ -113,6 +121,7 @@ public static class AdmissionActions
     public const string ModelCall = "model.call";
     public const string RecordStep = "step.record";
     public const string CompleteExecution = "execution.complete";
+    public const string FailExecution = "execution.fail";
 }
 
 public enum AutonomyDecision

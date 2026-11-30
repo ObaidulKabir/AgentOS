@@ -30,6 +30,7 @@ public static class CommandTypes
     public const string BeginStep = "BeginStep";
     public const string CompleteStep = "CompleteStep";
     public const string CompleteExecution = "CompleteExecution";
+    public const string FailExecution = "FailExecution";
 }
 
 public static class EventTypes
@@ -37,6 +38,7 @@ public static class EventTypes
     public const string ExecutionStarted = "Execution.Started";
     public const string ExecutionCancelled = "Execution.Cancelled";
     public const string ExecutionCompleted = "Execution.Completed";
+    public const string ExecutionFailed = "Execution.Failed";
     public const string ArtifactPublished = "Artifact.Published";
     public const string ModelCallIntentRecorded = "ModelCall.IntentRecorded";
     public const string ModelCallCompleted = "ModelCall.Completed";
@@ -72,6 +74,12 @@ public sealed record CompleteStepPayload(string WorkItemName) : CommandPayload;
 
 /// <summary>Ends a running execution whose work is done. Admission refuses it while a step or model call is open.</summary>
 public sealed record CompleteExecutionPayload : CommandPayload;
+
+/// <summary>
+/// Ends a running execution that cannot finish, for example because governance rejected one of
+/// its work items (Domain Model §12.1, Active → Failed). Open steps stay open in the journal.
+/// </summary>
+public sealed record FailExecutionPayload(string Reason) : CommandPayload;
 
 /// <summary>
 /// A request to change authoritative state (Domain Model §12.4). Carrying one of these does not

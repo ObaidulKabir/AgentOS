@@ -255,6 +255,13 @@ public sealed class AdmissionPipeline
                 EventFor(command, EventTypes.ExecutionCompleted, "{}"),
                 ExecutionPhase.Completed,
                 command.ExpectedRevision ?? throw new InvalidOperationException("State stage requires a revision.")),
+            FailExecutionPayload fail => new ApplyTransitionCommit(
+                command.Tenant,
+                command.ExecutionId,
+                record,
+                EventFor(command, EventTypes.ExecutionFailed, JsonSerializer.Serialize(new { reason = fail.Reason })),
+                ExecutionPhase.Failed,
+                command.ExpectedRevision ?? throw new InvalidOperationException("State stage requires a revision.")),
             _ => throw new InvalidOperationException("Envelope stage should have rejected this payload."),
         };
 
@@ -371,6 +378,8 @@ public sealed class AdmissionPipeline
             case CommandTypes.CompleteExecution when command.Payload is CompleteExecutionPayload:
                 problem = default;
                 return true;
+            case CommandTypes.FailExecution when command.Payload is FailExecutionPayload fail:
+                return CheckText(fail.Reason, "reason", "Failure reason", MaxReasonLength, out problem);
             case CommandTypes.PublishArtifact when command.Payload is PublishArtifactPayload publish:
                 return CheckText(publish.WorkItemName, "work-item-name", "Work item name", MaxNameLength, out problem)
                     && CheckText(publish.ArtifactType, "artifact-type", "Artifact type", MaxNameLength, out problem)
@@ -384,6 +393,7 @@ public sealed class AdmissionPipeline
             case CommandTypes.CompleteStep:
             case CommandTypes.PublishArtifact:
             case CommandTypes.CompleteExecution:
+            case CommandTypes.FailExecution:
                 problem = new CheckProblem("payload-type-mismatch", "Payload does not match the command type.");
                 return false;
             default:
@@ -543,6 +553,18 @@ public sealed class AdmissionPipeline
             case CompleteExecutionPayload when visible.ModelCalls.Any(c => c.Content is null):
                 problem = new CheckProblem("model-call-open", "An execution completes only after every model call has a response.");
                 return false;
+            case FailExecutionPayload when visible is null:
+                problem = new CheckProblem("execution-missing", "Execution does not exist.");
+                return false;
+            case FailExecutionPayload when visible.Phase != ExecutionPhase.Running:
+                problem = new CheckProblem("phase-disallows", "Execution is not running.");
+                return false;
+            case FailExecutionPayload when command.ExpectedRevision is null:
+                problem = new CheckProblem("revision-required", "FailExecution requires the expected revision.");
+                return false;
+            case FailExecutionPayload when command.ExpectedRevision != visible.Revision:
+                problem = new CheckProblem("revision-mismatch", "Expected revision does not match the execution.");
+                return false;
             default:
                 problem = default;
                 return true;
@@ -682,6 +704,7 @@ public sealed class AdmissionPipeline
         CommandTypes.StartExecution => "start",
         CommandTypes.CancelExecution => "cancel",
         CommandTypes.CompleteExecution => "complete",
+        CommandTypes.FailExecution => "fail",
         _ => type,
     };
 
@@ -695,6 +718,7 @@ public sealed class AdmissionPipeline
         CommandTypes.BeginStep => AdmissionActions.RecordStep,
         CommandTypes.CompleteStep => AdmissionActions.RecordStep,
         CommandTypes.CompleteExecution => AdmissionActions.CompleteExecution,
+        CommandTypes.FailExecution => AdmissionActions.FailExecution,
         _ => type,
     };
 

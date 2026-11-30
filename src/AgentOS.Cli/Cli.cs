@@ -274,6 +274,7 @@ public static class Cli
             new(tenant, issuer.Id, AdmissionActions.ModelCall),
             new(tenant, issuer.Id, AdmissionActions.RecordStep),
             new(tenant, issuer.Id, AdmissionActions.CompleteExecution),
+            new(tenant, issuer.Id, AdmissionActions.FailExecution),
         };
         var autonomy = new List<AutonomyConstraint>();
         var policies = new List<PolicyConstraint>();
@@ -393,6 +394,11 @@ public static class Cli
         if (!result.Completed || state is null)
         {
             stderr.WriteLine($"aos: run failed — {result.Failure}");
+            if (state?.Phase == ExecutionPhase.Failed)
+            {
+                stderr.WriteLine($"aos: execution {executionId.Value} failed and cannot be resumed");
+            }
+
             return 1;
         }
 

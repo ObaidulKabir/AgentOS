@@ -419,6 +419,117 @@ public class LocalWorkRunnerTests
         Assert.Single((await store.FindExecutionAsync(executionId))!.ModelCalls);
     }
 
+    [Fact]
+    public async Task AGovernanceRefusalFailsTheExecution()
+    {
+        var plan = Plan(Source);
+        var (runner, store) = GovernedRunner(new RecordingGateway(), new PolicyConstraint("publish", AutonomyVerdict.Deny));
+        var executionId = new ExecutionId("exec-refused");
+
+        var result = await runner.RunPlanAsync(Tenant, Issuer, executionId, new CorrelationId("corr"), Planned(plan), "x");
+
+        Assert.False(result.Completed);
+        Assert.Equal("Policy denies this action.", result.Failure);
+        Assert.Equal(ExecutionPhase.Failed, result.State!.Phase);
+        var events = await store.ExecutionEventsAsync(executionId);
+        Assert.Equal(EventTypes.ExecutionFailed, events[^1].Type);
+        Assert.Contains("summarize", events[^1].PayloadJson, StringComparison.Ordinal);
+        Assert.Contains("policy-deny", events[^1].PayloadJson, StringComparison.Ordinal);
+
+        var again = await runner.RunPlanAsync(Tenant, Issuer, executionId, new CorrelationId("corr"), Planned(plan), "x");
+
+        Assert.False(again.Completed);
+        Assert.Equal("The execution is Failed.", again.Failure);
+        Assert.Equal(events.Count, (await store.ExecutionEventsAsync(executionId)).Count);
+    }
+
+    [Fact]
+    public async Task AFailedModelCallLeavesTheExecutionRunningForALaterRun()
+    {
+        var plan = Plan(Source);
+        var (failing, store) = GovernedRunner(new FailingGateway("summarize"));
+        var executionId = new ExecutionId("exec-transient");
+
+        var first = await failing.RunPlanAsync(Tenant, Issuer, executionId, new CorrelationId("corr"), Planned(plan), "x");
+
+        Assert.False(first.Completed);
+        Assert.Equal(ExecutionPhase.Running, (await store.FindExecutionAsync(executionId))!.Phase);
+        Assert.DoesNotContain(await store.ExecutionEventsAsync(executionId), e => e.Type == EventTypes.ExecutionFailed);
+
+        var (healthy, _) = GovernedRunner(new RecordingGateway(), store: store);
+        var resumed = await healthy.RunPlanAsync(Tenant, Issuer, executionId, new CorrelationId("corr"), Planned(plan), "x");
+
+        Assert.True(resumed.Completed, resumed.Failure);
+        Assert.Equal(ExecutionPhase.Completed, resumed.State!.Phase);
+    }
+
+    [Fact]
+    public async Task ARefusalFailsTheExecutionEvenWhenAnotherItemFailedFirst()
+    {
+        // 'left' fails for a reason a later run can fix; 'right' is refused, which no run can fix.
+        var plan = Plan("""
+            module demo.fan
+            capability Look(topic: Text) -> Text { effects none }
+            agent Ag { role "r" provides Look }
+            agent Denied { role "d" provides Look }
+            application Fan {
+              input topic: Text
+              objective Produce achievement {
+                work left = Look(topic) by Ag
+                work right = Look(topic) by Denied
+              }
+            }
+            """);
+        var (runner, store) = GovernedRunner(new FailingGateway("left"));
+        var executionId = new ExecutionId("exec-mixed");
+
+        var result = await runner.RunPlanAsync(Tenant, Issuer, executionId, new CorrelationId("corr"), Planned(plan), "x");
+
+        Assert.False(result.Completed);
+        Assert.Equal(ExecutionPhase.Failed, result.State!.Phase);
+        Assert.Equal("default-deny", result.Rejection!.Rule);
+        Assert.Contains("right", (await store.ExecutionEventsAsync(executionId))[^1].PayloadJson, StringComparison.Ordinal);
+    }
+
+    /// <summary>
+    /// Agents Summarizer and Ag may call and publish; Denied is known and granted but has no
+    /// autonomy, so its first model call is refused.
+    /// </summary>
+    private static (LocalWorkRunner Runner, InMemoryExecutionStore Store) GovernedRunner(
+        IInferenceGateway gateway, PolicyConstraint? policy = null, InMemoryExecutionStore? store = null)
+    {
+        store ??= new InMemoryExecutionStore();
+        var agents = new[] { "Summarizer", "Ag", "Denied" }.Select(name => new PrincipalId(name)).ToArray();
+        var grants = new List<Grant>
+        {
+            new(Tenant, Issuer.Id, AdmissionActions.StartExecution),
+            new(Tenant, Issuer.Id, AdmissionActions.RecordStep),
+            new(Tenant, Issuer.Id, AdmissionActions.CompleteExecution),
+            new(Tenant, Issuer.Id, AdmissionActions.FailExecution),
+        };
+        grants.AddRange(agents.SelectMany(agent => new[]
+        {
+            new Grant(Tenant, agent, AdmissionActions.ModelCall),
+            new Grant(Tenant, agent, AdmissionActions.PublishArtifact),
+        }));
+        var autonomy = agents.Where(agent => agent.Value != "Denied").SelectMany(agent => new[]
+        {
+            new AutonomyConstraint(agent, "call", AutonomyVerdict.Allow),
+            new AutonomyConstraint(agent, "publish", AutonomyVerdict.Allow),
+        });
+        var catalog = new AdmissionCatalog([Issuer.Id, .. agents], grants, autonomy, policy is null ? null : [policy]);
+        return (new LocalWorkRunner(new AdmissionPipeline(store, catalog), gateway), store);
+    }
+
+    /// <summary>Fails the model call for one work item, as an unreachable provider would; answers the rest.</summary>
+    private sealed class FailingGateway(string failFor) : IInferenceGateway
+    {
+        public Task<InferenceResponse> CompleteAsync(InferenceRequest request, CancellationToken cancellationToken = default) =>
+            request.WorkItemName == failFor
+                ? Task.FromException<InferenceResponse>(new InferenceException("The provider did not answer."))
+                : Task.FromResult(new InferenceResponse(request.OfferingId, "out:" + request.WorkItemName));
+    }
+
     private static CommandEnvelope Command(ExecutionId executionId, string key, string type, long? revision, CommandPayload payload) => new(
         new CommandId("cmd-" + key),
         key,
