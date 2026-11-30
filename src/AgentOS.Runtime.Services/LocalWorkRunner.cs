@@ -38,7 +38,7 @@ public sealed class LocalWorkRunner
 
     public Task<LocalRunResult> RunAsync(
         TenantId tenant, Principal issuer, ExecutionId executionId, CorrelationId correlationId, WorkStep step, CancellationToken cancellationToken = default) =>
-        _loop.RunAsync(tenant, issuer, executionId, correlationId, step, cancellationToken);
+        _loop.RunAsync(tenant, issuer, executionId, correlationId, step, cancellationToken: cancellationToken);
 
     /// <summary>
     /// Runs every work item of <paramref name="plan"/> on one execution, then completes the
@@ -49,7 +49,8 @@ public sealed class LocalWorkRunner
     /// The result is the first failure in plan order, or the last item's result once the
     /// execution is completed. When that failure is a governance rejection the execution can
     /// never finish, so it is failed; any other failure, such as a model call that did not
-    /// return, leaves it running for a later run to resume.
+    /// return, leaves it running for a later run to resume. <paramref name="opening"/> joins an
+    /// execution someone else started; by default the run starts it as <paramref name="issuer"/>.
     /// </summary>
     public async Task<LocalRunResult> RunPlanAsync(
         TenantId tenant,
@@ -58,6 +59,7 @@ public sealed class LocalWorkRunner
         CorrelationId correlationId,
         IReadOnlyList<PlannedWork> plan,
         string applicationInput,
+        ExecutionStart? opening = null,
         CancellationToken cancellationToken = default)
     {
         ArgumentNullException.ThrowIfNull(plan);
@@ -83,7 +85,7 @@ public sealed class LocalWorkRunner
 
             // Task.Run so a root item does not run to completion here before its siblings start.
             runs[item.WorkItemName] = Task.Run(
-                () => RunWhenReadyAsync(tenant, issuer, executionId, correlationId, item, dependencies, applicationInput, cancellationToken),
+                () => RunWhenReadyAsync(tenant, issuer, executionId, correlationId, item, dependencies, applicationInput, opening, cancellationToken),
                 cancellationToken);
         }
 
@@ -142,6 +144,7 @@ public sealed class LocalWorkRunner
         PlannedWork item,
         IReadOnlyList<(string Name, Task<LocalRunResult> Run)> dependencies,
         string applicationInput,
+        ExecutionStart? opening,
         CancellationToken cancellationToken)
     {
         var published = new Dictionary<string, string>(StringComparer.Ordinal);
@@ -169,6 +172,7 @@ public sealed class LocalWorkRunner
                 WorkInputs.For(item.ArgumentSources, item.DependsOn, applicationInput, published),
                 item.ArtifactType,
                 item.PinnedOfferingId),
+            opening,
             cancellationToken).ConfigureAwait(false);
     }
 }

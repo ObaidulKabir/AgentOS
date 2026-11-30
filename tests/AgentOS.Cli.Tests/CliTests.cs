@@ -409,7 +409,7 @@ public class CliTests
             var (exitCode, _, stderr) = await RunWithTempFile(
                 source, "run", "--local", "--offering", "pinned-1", "--input", "hello world", "--recording", recording);
             Assert.Equal(0, exitCode);
-            Assert.Contains("warning: budget limit 'money <= 10 USD' is not enforced by run --local", stderr);
+            Assert.Contains("warning: budget limit 'money <= 10 USD' is not enforced yet", stderr);
         }
         finally
         {
@@ -461,5 +461,52 @@ public class CliTests
         {
             if (File.Exists(recording)) File.Delete(recording);
         }
+    }
+
+    [Fact]
+    public async Task RunLocal_MarketBriefRunsWithoutAQualityGate()
+    {
+        var recording = Path.Combine(Path.GetTempPath(), $"aos-cli-test-rec-{Guid.NewGuid():N}.txt");
+        File.WriteAllText(recording, "cited findings");
+        var store = new InMemoryExecutionStore();
+        try
+        {
+            var (exitCode, stdout, stderr) = await RunDirect(
+            [
+                "run", "--local", MarketBriefPath(),
+                "--offering", "pinned-1",
+                "--input", "EU payments",
+                "--recording", recording,
+                "--execution", "market-brief",
+            ], store);
+
+            Assert.Equal(0, exitCode);
+            Assert.Contains("warning: budget limit 'money <= 10 USD' is not enforced yet", stderr);
+            Assert.Contains("warning: budget limit 'wallTime <= deadline' is not enforced yet", stderr);
+            Assert.DoesNotContain("run failed", stderr);
+            Assert.Contains("work gather by Researcher", stdout);
+            Assert.Contains("work compose by Writer", stdout);
+            Assert.Equal(2, stdout.Split("cited findings").Length - 1);
+            Assert.Contains("event 1 Execution.Started", stdout);
+            Assert.Contains("event 12 Execution.Completed", stdout);
+            Assert.DoesNotContain("event 13", stdout);
+            Assert.Equal(ExecutionPhase.Completed, (await store.FindExecutionAsync(new ExecutionId("market-brief")))!.Phase);
+        }
+        finally
+        {
+            if (File.Exists(recording)) File.Delete(recording);
+        }
+    }
+
+    private static string MarketBriefPath()
+    {
+        var dir = AppContext.BaseDirectory;
+        while (dir is not null && !File.Exists(Path.Combine(dir, "AgentOS.slnx")))
+        {
+            dir = Path.GetDirectoryName(dir);
+        }
+
+        Assert.NotNull(dir);
+        return Path.Combine(dir!, "samples", "MarketBrief", "MarketBrief.aol");
     }
 }

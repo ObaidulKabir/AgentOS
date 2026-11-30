@@ -240,99 +240,22 @@ public static class Cli
         }
 
         var source = File.ReadAllText(file);
-        var (diagnostics, module, binder) = CheckFile(file, source);
-        if (diagnostics.Diagnostics.Count > 0)
+        var host = new Principal(new PrincipalId("aos-local"), CommandOrigin.System);
+        var compilation = Deployment.Compile(source, new TenantId("local"), host, callers: []);
+        if (compilation.Diagnostics.Diagnostics.Count > 0)
         {
-            PrintDiagnostics(diagnostics, file, stderr);
+            PrintDiagnostics(compilation.Diagnostics, file, stderr);
         }
-        if (diagnostics.HasErrors || module is null || binder is null)
+        if (compilation.Deployment is not { } deployment)
         {
-            stderr.WriteLine("aos: run failed — fix the errors above");
+            stderr.WriteLine($"aos: run failed — {compilation.Error}");
             return 1;
         }
-
-        var compiled = Lowering.Lower(module, binder);
-        var plan = DeclaredWork.AchievementPlan(compiled);
-        if (plan is null)
+        foreach (var warning in deployment.Warnings)
         {
-            stderr.WriteLine("aos: work items have a dependency cycle");
-            return 1;
-        }
-        if (plan.Count == 0)
-        {
-            stderr.WriteLine("aos: module has no achievement work item");
-            return 1;
+            stderr.WriteLine($"aos: warning: {warning}");
         }
 
-        var tenant = new TenantId("local");
-        var issuer = new Principal(new PrincipalId("aos-local"), CommandOrigin.System);
-        var known = new List<PrincipalId> { issuer.Id };
-        var grants = new List<Grant>
-        {
-            new(tenant, issuer.Id, AdmissionActions.StartExecution),
-            new(tenant, issuer.Id, AdmissionActions.PublishArtifact),
-            new(tenant, issuer.Id, AdmissionActions.ModelCall),
-            new(tenant, issuer.Id, AdmissionActions.RecordStep),
-            new(tenant, issuer.Id, AdmissionActions.CompleteExecution),
-            new(tenant, issuer.Id, AdmissionActions.FailExecution),
-        };
-        var autonomy = new List<AutonomyConstraint>();
-        var policies = new List<PolicyConstraint>();
-        var modelCalls = new List<ModelCallBudgetRule>();
-        foreach (var name in plan.Select(item => item.Assignee).Distinct())
-        {
-            var agentId = new PrincipalId(name);
-            known.Add(agentId);
-            grants.Add(new Grant(tenant, agentId, AdmissionActions.ModelCall));
-            grants.Add(new Grant(tenant, agentId, AdmissionActions.PublishArtifact));
-            var definition = compiled.Nodes.OfType<AgentDefinitionCsm>().FirstOrDefault(agent => agent.Name == name);
-            foreach (var rule in definition?.EffectiveAutonomy ?? [])
-            {
-                if (!TryGovernedRule(rule.Verdict, rule.Action, rule.WhereSource, out var verdict, out var key))
-                {
-                    continue;
-                }
-
-                autonomy.Add(new AutonomyConstraint(agentId, key, verdict));
-            }
-        }
-
-        var application = compiled.Nodes.OfType<ApplicationVersionCsm>().FirstOrDefault();
-        foreach (var policy in application?.Policies ?? [])
-        {
-            foreach (var rule in policy.Rules)
-            {
-                if (!TryGovernedRule(rule.Verdict, rule.Action, rule.WhereSource, out var verdict, out var key))
-                {
-                    continue;
-                }
-
-                policies.Add(new PolicyConstraint(key, verdict));
-            }
-        }
-
-        foreach (var limit in application?.BudgetLimits ?? [])
-        {
-            if (!limit.IsUpperBound)
-            {
-                continue;
-            }
-
-            if (limit.Dimension != "modelCalls")
-            {
-                stderr.WriteLine($"aos: warning: budget limit '{limit.Dimension} <= {limit.LimitSource}' is not enforced by run --local");
-                continue;
-            }
-
-            var readable = long.TryParse(
-                limit.LimitSource.Trim(),
-                System.Globalization.NumberStyles.None,
-                System.Globalization.CultureInfo.InvariantCulture,
-                out var hard);
-            modelCalls.Add(new ModelCallBudgetRule(readable && hard >= 0 ? hard : null));
-        }
-
-        var catalog = new AdmissionCatalog(known, grants, autonomy, policies, modelCalls);
         var ownsStore = store is null;
         store ??= await OpenStoreAsync(stderr, cancellationToken).ConfigureAwait(false);
         if (store is null)
@@ -342,7 +265,7 @@ public static class Cli
 
         try
         {
-            return await RunAgainstStoreAsync(store, catalog, tenant, issuer, plan, offering, input, recordingPath, execution, stdout, stderr, cancellationToken).ConfigureAwait(false);
+            return await RunAgainstStoreAsync(store, deployment, offering, input, recordingPath, execution, stdout, stderr, cancellationToken).ConfigureAwait(false);
         }
         finally
         {
@@ -355,10 +278,7 @@ public static class Cli
 
     private static async Task<int> RunAgainstStoreAsync(
         IExecutionStore store,
-        AdmissionCatalog catalog,
-        TenantId tenant,
-        Principal issuer,
-        IReadOnlyList<DeclaredWorkItem> plan,
+        Deployment deployment,
         string offering,
         string input,
         string recordingPath,
@@ -367,28 +287,20 @@ public static class Cli
         TextWriter stderr,
         CancellationToken cancellationToken)
     {
-        var pipeline = new AdmissionPipeline(store, catalog);
+        var pipeline = new AdmissionPipeline(store, deployment.Catalog);
         var gateway = new RecordedInferenceGateway(new Dictionary<string, string>
         {
             [offering] = await File.ReadAllTextAsync(recordingPath, cancellationToken).ConfigureAwait(false),
         });
         var executionId = new ExecutionId(string.IsNullOrWhiteSpace(execution) ? Guid.NewGuid().ToString("n") : execution);
         var result = await new LocalWorkRunner(pipeline, gateway).RunPlanAsync(
-            tenant,
-            issuer,
+            deployment.Tenant,
+            deployment.Host,
             executionId,
             new CorrelationId(executionId.Value),
-            plan.Select(item => new PlannedWork(
-                item.ApplicationName,
-                item.WorkItemName,
-                item.Assignee,
-                item.Instruction,
-                item.ArtifactType,
-                offering,
-                item.DependsOn,
-                item.ArgumentSources)).ToArray(),
+            deployment.PlanWith(offering),
             input,
-            cancellationToken).ConfigureAwait(false);
+            cancellationToken: cancellationToken).ConfigureAwait(false);
 
         var state = result.State;
         if (!result.Completed || state is null)
@@ -403,7 +315,7 @@ public static class Cli
         }
 
         stdout.WriteLine($"execution {executionId.Value}");
-        foreach (var item in plan)
+        foreach (var item in deployment.Plan)
         {
             var artifact = state.Artifacts.FirstOrDefault(a => a.WorkItemName == item.WorkItemName);
             if (artifact is null)
@@ -438,35 +350,6 @@ public static class Cli
             stderr.WriteLine($"aos: could not open the execution store — {ex.Message}");
             return null;
         }
-    }
-
-    private static bool TryGovernedRule(
-        string verdictName,
-        string action,
-        string? where,
-        out AgentOS.Kernel.Admission.AutonomyVerdict verdict,
-        out string key)
-    {
-        key = "";
-        if (!Enum.TryParse(verdictName, out verdict))
-        {
-            return false;
-        }
-
-        var words = action.Split(' ', StringSplitOptions.RemoveEmptyEntries);
-        if (words.Length == 0)
-        {
-            return false;
-        }
-
-        // A qualified allow is narrower than its bare key, so installing it as the key would widen it (ADR-0005).
-        if (verdict == AgentOS.Kernel.Admission.AutonomyVerdict.Allow && (where is not null || words.Length > 1))
-        {
-            return false;
-        }
-
-        key = words[0];
-        return true;
     }
 
     private static bool TakeValue(string[] args, ref int index, out string? value)

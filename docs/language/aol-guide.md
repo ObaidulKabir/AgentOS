@@ -246,7 +246,44 @@ application MarketOnce {
 
 `gather` runs, then `compose`. Both calls use the one pinned recording, so both artifacts are that recorded text. The second call's input is the first artifact. Each item adds its own step, model call, and artifact to the trace.
 
-Change `pinned.txt` to `a different summary` and run the same command again:
+The reference application is [`samples/MarketBrief/MarketBrief.aol`](../../samples/MarketBrief/MarketBrief.aol). Researcher and Writer allow `call` and `publish`, the two commands this run issues for an agent. `allow spend <= 2 USD per assignment` and `allow message Researcher` name a narrower action, so each stays out of the catalog. `accept BriefAcceptance` and `on Budget.ThresholdReached` remain declarations. With the same `pinned.txt`, the command is:
+
+```text
+dotnet run --project src/AgentOS.Cli -- run --local samples/MarketBrief/MarketBrief.aol --offering pinned-1 --input "EU payments" --recording pinned.txt --execution market-brief
+```
+
+The money and wall-time limits are reported on the error stream:
+
+```text
+aos: warning: budget limit 'money <= 10 USD' is not enforced yet
+aos: warning: budget limit 'wallTime <= deadline' is not enforced yet
+```
+
+The standard stream is the two artifacts and the twelve events. `compose` starts after `gather` has published, and both artifacts are the recording:
+
+```text
+execution market-brief
+work gather by Researcher
+offering pinned-1
+a short summary
+work compose by Writer
+offering pinned-1
+a short summary
+event 1 Execution.Started
+event 2 Step.Started
+event 3 ModelCall.IntentRecorded
+event 4 ModelCall.Completed
+event 5 Artifact.Published
+event 6 Step.Completed
+event 7 Step.Started
+event 8 ModelCall.IntentRecorded
+event 9 ModelCall.Completed
+event 10 Artifact.Published
+event 11 Step.Completed
+event 12 Execution.Completed
+```
+
+Change `pinned.txt` to `a different summary` and run the first program again, with the same execution id:
 
 ```text
 dotnet run --project src/AgentOS.Cli -- run --local summarize.aol --offering pinned-1 --input "hello world" --recording pinned.txt --execution demo0001
@@ -270,14 +307,26 @@ event 7 Execution.Completed
 
 The journal already held `a short summary`, so the new recording is not used. Leave `AGENTOS_POSTGRES` unset and each process keeps its execution in memory: the same `--execution` starts over, and the new recording is what gets published.
 
-The database is the disposable one in `infra/docker-compose.spike.yml` (PostgreSQL on port 55432, database `agentos_spike`). The API uses that same variable. It does not run the work item. After the command above, with the variable still set, start it and read the trace from the address it prints:
+The database is the disposable one in `infra/docker-compose.spike.yml` (PostgreSQL on port 55432, database `agentos_spike`). The API uses that same variable. After the command above, with the variable still set, start it and read the trace from the address it prints:
 
 ```text
 dotnet run --project src/AgentOS.Api
 curl -H "X-AgentOS-Tenant: local" -H "X-AgentOS-Principal: aos-api" http://127.0.0.1:5000/v1/executions/demo0001/events
 ```
 
-Replace the host and port with the ones the API prints. The JSON lists the same six types, in sequence order. `GET /v1/executions/demo0001/events/stream` sends them as server-sent events and then stays open for later ones. Another tenant gets nothing for this execution.
+Replace the host and port with the ones the API prints. The JSON lists the same seven types, in sequence order. `GET /v1/executions/demo0001/events/stream` sends them as server-sent events, follows later ones, and closes after the event that ends the execution. Another tenant gets nothing for this execution.
+
+The API can also host the application and run what it starts. Name the file and the recording it should answer model calls from:
+
+```text
+AGENTOS_APP=summarize.aol AGENTOS_OFFERING=pinned-1 AGENTOS_RECORDING=pinned.txt dotnet run --project src/AgentOS.Api
+curl -X POST -H "Content-Type: application/json" -H "X-AgentOS-Tenant: local" -H "X-AgentOS-Principal: aos-api" \
+  -d '{"idempotencyKey":"start:demo0002","executionId":"demo0002","applicationName":"SummarizeOnce","correlationId":"c1","input":"hello world"}' \
+  http://127.0.0.1:5000/v1/executions
+curl -N -H "X-AgentOS-Tenant: local" -H "X-AgentOS-Principal: aos-api" http://127.0.0.1:5000/v1/executions/demo0002/events/stream
+```
+
+The start is admitted, then a background worker runs the work items under the same autonomy, policy and budget rules as `aos run`, and the stream closes after `Execution.Completed` (or `Execution.Failed` when governance refuses a work item). A start naming any other application is refused with 404 before anything is written. Sending the same start again resumes an execution that stopped before finishing, for example because a model call failed; it does nothing to a finished one. The input is not stored with the execution yet, so a resuming start must send it again.
 
 ## Data
 

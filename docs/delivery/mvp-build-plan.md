@@ -263,6 +263,7 @@ A review of the M1/M2 runtime and its seam with the language, against the locked
 
 - **Execution completion.** `CompleteExecution` → `Execution.Completed` and a terminal `Completed` phase (Domain Model §12.1), admitted only when no step or model call is open. The SSE stream closes after a terminal event, so a caller can await an execution.
 - **Execution failure.** `FailExecution` → `Execution.Failed` and a terminal `Failed` phase (Domain Model §12.1, Active → Failed). The runner fails an execution when governance (authentication, permission, autonomy, policy or budget) refuses any of its work items: that decision is remembered under its key, so the execution could never finish and used to stay running forever. The event names the work item, stage and rule. A failed model call does not fail the execution, so a later run resumes it. A run against a finished execution sends no commands.
+- **REST executions run under the application's governance.** `Deployment` compiles an application's plan and its autonomy, policy and budget into the admission catalog, once, for every host: `aos run --local` and the API now share it instead of the CLI owning it. With `AGENTOS_APP` set, the API hosts that application: a started execution runs in a background worker (at most one run per execution, eight at a time, cancelled and awaited on shutdown), a start of any other application is refused before anything is written, and repeating the start of a stalled execution resumes it by re-sending the caller's own start command, which the kernel deduplicates. Toward MVP item 11.
 - **Async I/O end to end.** The store port, admission, the inference gateway, the agent loop, the REST API and the CLI are asynchronous and cancellable; the PostgreSQL store uses Npgsql's async API.
 - **Parallel work.** `RunPlanAsync` starts each work item as soon as the items it depends on have published, so independent items run concurrently. A command that loses a revision race is re-sent at the current revision by `CommandSender`; admission re-checks every work-item rule on each attempt, so retries cannot duplicate an effect, and tests show the model-call budget cannot be overspent under contention. `aos test` evaluates test declarations in parallel and reports them in declaration order.
 
@@ -270,8 +271,9 @@ A review of the M1/M2 runtime and its seam with the language, against the locked
 
 | Gap | Why it matters |
 |---|---|
-| The REST host has no deployment: its catalog grants only `StartExecution`, carries no application autonomy, policy or budget, and starting an execution runs no work. Compiling governance into a catalog lives in the CLI | MVP item 11 needs REST-started executions to run under the same governance as `run --local` |
-| The admission catalog is global per pipeline, not scoped per application or deployment | Two applications on one host would share policy |
+| A host serves one application, and the admission catalog is global per pipeline, not scoped per deployment | Two applications on one host would share policy |
+| The execution input is not stored with the execution | A resuming start must resend it; the M3 recovery manager needs it persisted |
+| Model calls in hosts use recorded responses only | MVP items 7 and 8 need the inference gateway's provider adapters (W4) |
 | The action vocabulary (`call`, `publish`, `step`) is the kernel's; AOL's own actions (`spend`, `delegate`, `message`, `split`, `tools`) have no mapping | Most declared autonomy is not enforceable yet; needs an ADR |
 | Only the model-call count is budgeted; no money, tokens or time, and no reserve/commit | MVP item 8 |
 | A model call that keeps failing leaves the execution running with an open step; nothing gives up after a limit | Needs a retry budget and timers (M3) before such an execution is failed automatically |

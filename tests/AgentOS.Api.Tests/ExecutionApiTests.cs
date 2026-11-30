@@ -4,8 +4,10 @@ using System.Text.Json;
 using Microsoft.AspNetCore.Builder;
 using AgentOS.Abstractions;
 using AgentOS.Api;
+using AgentOS.Gateways.Inference;
 using AgentOS.Kernel.Admission;
 using AgentOS.Kernel.State;
+using AgentOS.Runtime.Services;
 
 namespace AgentOS.Api.Tests;
 
@@ -235,6 +237,151 @@ public class ExecutionApiTests
         Assert.EndsWith("\n\n", rest.Replace("\r\n", "\n"), StringComparison.Ordinal);
     }
 
+    private const string SummarizeApp = """
+        module demo.summarize
+
+        capability Summarize(text: Text) -> Text { effects none }
+
+        agent Summarizer {
+          role "You summarize the input."
+          provides Summarize
+          autonomy {
+            allow call
+            allow publish
+          }
+        }
+
+        application SummarizeOnce {
+          input text: Text
+          objective Produce achievement {
+            work summarize = Summarize(text) by Summarizer
+          }
+        }
+        """;
+
+    [Fact]
+    public async Task AStartedExecutionRunsUnderTheDeployedApplicationUntilItCompletes()
+    {
+        var gateway = new RecordedInferenceGateway(new Dictionary<string, string> { ["pinned-1"] = "a short summary" });
+        await using var api = await RunningApi.Hosting(SummarizeApp, gateway);
+
+        var started = await api.Client.PostAsJsonAsync("/v1/executions", HostedBody(input: "hello world"), Json);
+        Assert.Equal(HttpStatusCode.Created, started.StatusCode);
+        var stream = await ReadWholeStreamAsync(api, "exec-1");
+
+        Assert.Contains("event: Artifact.Published", stream, StringComparison.Ordinal);
+        Assert.Contains("a short summary", stream, StringComparison.Ordinal);
+        Assert.Contains("event: Execution.Completed", stream, StringComparison.Ordinal);
+        Assert.Equal("hello world", gateway.LastRequest!.InputText);
+        Assert.Equal("You summarize the input.", gateway.LastRequest.Instruction);
+        var execution = await api.Client.GetFromJsonAsync<JsonElement>("/v1/executions/exec-1", Json);
+        Assert.Equal("Completed", execution.GetProperty("phase").GetString());
+    }
+
+    [Fact]
+    public async Task AnApplicationThatIsNotDeployedIsNotStarted()
+    {
+        await using var api = await RunningApi.Hosting(SummarizeApp, new RecordedInferenceGateway(new Dictionary<string, string>()));
+
+        var response = await api.Client.PostAsJsonAsync("/v1/executions", HostedBody(application: "SomethingElse"), Json);
+
+        Assert.Equal(HttpStatusCode.NotFound, response.StatusCode);
+        Assert.Null(await api.Store.FindExecutionAsync(new ExecutionId("exec-1")));
+    }
+
+    [Fact]
+    public async Task TheDeployedPolicyGovernsExecutionsStartedOverRest()
+    {
+        var source = SummarizeApp.Replace("  input text: Text", "  input text: Text\n  policy Keep { deny publish }", StringComparison.Ordinal);
+        var gateway = new RecordedInferenceGateway(new Dictionary<string, string> { ["pinned-1"] = "a short summary" });
+        await using var api = await RunningApi.Hosting(source, gateway);
+
+        Assert.Equal(HttpStatusCode.Created, (await api.Client.PostAsJsonAsync("/v1/executions", HostedBody(input: "x"), Json)).StatusCode);
+        var stream = await ReadWholeStreamAsync(api, "exec-1");
+
+        Assert.DoesNotContain("event: Artifact.Published", stream, StringComparison.Ordinal);
+        Assert.Contains("event: Execution.Failed", stream, StringComparison.Ordinal);
+        Assert.Contains("policy-deny", stream, StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public async Task StartingAFinishedExecutionAgainRunsNothing()
+    {
+        var gateway = new RecordedInferenceGateway(new Dictionary<string, string> { ["pinned-1"] = "a short summary" });
+        await using var api = await RunningApi.Hosting(SummarizeApp, gateway);
+        await api.Client.PostAsJsonAsync("/v1/executions", HostedBody(input: "x"), Json);
+        await ReadWholeStreamAsync(api, "exec-1");
+        var events = (await api.Store.ExecutionEventsAsync(new ExecutionId("exec-1"))).Count;
+
+        var again = await api.Client.PostAsJsonAsync("/v1/executions", HostedBody(input: "x"), Json);
+
+        Assert.Equal(HttpStatusCode.OK, again.StatusCode);
+        Assert.Equal(1, gateway.CallCount);
+        Assert.Equal(events, (await api.Store.ExecutionEventsAsync(new ExecutionId("exec-1"))).Count);
+    }
+
+    [Fact]
+    public async Task StartingAStalledExecutionAgainResumesIt()
+    {
+        var gateway = new FirstCallFailsGateway("a short summary");
+        await using var api = await RunningApi.Hosting(SummarizeApp, gateway);
+        Assert.Equal(HttpStatusCode.Created, (await api.Client.PostAsJsonAsync("/v1/executions", HostedBody(input: "x"), Json)).StatusCode);
+        await gateway.FirstCallFailed.Task.WaitAsync(TimeSpan.FromSeconds(5));
+
+        // The failed run may still be finishing; a repeated start resumes the execution once it is free.
+        var deadline = DateTime.UtcNow.AddSeconds(10);
+        ExecutionState? state = null;
+        while (DateTime.UtcNow < deadline)
+        {
+            Assert.Equal(HttpStatusCode.OK, (await api.Client.PostAsJsonAsync("/v1/executions", HostedBody(input: "x"), Json)).StatusCode);
+            state = await api.Store.FindExecutionAsync(new ExecutionId("exec-1"));
+            if (state!.Phase == ExecutionPhase.Completed)
+            {
+                break;
+            }
+
+            await Task.Delay(50);
+        }
+
+        Assert.Equal(ExecutionPhase.Completed, state!.Phase);
+        Assert.Equal(2, gateway.Calls);
+        Assert.Equal("a short summary", Assert.Single(state.Artifacts).Content);
+    }
+
+    private static StartExecutionRequest HostedBody(string application = "SummarizeOnce", string input = "") =>
+        new("start:exec-1", "exec-1", application, "corr-1", "cmd-1", input);
+
+    /// <summary>Reads the event stream until the server closes it, which it does after the execution ends.</summary>
+    private static async Task<string> ReadWholeStreamAsync(RunningApi api, string executionId)
+    {
+        using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(10));
+        using var response = await api.Client.GetAsync(
+            $"/v1/executions/{executionId}/events/stream", HttpCompletionOption.ResponseHeadersRead, timeout.Token);
+        Assert.Equal(HttpStatusCode.OK, response.StatusCode);
+        return await response.Content.ReadAsStringAsync(timeout.Token);
+    }
+
+    /// <summary>Fails the first model call, as an unreachable provider would, then answers.</summary>
+    private sealed class FirstCallFailsGateway(string content) : IInferenceGateway
+    {
+        private int _calls;
+
+        public TaskCompletionSource FirstCallFailed { get; } = new(TaskCreationOptions.RunContinuationsAsynchronously);
+
+        public int Calls => Volatile.Read(ref _calls);
+
+        public Task<InferenceResponse> CompleteAsync(InferenceRequest request, CancellationToken cancellationToken = default)
+        {
+            if (Interlocked.Increment(ref _calls) == 1)
+            {
+                FirstCallFailed.SetResult();
+                return Task.FromException<InferenceResponse>(new InferenceException("The provider did not answer."));
+            }
+
+            return Task.FromResult(new InferenceResponse(request.OfferingId, content));
+        }
+    }
+
     [Fact]
     public async Task AnotherTenantCannotOpenTheEventStream()
     {
@@ -360,6 +507,20 @@ public class ExecutionApiTests
             await app.StartAsync();
             var client = ClientFor(app, Acme, "operator");
             return new RunningApi(app, client, store, pipeline);
+        }
+
+        /// <summary>An API hosting <paramref name="source"/> in tenant acme; "operator" may start and cancel.</summary>
+        public static async Task<RunningApi> Hosting(string source, IInferenceGateway gateway)
+        {
+            var store = new InMemoryExecutionStore();
+            var compilation = Deployment.Compile(
+                source, Acme, new Principal(new PrincipalId("aos-host"), CommandOrigin.System), [new PrincipalId("operator")]);
+            var deployment = compilation.Deployment ?? throw new InvalidOperationException(compilation.Error);
+            var pipeline = new AdmissionPipeline(store, deployment.Catalog);
+            var app = ExecutionApi.Create(
+                store, pipeline, listenUrl: "http://127.0.0.1:0", application: new HostedApplication(deployment, gateway, "pinned-1"));
+            await app.StartAsync();
+            return new RunningApi(app, ClientFor(app, Acme, "operator"), store, pipeline);
         }
 
         public HttpClient ClientFor(TenantId tenant) => ClientFor(App, tenant, "operator");

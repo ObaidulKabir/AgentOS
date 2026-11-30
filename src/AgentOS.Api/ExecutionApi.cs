@@ -1,6 +1,7 @@
 using System.Text.Json;
 using Microsoft.AspNetCore.Http.Features;
 using AgentOS.Abstractions;
+using AgentOS.Agent;
 using AgentOS.Kernel.Admission;
 using AgentOS.Kernel.State;
 
@@ -8,7 +9,8 @@ namespace AgentOS.Api;
 
 /// <summary>
 /// Thin command HTTP surface. It builds a <see cref="CommandEnvelope"/> and submits it to the
-/// kernel. It does not change execution state itself and it never calls a model (ADR-0004).
+/// kernel. It does not change execution state itself and its endpoints never call a model
+/// (ADR-0004); with a hosted application, <see cref="ExecutionWorker"/> runs started executions.
 /// The event stream reads the execution log, which is the record of truth (Runtime §5).
 /// </summary>
 public static class ExecutionApi
@@ -19,12 +21,22 @@ public static class ExecutionApi
     private static readonly JsonSerializerOptions Json = new(JsonSerializerDefaults.Web);
     private static readonly TimeSpan StreamPollInterval = TimeSpan.FromMilliseconds(20);
 
-    /// <summary>One known caller for <c>dotnet run</c>. Tests pass their own catalog to the pipeline.</summary>
-    public static AdmissionCatalog LocalCatalog() => new(
-        [new PrincipalId("aos-api")],
-        [new Grant(new TenantId("local"), new PrincipalId("aos-api"), AdmissionActions.StartExecution)]);
+    public static readonly TenantId LocalTenant = new("local");
 
-    public static WebApplication Create(IExecutionStore store, AdmissionPipeline pipeline, string[]? args = null, string? listenUrl = null)
+    public static readonly PrincipalId LocalCaller = new("aos-api");
+
+    /// <summary>One known caller for <c>dotnet run</c> without a hosted application. Tests pass their own catalog to the pipeline.</summary>
+    public static AdmissionCatalog LocalCatalog() => new(
+        [LocalCaller],
+        [new Grant(LocalTenant, LocalCaller, AdmissionActions.StartExecution)]);
+
+    /// <param name="application">
+    /// The application this host runs. With one, a started execution of that application runs in
+    /// the background under its governance, and starts of any other application are refused.
+    /// Without one, the API only records starts.
+    /// </param>
+    public static WebApplication Create(
+        IExecutionStore store, AdmissionPipeline pipeline, string[]? args = null, string? listenUrl = null, HostedApplication? application = null)
     {
         ArgumentNullException.ThrowIfNull(store);
         ArgumentNullException.ThrowIfNull(pipeline);
@@ -46,8 +58,17 @@ public static class ExecutionApi
             options.SerializerOptions.PropertyNameCaseInsensitive = true;
         });
 
+        if (application is not null)
+        {
+            builder.Services.AddSingleton(application);
+            builder.Services.AddSingleton(pipeline);
+            builder.Services.AddSingleton<ExecutionWorker>();
+            builder.Services.AddHostedService(services => services.GetRequiredService<ExecutionWorker>());
+        }
+
         var app = builder.Build();
-        app.MapPost("/v1/executions", (HttpRequest request, CancellationToken cancellation) => StartAsync(request, pipeline, cancellation));
+        var worker = app.Services.GetService<ExecutionWorker>();
+        app.MapPost("/v1/executions", (HttpRequest request, CancellationToken cancellation) => StartAsync(request, pipeline, application, worker, cancellation));
         app.MapGet("/v1/executions/{id}", (string id, HttpRequest request, CancellationToken cancellation) => ReadExecutionAsync(id, request, store, cancellation));
         app.MapGet("/v1/executions/{id}/events", (string id, HttpRequest request, CancellationToken cancellation) => ReadEventsAsync(id, request, store, cancellation));
         app.MapGet("/v1/executions/{id}/events/stream", (HttpContext context, string id, long? after, CancellationToken cancellation) =>
@@ -55,7 +76,8 @@ public static class ExecutionApi
         return app;
     }
 
-    private static async Task<IResult> StartAsync(HttpRequest request, AdmissionPipeline pipeline, CancellationToken cancellation)
+    private static async Task<IResult> StartAsync(
+        HttpRequest request, AdmissionPipeline pipeline, HostedApplication? application, ExecutionWorker? worker, CancellationToken cancellation)
     {
         if (!TryCaller(request, out var tenant, out var principal, out var headerError))
         {
@@ -77,6 +99,11 @@ public static class ExecutionApi
             return Problem(StatusCodes.Status400BadRequest, "Request body is required.");
         }
 
+        if (application is not null && body.ApplicationName != application.Deployment.ApplicationName)
+        {
+            return Problem(StatusCodes.Status404NotFound, $"No application named '{body.ApplicationName}' is deployed here.");
+        }
+
         var executionId = body.ExecutionId ?? "";
         var command = new CommandEnvelope(
             new CommandId(string.IsNullOrWhiteSpace(body.CommandId) ? NewId("cmd") : body.CommandId),
@@ -94,6 +121,16 @@ public static class ExecutionApi
 
         var result = await pipeline.SubmitAsync(command, cancellation).ConfigureAwait(false);
         var visible = Visible(result.State, tenant);
+        if (result.Accepted && visible is { Phase: ExecutionPhase.Running } && worker is not null)
+        {
+            // A repeated start of a running execution resumes it, unless a run is already on it.
+            worker.TryRun(new ExecutionRun(
+                command.ExecutionId,
+                command.CorrelationId,
+                body.Input ?? "",
+                new ExecutionStart(command.Issuer, command.IdempotencyKey, command.Id.Value)));
+        }
+
         return Results.Json(ToResponse(result, visible), Json, statusCode: StatusFor(result));
     }
 
@@ -324,12 +361,14 @@ public static class ExecutionApi
     private static string NewId(string prefix) => prefix + "-" + Guid.NewGuid().ToString("n");
 }
 
+/// <summary><see cref="Input"/> is the application's input text; it is not stored with the execution yet.</summary>
 public sealed record StartExecutionRequest(
     string? IdempotencyKey,
     string? ExecutionId,
     string? ApplicationName,
     string? CorrelationId,
-    string? CommandId);
+    string? CommandId,
+    string? Input = null);
 
 public sealed record AdmissionResponse(
     bool Accepted,

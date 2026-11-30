@@ -16,6 +16,17 @@ public sealed record WorkStep(
     string PinnedOfferingId);
 
 /// <summary>
+/// The command that opens the execution. Every run re-sends it with the same key, which the
+/// kernel deduplicates, so a run learns the execution's current state without a second start.
+/// An execution started by someone else (a REST caller) is joined by re-sending their command.
+/// </summary>
+public sealed record ExecutionStart(Principal Issuer, string IdempotencyKey, string CommandId)
+{
+    public static ExecutionStart By(Principal issuer, ExecutionId executionId) =>
+        new(issuer, "start:" + executionId.Value, "start-" + executionId.Value);
+}
+
+/// <summary>
 /// <see cref="State"/> is the execution after this run's last admitted command.
 /// <see cref="Rejection"/> is the admission decision that stopped the run, when a command was
 /// refused; it is null when the run stopped for another reason, such as a failed model call.
@@ -53,20 +64,24 @@ public sealed class StandardLoop
     /// <summary>Test seam. Runs after the artifact is published and before the step is completed.</summary>
     public Action? BeforeStepComplete { get; set; }
 
+    /// <param name="issuer">The runtime's own principal; it opens and closes steps.</param>
+    /// <param name="opening">The start command to re-send; by default the run starts the execution as <paramref name="issuer"/>.</param>
     public async Task<LocalRunResult> RunAsync(
         TenantId tenant,
         Principal issuer,
         ExecutionId executionId,
         CorrelationId correlationId,
         WorkStep step,
+        ExecutionStart? opening = null,
         CancellationToken cancellationToken = default)
     {
         ArgumentNullException.ThrowIfNull(issuer);
         ArgumentNullException.ThrowIfNull(step);
 
-        var start = await SubmitAsync(tenant, issuer, executionId, correlationId,
-            commandId: "start-" + executionId.Value,
-            key: "start:" + executionId.Value,
+        opening ??= ExecutionStart.By(issuer, executionId);
+        var start = await SubmitAsync(tenant, opening.Issuer, executionId, correlationId,
+            commandId: opening.CommandId,
+            key: opening.IdempotencyKey,
             type: CommandTypes.StartExecution,
             revision: null,
             payload: new StartExecutionPayload(step.ApplicationName),

@@ -212,6 +212,66 @@ public class LocalWorkRunnerTests
     }
 
     [Fact]
+    public async Task MarketBriefRunsWithoutExecutingItsQualityGate()
+    {
+        var host = new Principal(new PrincipalId("aos-local"), CommandOrigin.System);
+        var compiled = Deployment.Compile(File.ReadAllText(MarketBriefPath()), new TenantId("local"), host, callers: []);
+        Assert.Null(compiled.Error);
+        var deployment = compiled.Deployment!;
+        Assert.Equal(["gather", "compose"], deployment.Plan.Select(item => item.WorkItemName).ToArray());
+        Assert.Contains("budget limit 'money <= 10 USD' is not enforced yet", deployment.Warnings);
+        Assert.Contains("budget limit 'wallTime <= deadline' is not enforced yet", deployment.Warnings);
+
+        var gateway = new RecordingGateway();
+        var store = new InMemoryExecutionStore();
+        var runner = new LocalWorkRunner(new AdmissionPipeline(store, deployment.Catalog), gateway);
+        var executionId = new ExecutionId("exec-market-brief");
+        var result = await runner.RunPlanAsync(
+            deployment.Tenant,
+            deployment.Host,
+            executionId,
+            new CorrelationId("corr"),
+            deployment.PlanWith("pinned-1"),
+            "EU payments");
+
+        Assert.True(result.Completed, result.Failure);
+        Assert.Equal(ExecutionPhase.Completed, result.State!.Phase);
+        Assert.Equal(["gather", "compose"], gateway.Requests.Select(request => request.WorkItemName).ToArray());
+        Assert.Equal("EU payments", gateway.Requests[0].InputText);
+        Assert.Contains("You research a market topic", gateway.Requests[0].Instruction);
+        Assert.Equal("out:gather", gateway.Requests[1].InputText);
+        Assert.Contains("You write a concise market brief", gateway.Requests[1].Instruction);
+        Assert.Equal(
+            [
+                EventTypes.ExecutionStarted,
+                EventTypes.StepStarted,
+                EventTypes.ModelCallIntentRecorded,
+                EventTypes.ModelCallCompleted,
+                EventTypes.ArtifactPublished,
+                EventTypes.StepCompleted,
+                EventTypes.StepStarted,
+                EventTypes.ModelCallIntentRecorded,
+                EventTypes.ModelCallCompleted,
+                EventTypes.ArtifactPublished,
+                EventTypes.StepCompleted,
+                EventTypes.ExecutionCompleted,
+            ],
+            (await store.ExecutionEventsAsync(executionId)).Select(happened => happened.Type).ToArray());
+    }
+
+    private static string MarketBriefPath()
+    {
+        var dir = AppContext.BaseDirectory;
+        while (dir is not null && !File.Exists(Path.Combine(dir, "AgentOS.slnx")))
+        {
+            dir = Path.GetDirectoryName(dir);
+        }
+
+        Assert.NotNull(dir);
+        return Path.Combine(dir!, "samples", "MarketBrief", "MarketBrief.aol");
+    }
+
+    [Fact]
     public async Task IndependentWorkItemsRunConcurrently()
     {
         // 'left' and 'right' share no data, so both model calls must be in flight together;

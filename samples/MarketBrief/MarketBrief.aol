@@ -46,6 +46,8 @@ agent Researcher {
   }
 
   autonomy {
+    allow call
+    allow publish
     allow spend <= 2 USD per assignment
     deny delegate
   }
@@ -67,6 +69,8 @@ agent Writer {
   }
 
   autonomy {
+    allow call
+    allow publish
     allow message Researcher
     allow spend <= 3 USD per assignment
   }
