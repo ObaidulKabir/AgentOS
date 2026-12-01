@@ -1,0 +1,25 @@
+<Project Sdk="Microsoft.NET.Sdk">
+
+  <PropertyGroup>
+    <TargetFramework>net10.0</TargetFramework>
+    <ImplicitUsings>enable</ImplicitUsings>
+    <Nullable>enable</Nullable>
+  </PropertyGroup>
+
+  <!--
+    DevWeave is the control plane; AgentOS does the work. This project is the only place AgentOS knows about DevWeave:
+    it takes ready work from DevWeave's dependency graph and runs each item through LocalWorkRunner.
+
+    DevWeave.AgentClient lives in the DevWeave repository. By default it is found next to this repository
+    (..\DevWeave); set DevWeaveAgentClient to its .csproj to build from another location.
+  -->
+  <PropertyGroup>
+    <DevWeaveAgentClient Condition="'$(DevWeaveAgentClient)' == ''">$(MSBuildThisFileDirectory)..\..\..\DevWeave\src\DevWeave.AgentClient\DevWeave.AgentClient.csproj</DevWeaveAgentClient>
+  </PropertyGroup>
+
+  <ItemGroup>
+    <ProjectReference Include="..\AgentOS.Runtime.Services\AgentOS.Runtime.Services.csproj" />
+    <ProjectReference Include="$(DevWeaveAgentClient)" />
+  </ItemGroup>
+
+</Project>
