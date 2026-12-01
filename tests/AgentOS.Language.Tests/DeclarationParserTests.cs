@@ -186,6 +186,7 @@ public class DeclarationParserTests
         var objective = app.Objectives[0];
         Assert.Equal(ObjectiveKind.Achievement, objective.Kind);
         Assert.Equal(2, objective.WorkItems.Count);
+        Assert.Empty(objective.WorkItems[1].AfterDependencies); // dependency here is data-flow inferred, not an explicit 'after'
 
         var gather = objective.WorkItems[0];
         Assert.Equal("GatherFindings", gather.CapabilityName);
@@ -198,6 +199,48 @@ public class DeclarationParserTests
 
         Assert.NotNull(objective.Outcome);
         Assert.Equal("brief", objective.Outcome!.Value.Name);
+    }
+
+    [Fact]
+    public void WorkItem_AfterSoft_ParsesAsASoftDependency()
+    {
+        // AOL §13 grammar: workClause = "after" name ["soft"] | ... — 'soft' is a contextual
+        // keyword here (AOL Appendix B), reserved only in this position.
+        var module = ParseModule("""
+            module m
+            application App {
+              objective O achievement {
+                work one = A() by Ag
+                work two = B() by Ag after one soft
+              }
+            }
+            """, out var d);
+        Assert.Empty(d.Diagnostics);
+        var app = Assert.IsType<ApplicationDecl>(module.Declarations[0]);
+        var two = app.Objectives[0].WorkItems[1];
+        var dep = Assert.Single(two.AfterDependencies);
+        Assert.Equal("one", dep.Name);
+        Assert.True(dep.IsSoft);
+    }
+
+    [Fact]
+    public void WorkItem_AfterWithoutSoft_ParsesAsAHardDependency()
+    {
+        var module = ParseModule("""
+            module m
+            application App {
+              objective O achievement {
+                work one = A() by Ag
+                work two = B() by Ag after one
+              }
+            }
+            """, out var d);
+        Assert.Empty(d.Diagnostics);
+        var app = Assert.IsType<ApplicationDecl>(module.Declarations[0]);
+        var two = app.Objectives[0].WorkItems[1];
+        var dep = Assert.Single(two.AfterDependencies);
+        Assert.Equal("one", dep.Name);
+        Assert.False(dep.IsSoft);
     }
 
     [Fact]

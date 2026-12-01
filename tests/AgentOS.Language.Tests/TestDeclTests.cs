@@ -17,6 +17,20 @@ public class TestDeclTests
     }
 
     [Fact]
+    public void ManyTests_RunInParallelButReportInDeclarationOrder()
+    {
+        var source = "module m\n" + string.Join("\n", Enumerable.Range(1, 64).Select(n =>
+            $"test \"t{n}\" {{ given x = {n}\n expect [1, 2, 3].all(v, v + x > x) && x == {n} }}"));
+        var (module, d) = Parse(source);
+        Assert.Empty(d.Diagnostics);
+
+        var results = TestRunner.Run(module, ".");
+
+        Assert.Equal(Enumerable.Range(1, 64).Select(n => "t" + n), results.Select(r => r.Description));
+        Assert.All(results, r => Assert.True(r.Passed, r.FailureReason));
+    }
+
+    [Fact]
     public void TestDecl_ParsesGivensAndExpects()
     {
         var (module, d) = Parse("""

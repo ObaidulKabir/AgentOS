@@ -33,16 +33,19 @@ public static class Cli
           aos fmt <file.aol> [-o <path>]     Print the canonical form of a module (parse-only).
           aos test <file.aol>                Check, then run the module's 'test' declarations.
           aos run --local <file.aol> --offering <id> --input <text> --recording <file> [--execution <id>]
-                                         Run the first achievement work item with a pinned,
-                                         recorded model response, then print the admitted events.
-                                         The same --execution resumes that execution. Set
-                                         AGENTOS_POSTGRES to keep the execution after the process exits.
+                                         Run the first achievement objective's work items with a
+                                         pinned, recorded model response (independent items run
+                                         concurrently), complete the execution, then print the
+                                         admitted events. The same --execution resumes that
+                                         execution. Set AGENTOS_POSTGRES to keep the execution
+                                         after the process exits.
           aos --help                        Show this message.
 
         Not yet implemented: publish, deploy, explain.
         """;
 
-    public static int Run(string[] args, TextWriter stdout, TextWriter stderr, IExecutionStore? store = null)
+    public static async Task<int> RunAsync(
+        string[] args, TextWriter stdout, TextWriter stderr, IExecutionStore? store = null, CancellationToken cancellationToken = default)
     {
         if (args.Length == 0)
         {
@@ -62,7 +65,7 @@ public static class Cli
             "build" => RunBuild(rest, stdout, stderr),
             "fmt" => RunFmt(rest, stdout, stderr),
             "test" => RunTest(rest, stdout, stderr),
-            "run" => RunLocal(rest, stdout, stderr, store),
+            "run" => await RunLocalAsync(rest, stdout, stderr, store, cancellationToken).ConfigureAwait(false),
             var other => Unknown(other, stderr),
         };
     }
@@ -155,7 +158,7 @@ public static class Cli
         return failed == 0 ? 0 : 1;
     }
 
-    private static int RunLocal(string[] args, TextWriter stdout, TextWriter stderr, IExecutionStore? store)
+    private static async Task<int> RunLocalAsync(string[] args, TextWriter stdout, TextWriter stderr, IExecutionStore? store, CancellationToken cancellationToken)
     {
         string? file = null;
         string? offering = null;
@@ -237,100 +240,95 @@ public static class Cli
         }
 
         var source = File.ReadAllText(file);
-        var (diagnostics, module, binder) = CheckFile(file, source);
-        if (diagnostics.Diagnostics.Count > 0)
+        var host = new Principal(new PrincipalId("aos-local"), CommandOrigin.System);
+        var compilation = Deployment.Compile(source, new TenantId("local"), host, callers: []);
+        if (compilation.Diagnostics.Diagnostics.Count > 0)
         {
-            PrintDiagnostics(diagnostics, file, stderr);
+            PrintDiagnostics(compilation.Diagnostics, file, stderr);
         }
-        if (diagnostics.HasErrors || module is null || binder is null)
+        if (compilation.Deployment is not { } deployment)
         {
-            stderr.WriteLine("aos: run failed — fix the errors above");
+            stderr.WriteLine($"aos: run failed — {compilation.Error}");
             return 1;
         }
-
-        var compiled = Lowering.Lower(module, binder);
-        var declared = DeclaredWork.FirstAchievement(compiled);
-        if (declared is null)
+        foreach (var warning in deployment.Warnings)
         {
-            stderr.WriteLine("aos: module has no achievement work item");
-            return 1;
+            stderr.WriteLine($"aos: warning: {warning}");
         }
 
-        var tenant = new TenantId("local");
-        var issuer = new Principal(new PrincipalId("aos-local"), CommandOrigin.System);
-        var catalog = new AdmissionCatalog(
-            [issuer.Id],
-            [
-                new Grant(tenant, issuer.Id, AdmissionActions.StartExecution),
-                new Grant(tenant, issuer.Id, AdmissionActions.PublishArtifact),
-                new Grant(tenant, issuer.Id, AdmissionActions.ModelCall),
-                new Grant(tenant, issuer.Id, AdmissionActions.RecordStep),
-            ]);
         var ownsStore = store is null;
-        if (!TryOpenStore(store, stderr, out store))
+        store ??= await OpenStoreAsync(stderr, cancellationToken).ConfigureAwait(false);
+        if (store is null)
         {
             return 1;
         }
 
         try
         {
-            return RunAgainstStore(store!, catalog, tenant, issuer, declared, offering, input, recordingPath, execution, stdout, stderr);
+            return await RunAgainstStoreAsync(store, deployment, offering, input, recordingPath, execution, stdout, stderr, cancellationToken).ConfigureAwait(false);
         }
         finally
         {
-            if (ownsStore && store is IDisposable disposable)
+            if (ownsStore && store is IAsyncDisposable disposable)
             {
-                disposable.Dispose();
+                await disposable.DisposeAsync().ConfigureAwait(false);
             }
         }
     }
 
-    private static int RunAgainstStore(
+    private static async Task<int> RunAgainstStoreAsync(
         IExecutionStore store,
-        AdmissionCatalog catalog,
-        TenantId tenant,
-        Principal issuer,
-        DeclaredWorkItem declared,
+        Deployment deployment,
         string offering,
         string input,
         string recordingPath,
         string? execution,
         TextWriter stdout,
-        TextWriter stderr)
+        TextWriter stderr,
+        CancellationToken cancellationToken)
     {
-        var pipeline = new AdmissionPipeline(store, catalog);
+        var pipeline = new AdmissionPipeline(store, deployment.Catalog);
         var gateway = new RecordedInferenceGateway(new Dictionary<string, string>
         {
-            [offering] = File.ReadAllText(recordingPath),
+            [offering] = await File.ReadAllTextAsync(recordingPath, cancellationToken).ConfigureAwait(false),
         });
         var executionId = new ExecutionId(string.IsNullOrWhiteSpace(execution) ? Guid.NewGuid().ToString("n") : execution);
-        var result = new LocalWorkRunner(pipeline, gateway).Run(
-            tenant,
-            issuer,
+        var result = await new LocalWorkRunner(pipeline, gateway).RunPlanAsync(
+            deployment.Tenant,
+            deployment.Host,
             executionId,
             new CorrelationId(executionId.Value),
-            new WorkStep(
-                declared.ApplicationName,
-                declared.WorkItemName,
-                declared.Assignee,
-                declared.Instruction,
-                input,
-                declared.ArtifactType,
-                offering));
+            deployment.PlanWith(offering),
+            input,
+            cancellationToken: cancellationToken).ConfigureAwait(false);
 
-        var state = result.Publish?.State ?? result.Start.State;
-        var artifact = state?.Artifacts.FirstOrDefault(a => a.WorkItemName == declared.WorkItemName);
-        if (!result.Completed || artifact is null)
+        var state = result.State;
+        if (!result.Completed || state is null)
         {
             stderr.WriteLine($"aos: run failed — {result.Failure}");
+            if (state?.Phase == ExecutionPhase.Failed)
+            {
+                stderr.WriteLine($"aos: execution {executionId.Value} failed and cannot be resumed");
+            }
+
             return 1;
         }
 
         stdout.WriteLine($"execution {executionId.Value}");
-        stdout.WriteLine($"work {declared.WorkItemName} by {declared.Assignee}");
-        stdout.WriteLine($"offering {artifact.OfferingId}");
-        stdout.WriteLine(artifact.Content);
-        foreach (var happened in store.ExecutionEvents(executionId))
+        foreach (var item in deployment.Plan)
+        {
+            var artifact = state.Artifacts.FirstOrDefault(a => a.WorkItemName == item.WorkItemName);
+            if (artifact is null)
+            {
+                stderr.WriteLine($"aos: run failed — {item.WorkItemName} did not publish an artifact");
+                return 1;
+            }
+
+            stdout.WriteLine($"work {item.WorkItemName} by {item.Assignee}");
+            stdout.WriteLine($"offering {artifact.OfferingId}");
+            stdout.WriteLine(artifact.Content);
+        }
+        foreach (var happened in await store.ExecutionEventsAsync(executionId, cancellationToken: cancellationToken).ConfigureAwait(false))
         {
             stdout.WriteLine($"event {happened.Sequence} {happened.Type}");
         }
@@ -338,27 +336,19 @@ public static class Cli
         return 0;
     }
 
-    private static bool TryOpenStore(IExecutionStore? supplied, TextWriter stderr, out IExecutionStore? store)
+    private static async Task<IExecutionStore?> OpenStoreAsync(TextWriter stderr, CancellationToken cancellationToken)
     {
-        if (supplied is not null)
-        {
-            store = supplied;
-            return true;
-        }
-
         try
         {
             var connectionString = Environment.GetEnvironmentVariable("AGENTOS_POSTGRES");
-            store = string.IsNullOrWhiteSpace(connectionString)
+            return string.IsNullOrWhiteSpace(connectionString)
                 ? new InMemoryExecutionStore()
-                : PostgresExecutionStore.Open(connectionString);
-            return true;
+                : await PostgresExecutionStore.OpenAsync(connectionString, cancellationToken).ConfigureAwait(false);
         }
         catch (Exception ex)
         {
             stderr.WriteLine($"aos: could not open the execution store — {ex.Message}");
-            store = null;
-            return false;
+            return null;
         }
     }
 

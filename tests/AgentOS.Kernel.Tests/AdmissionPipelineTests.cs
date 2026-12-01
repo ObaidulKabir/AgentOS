@@ -13,11 +13,11 @@ public class AdmissionPipelineTests
     private static readonly DateTimeOffset When = new(2026, 11, 29, 0, 0, 0, TimeSpan.Zero);
 
     [Fact]
-    public void StartExecutionAdmitsAndRecordsOneEvent()
+    public async Task StartExecutionAdmitsAndRecordsOneEvent()
     {
         var (pipeline, store) = Harness();
 
-        var result = pipeline.Submit(Start());
+        var result = await pipeline.SubmitAsync(Start());
 
         Assert.True(result.Accepted);
         Assert.False(result.Duplicate);
@@ -28,7 +28,7 @@ public class AdmissionPipelineTests
         Assert.Equal(1, result.State.Revision);
         Assert.Equal("summarize", result.State.ApplicationName);
 
-        var events = store.ExecutionEvents(new ExecutionId("exec-1"));
+        var events = await store.ExecutionEventsAsync(new ExecutionId("exec-1"));
         var started = Assert.Single(events);
         Assert.Equal(EventTypes.ExecutionStarted, started.Type);
         Assert.Equal(1, started.Sequence);
@@ -46,17 +46,17 @@ public class AdmissionPipelineTests
             },
             result.Trace.Select(t => t.Stage).ToArray());
         Assert.Equal(
-            new[] { AdmissionStage.Autonomy, AdmissionStage.Policy, AdmissionStage.Budget },
+            Array.Empty<AdmissionStage>(),
             result.Trace.Where(t => t.Outcome == StageOutcome.Deferred).Select(t => t.Stage).ToArray());
     }
 
     [Fact]
-    public void DuplicateIdempotencyKeyReturnsTheEarlierDecisionAndWritesNothingNew()
+    public async Task DuplicateIdempotencyKeyReturnsTheEarlierDecisionAndWritesNothingNew()
     {
         var (pipeline, store) = Harness();
-        var first = pipeline.Submit(Start(key: "same"));
+        var first = await pipeline.SubmitAsync(Start(key: "same"));
 
-        var second = pipeline.Submit(Start(key: "same", commandId: "cmd-2"));
+        var second = await pipeline.SubmitAsync(Start(key: "same", commandId: "cmd-2"));
 
         Assert.True(second.Duplicate);
         Assert.Equal(first.Accepted, second.Accepted);
@@ -64,29 +64,29 @@ public class AdmissionPipelineTests
         Assert.Equal(first.Rule, second.Rule);
         Assert.Equal(first.Message, second.Message);
         Assert.Equal(AdmissionStage.Deduplication, Assert.Single(second.Trace).Stage);
-        Assert.Single(store.ExecutionEvents(new ExecutionId("exec-1")));
+        Assert.Single(await store.ExecutionEventsAsync(new ExecutionId("exec-1")));
     }
 
     [Fact]
-    public void TheSameKeyInAnotherTenantIsADifferentCommand()
+    public async Task TheSameKeyInAnotherTenantIsADifferentCommand()
     {
         var (pipeline, store) = Harness();
 
-        Assert.True(pipeline.Submit(Start(key: "same")).Accepted);
-        Assert.True(pipeline.Submit(Start(key: "same", tenant: Other, execution: "exec-2")).Accepted);
+        Assert.True((await pipeline.SubmitAsync(Start(key: "same"))).Accepted);
+        Assert.True((await pipeline.SubmitAsync(Start(key: "same", tenant: Other, execution: "exec-2"))).Accepted);
 
-        Assert.Single(store.ExecutionEvents(new ExecutionId("exec-1")));
-        Assert.Single(store.ExecutionEvents(new ExecutionId("exec-2")));
+        Assert.Single(await store.ExecutionEventsAsync(new ExecutionId("exec-1")));
+        Assert.Single(await store.ExecutionEventsAsync(new ExecutionId("exec-2")));
     }
 
     [Fact]
-    public void StartingAnExistingExecutionIsAConflictAndStaysIdempotent()
+    public async Task StartingAnExistingExecutionIsAConflictAndStaysIdempotent()
     {
         var (pipeline, store) = Harness();
-        pipeline.Submit(Start(key: "first"));
+        await pipeline.SubmitAsync(Start(key: "first"));
 
-        var conflict = pipeline.Submit(Start(key: "second"));
-        var replay = pipeline.Submit(Start(key: "second", commandId: "cmd-9"));
+        var conflict = await pipeline.SubmitAsync(Start(key: "second"));
+        var replay = await pipeline.SubmitAsync(Start(key: "second", commandId: "cmd-9"));
 
         Assert.False(conflict.Accepted);
         Assert.Equal(AdmissionStage.StateValidity, conflict.DecidingStage);
@@ -96,53 +96,161 @@ public class AdmissionPipelineTests
         Assert.Equal(2, conflict.State.Revision);
         Assert.Equal(
             new[] { EventTypes.ExecutionStarted, EventTypes.CommandRejected },
-            store.ExecutionEvents(new ExecutionId("exec-1")).Select(e => e.Type).ToArray());
+            (await store.ExecutionEventsAsync(new ExecutionId("exec-1"))).Select(e => e.Type).ToArray());
 
         Assert.True(replay.Duplicate);
         Assert.Equal(conflict.Message, replay.Message);
-        Assert.Equal(2, store.ExecutionEvents(new ExecutionId("exec-1")).Count);
+        Assert.Equal(2, (await store.ExecutionEventsAsync(new ExecutionId("exec-1"))).Count);
     }
 
     [Fact]
-    public void CancelRequiresTheCurrentRevisionThenStopsTheExecution()
+    public async Task CancelRequiresTheCurrentRevisionThenStopsTheExecution()
     {
         var (pipeline, store) = Harness();
-        pipeline.Submit(Start());
+        await pipeline.SubmitAsync(Start());
         var id = new ExecutionId("exec-1");
 
-        var missingRevision = pipeline.Submit(Cancel(key: "no-rev"));
+        var missingRevision = await pipeline.SubmitAsync(Cancel(key: "no-rev"));
         Assert.Equal("revision-required", missingRevision.Rule);
         Assert.Equal(2, missingRevision.State!.Revision);
 
-        var wrongRevision = pipeline.Submit(Cancel(key: "wrong-rev", revision: 1));
+        // A stale revision is a lost race, not a decision: it writes nothing and shows the current revision.
+        var wrongRevision = await pipeline.SubmitAsync(Cancel(key: "wrong-rev", revision: 1));
         Assert.Equal("revision-mismatch", wrongRevision.Rule);
-        Assert.Equal(3, wrongRevision.State!.Revision);
+        Assert.True(wrongRevision.IsRetryableConflict);
+        Assert.Equal(2, wrongRevision.State!.Revision);
 
-        var cancelled = pipeline.Submit(Cancel(key: "stop", revision: 3, reason: "caller asked"));
+        var cancelled = await pipeline.SubmitAsync(Cancel(key: "stop", revision: 2, reason: "caller asked"));
         Assert.True(cancelled.Accepted);
         Assert.Equal(ExecutionPhase.Cancelled, cancelled.State!.Phase);
-        Assert.Equal(4, cancelled.State.Revision);
+        Assert.Equal(3, cancelled.State.Revision);
 
-        var events = store.ExecutionEvents(id);
+        var events = await store.ExecutionEventsAsync(id);
         Assert.Equal(
-            new[] { EventTypes.ExecutionStarted, EventTypes.CommandRejected, EventTypes.CommandRejected, EventTypes.ExecutionCancelled },
+            new[] { EventTypes.ExecutionStarted, EventTypes.CommandRejected, EventTypes.ExecutionCancelled },
             events.Select(e => e.Type).ToArray());
-        Assert.Equal(Enumerable.Range(1, 4).Select(n => (long)n), events.Select(e => e.Sequence));
+        Assert.Equal(Enumerable.Range(1, 3).Select(n => (long)n), events.Select(e => e.Sequence));
         Assert.Contains("caller asked", events[^1].PayloadJson, StringComparison.Ordinal);
 
-        var again = pipeline.Submit(Cancel(key: "again", revision: 4));
+        var again = await pipeline.SubmitAsync(Cancel(key: "again", revision: 3));
         Assert.Equal("phase-disallows", again.Rule);
-        Assert.Equal(ExecutionPhase.Cancelled, store.FindExecution(id)!.Phase);
+        Assert.Equal(ExecutionPhase.Cancelled, (await store.FindExecutionAsync(id))!.Phase);
     }
 
     [Fact]
-    public void PublishArtifactRecordsThePinnedOfferingAndRejectsASecondWrite()
+    public async Task CompleteExecutionEndsTheExecutionAndStopsLaterWork()
     {
         var (pipeline, store) = Harness();
-        var started = pipeline.Submit(Start());
+        await pipeline.SubmitAsync(Start());
         var id = new ExecutionId("exec-1");
 
-        var published = pipeline.Submit(Publish(key: "pub", revision: started.State!.Revision, content: "a short summary", offering: "pinned-1"));
+        var completed = await pipeline.SubmitAsync(StepCommand(CommandTypes.CompleteExecution, "done", 1, new CompleteExecutionPayload()));
+
+        Assert.True(completed.Accepted, completed.Message);
+        Assert.Equal(ExecutionPhase.Completed, completed.State!.Phase);
+        Assert.Equal(EventTypes.ExecutionCompleted, (await store.ExecutionEventsAsync(id))[^1].Type);
+
+        var later = await pipeline.SubmitAsync(StepCommand(CommandTypes.BeginStep, "late-step", 2, new BeginStepPayload("summarize", 1)));
+        Assert.Equal("phase-disallows", later.Rule);
+        var cancel = await pipeline.SubmitAsync(Cancel(key: "late-cancel", revision: later.State!.Revision));
+        Assert.Equal("phase-disallows", cancel.Rule);
+    }
+
+    [Fact]
+    public async Task FailExecutionEndsTheExecutionEvenWithAnOpenStep()
+    {
+        var (pipeline, store) = Harness();
+        await pipeline.SubmitAsync(Start());
+        var id = new ExecutionId("exec-1");
+        var opened = await pipeline.SubmitAsync(StepCommand(CommandTypes.BeginStep, "step", 1, new BeginStepPayload("summarize", 1)));
+
+        var failed = await pipeline.SubmitAsync(StepCommand(CommandTypes.FailExecution, "fail", opened.State!.Revision, new FailExecutionPayload("refused")));
+
+        Assert.True(failed.Accepted, failed.Message);
+        Assert.Equal(ExecutionPhase.Failed, failed.State!.Phase);
+        Assert.Null(Assert.Single(failed.State.Steps).Outcome);
+        var last = (await store.ExecutionEventsAsync(id))[^1];
+        Assert.Equal(EventTypes.ExecutionFailed, last.Type);
+        Assert.Contains("refused", last.PayloadJson, StringComparison.Ordinal);
+
+        var complete = await pipeline.SubmitAsync(StepCommand(CommandTypes.CompleteExecution, "done", failed.State.Revision, new CompleteExecutionPayload()));
+        Assert.Equal("phase-disallows", complete.Rule);
+    }
+
+    [Fact]
+    public async Task FailExecutionNeedsAReason()
+    {
+        var (pipeline, _) = Harness();
+        await pipeline.SubmitAsync(Start());
+
+        var result = await pipeline.SubmitAsync(StepCommand(CommandTypes.FailExecution, "fail", 1, new FailExecutionPayload(" ")));
+
+        Assert.Equal(AdmissionStage.Envelope, result.DecidingStage);
+        Assert.Equal("reason", result.Rule);
+    }
+
+    [Fact]
+    public async Task CompleteExecutionWaitsForOpenStepsAndModelCalls()
+    {
+        var (pipeline, _) = Harness();
+        await pipeline.SubmitAsync(Start());
+        var opened = await pipeline.SubmitAsync(StepCommand(CommandTypes.BeginStep, "step", 1, new BeginStepPayload("summarize", 1)));
+
+        var early = await pipeline.SubmitAsync(StepCommand(CommandTypes.CompleteExecution, "done-early", opened.State!.Revision, new CompleteExecutionPayload()));
+        Assert.False(early.Accepted);
+        Assert.Equal("step-open", early.Rule);
+
+        var (callPipeline, _) = Harness();
+        await callPipeline.SubmitAsync(Start());
+        var called = await callPipeline.SubmitAsync(BeginCall("summarize", "call", 1));
+        Assert.True(called.Accepted, called.Message);
+        var pending = await callPipeline.SubmitAsync(StepCommand(CommandTypes.CompleteExecution, "done-call", called.State!.Revision, new CompleteExecutionPayload()));
+        Assert.Equal("model-call-open", pending.Rule);
+    }
+
+    [Fact]
+    public async Task AStaleRevisionDoesNotUseUpTheIdempotencyKey()
+    {
+        // Recovery re-issues a command with the same key (Runtime §10). A stale expected
+        // revision is a concurrency conflict, not a decision, so the retry must still apply.
+        var (pipeline, store) = Harness();
+        await pipeline.SubmitAsync(Start());
+
+        var stale = await pipeline.SubmitAsync(Cancel(key: "stop", revision: 9));
+        Assert.Equal("revision-mismatch", stale.Rule);
+        Assert.Null(await store.FindIdempotencyAsync(Acme, "stop"));
+
+        var retried = await pipeline.SubmitAsync(Cancel(key: "stop", revision: stale.State!.Revision));
+
+        Assert.True(retried.Accepted, retried.Message);
+        Assert.False(retried.Duplicate);
+        Assert.Equal(ExecutionPhase.Cancelled, retried.State!.Phase);
+    }
+
+    [Fact]
+    public async Task ADecidedRejectionStillUsesUpTheIdempotencyKey()
+    {
+        var (pipeline, store) = Harness();
+        await pipeline.SubmitAsync(Start());
+
+        var missing = await pipeline.SubmitAsync(Cancel(key: "stop"));
+        Assert.Equal("revision-required", missing.Rule);
+
+        var replay = await pipeline.SubmitAsync(Cancel(key: "stop", revision: missing.State!.Revision));
+
+        Assert.True(replay.Duplicate);
+        Assert.False(replay.Accepted);
+        Assert.Equal("revision-required", replay.Rule);
+    }
+
+    [Fact]
+    public async Task PublishArtifactRecordsThePinnedOfferingAndRejectsASecondWrite()
+    {
+        var (pipeline, store) = Harness();
+        var started = await pipeline.SubmitAsync(Start());
+        var id = new ExecutionId("exec-1");
+
+        var published = await pipeline.SubmitAsync(Publish(key: "pub", revision: started.State!.Revision, content: "a short summary", offering: "pinned-1"));
 
         Assert.True(published.Accepted);
         var artifact = Assert.Single(published.State!.Artifacts);
@@ -153,46 +261,46 @@ public class AdmissionPipelineTests
         Assert.Equal(2, published.State.Revision);
         Assert.Equal(
             new[] { EventTypes.ExecutionStarted, EventTypes.ArtifactPublished },
-            store.ExecutionEvents(id).Select(e => e.Type).ToArray());
-        Assert.Contains("pinned-1", store.ExecutionEvents(id)[1].PayloadJson, StringComparison.Ordinal);
+            (await store.ExecutionEventsAsync(id)).Select(e => e.Type).ToArray());
+        Assert.Contains("pinned-1", (await store.ExecutionEventsAsync(id))[1].PayloadJson, StringComparison.Ordinal);
 
-        var replay = pipeline.Submit(Publish(key: "pub", revision: 2, commandId: "cmd-replay"));
+        var replay = await pipeline.SubmitAsync(Publish(key: "pub", revision: 2, commandId: "cmd-replay"));
         Assert.True(replay.Duplicate);
-        Assert.Single(store.FindExecution(id)!.Artifacts);
+        Assert.Single((await store.FindExecutionAsync(id))!.Artifacts);
 
-        var second = pipeline.Submit(Publish(key: "pub-2", revision: 2, content: "other"));
+        var second = await pipeline.SubmitAsync(Publish(key: "pub-2", revision: 2, content: "other"));
         Assert.Equal("artifact-exists", second.Rule);
-        Assert.Single(store.FindExecution(id)!.Artifacts);
+        Assert.Single((await store.FindExecutionAsync(id))!.Artifacts);
 
-        var cancelled = pipeline.Submit(Cancel(key: "stop", revision: second.State!.Revision));
+        var cancelled = await pipeline.SubmitAsync(Cancel(key: "stop", revision: second.State!.Revision));
         Assert.True(cancelled.Accepted);
         Assert.Single(cancelled.State!.Artifacts);
 
-        var afterStop = pipeline.Submit(Publish(key: "pub-3", revision: cancelled.State.Revision));
+        var afterStop = await pipeline.SubmitAsync(Publish(key: "pub-3", revision: cancelled.State.Revision));
         Assert.Equal("phase-disallows", afterStop.Rule);
     }
 
     [Fact]
-    public void AStepCompletesOnlyAfterItsArtifactIsPublished()
+    public async Task AStepCompletesOnlyAfterItsArtifactIsPublished()
     {
         var (pipeline, store) = Harness();
-        var started = pipeline.Submit(Start());
+        var started = await pipeline.SubmitAsync(Start());
         var id = new ExecutionId("exec-1");
 
-        var missing = pipeline.Submit(StepCommand(CommandTypes.CompleteStep, "complete-missing", started.State!.Revision, new CompleteStepPayload("summarize")));
+        var missing = await pipeline.SubmitAsync(StepCommand(CommandTypes.CompleteStep, "complete-missing", started.State!.Revision, new CompleteStepPayload("summarize")));
         Assert.Equal("step-missing", missing.Rule);
 
-        var opened = pipeline.Submit(StepCommand(CommandTypes.BeginStep, "begin", missing.State!.Revision, new BeginStepPayload("summarize", 1)));
+        var opened = await pipeline.SubmitAsync(StepCommand(CommandTypes.BeginStep, "begin", missing.State!.Revision, new BeginStepPayload("summarize", 1)));
         Assert.True(opened.Accepted, opened.Message);
         Assert.Null(Assert.Single(opened.State!.Steps).Outcome);
 
-        var early = pipeline.Submit(StepCommand(CommandTypes.CompleteStep, "complete-early", opened.State.Revision, new CompleteStepPayload("summarize")));
+        var early = await pipeline.SubmitAsync(StepCommand(CommandTypes.CompleteStep, "complete-early", opened.State.Revision, new CompleteStepPayload("summarize")));
         Assert.Equal("artifact-missing", early.Rule);
 
-        var published = pipeline.Submit(Publish(key: "pub", revision: early.State!.Revision));
+        var published = await pipeline.SubmitAsync(Publish(key: "pub", revision: early.State!.Revision));
         Assert.True(published.Accepted, published.Message);
 
-        var closed = pipeline.Submit(StepCommand(CommandTypes.CompleteStep, "complete", published.State!.Revision, new CompleteStepPayload("summarize")));
+        var closed = await pipeline.SubmitAsync(StepCommand(CommandTypes.CompleteStep, "complete", published.State!.Revision, new CompleteStepPayload("summarize")));
         Assert.True(closed.Accepted, closed.Message);
         Assert.Equal("completed", Assert.Single(closed.State!.Steps).Outcome);
         Assert.Equal(
@@ -205,32 +313,181 @@ public class AdmissionPipelineTests
                 EventTypes.ArtifactPublished,
                 EventTypes.StepCompleted,
             },
-            store.ExecutionEvents(id).Select(e => e.Type).ToArray());
+            (await store.ExecutionEventsAsync(id)).Select(e => e.Type).ToArray());
 
-        var again = pipeline.Submit(StepCommand(CommandTypes.BeginStep, "begin-again", closed.State.Revision, new BeginStepPayload("summarize", 1)));
+        var again = await pipeline.SubmitAsync(StepCommand(CommandTypes.BeginStep, "begin-again", closed.State.Revision, new BeginStepPayload("summarize", 1)));
         Assert.Equal("step-exists", again.Rule);
     }
 
     [Fact]
-    public void PublishWithoutAGrantDoesNotRecordAnArtifact()
+    public async Task AnAgentPublishIsDeniedUnlessAutonomyAllowsIt()
     {
-        var (pipeline, store) = Harness();
-        pipeline.Submit(Start());
+        var agent = new Principal(new PrincipalId("Summarizer"), CommandOrigin.Agent);
+        var (denied, deniedStore) = AgentPipeline();
+        var started = await denied.SubmitAsync(Start());
+        var blocked = await denied.SubmitAsync(AgentPublish(agent, "pub-denied", started.State!.Revision));
 
-        var denied = pipeline.Submit(Publish(key: "pub", revision: 1, issuer: Intruder));
+        Assert.Equal("default-deny", blocked.Rule);
+        Assert.Equal("autonomy", blocked.RejectionCode);
+        Assert.Empty(blocked.State!.Artifacts);
+        Assert.Contains(
+            EventTypes.CommandRejected,
+            (await deniedStore.ExecutionEventsAsync(new ExecutionId("exec-1"))).Select(e => e.Type));
 
-        Assert.Equal("forbidden", denied.RejectionCode);
-        Assert.Null(denied.State);
-        Assert.Empty(store.FindExecution(new ExecutionId("exec-1"))!.Artifacts);
-        Assert.Single(store.ExecutionEvents(new ExecutionId("exec-1")));
+        var (allowed, _) = AgentPipeline(new AutonomyConstraint(agent.Id, "publish", AutonomyVerdict.Allow));
+        var open = await allowed.SubmitAsync(Start());
+        var published = await allowed.SubmitAsync(AgentPublish(agent, "pub-allowed", open.State!.Revision));
+        Assert.True(published.Accepted, published.Message);
+        Assert.Single(published.State!.Artifacts);
+
+        var (conflicted, _) = AgentPipeline(
+            new AutonomyConstraint(agent.Id, "publish", AutonomyVerdict.Allow),
+            new AutonomyConstraint(agent.Id, "publish", AutonomyVerdict.Deny));
+        var running = await conflicted.SubmitAsync(Start());
+        var deniedByRule = await conflicted.SubmitAsync(AgentPublish(agent, "pub-deny", running.State!.Revision));
+        Assert.Equal("autonomy-deny", deniedByRule.Rule);
+        Assert.Empty(deniedByRule.State!.Artifacts);
+
+        var (approval, _) = AgentPipeline(new AutonomyConstraint(agent.Id, "publish", AutonomyVerdict.RequireApproval));
+        var waiting = await approval.SubmitAsync(Start());
+        var parked = await approval.SubmitAsync(AgentPublish(agent, "pub-approval", waiting.State!.Revision));
+        Assert.Equal("require-approval", parked.Rule);
+        Assert.Empty(parked.State!.Artifacts);
     }
 
     [Fact]
-    public void CancelOfAMissingExecutionConflictsAfterPermission()
+    public async Task PolicyDenyRejectsAPublishThatAutonomyAllows()
+    {
+        var agent = new Principal(new PrincipalId("Summarizer"), CommandOrigin.Agent);
+        var (pipeline, store) = PolicyPipeline(
+            new AutonomyConstraint(agent.Id, "publish", AutonomyVerdict.Allow),
+            new PolicyConstraint("publish", AutonomyVerdict.Allow),
+            new PolicyConstraint("publish", AutonomyVerdict.Deny));
+        var started = await pipeline.SubmitAsync(Start());
+        var blocked = await pipeline.SubmitAsync(AgentPublish(agent, "pub-policy", started.State!.Revision));
+
+        Assert.Equal("policy-deny", blocked.Rule);
+        Assert.Equal("policy", blocked.RejectionCode);
+        Assert.Empty(blocked.State!.Artifacts);
+        Assert.Contains(EventTypes.CommandRejected, (await store.ExecutionEventsAsync(new ExecutionId("exec-1"))).Select(e => e.Type));
+
+        var (open, _) = PolicyPipeline(new AutonomyConstraint(agent.Id, "publish", AutonomyVerdict.Allow));
+        var running = await open.SubmitAsync(Start());
+        var published = await open.SubmitAsync(AgentPublish(agent, "pub-clear", running.State!.Revision));
+        Assert.True(published.Accepted, published.Message);
+    }
+
+    [Fact]
+    public async Task ASecondModelCallIsRejectedWhenOneCallIsReserved()
+    {
+        var (pipeline, store) = BudgetPipeline(new ModelCallBudgetRule(1));
+        var started = await pipeline.SubmitAsync(Start());
+        var first = await pipeline.SubmitAsync(BeginCall("gather", "begin-gather", started.State!.Revision));
+
+        Assert.True(first.Accepted, first.Message);
+        Assert.Equal("budget-reserved", first.Trace.Single(t => t.Stage == AdmissionStage.Budget).Rule);
+        Assert.Null(first.State!.ModelCalls.Single().Content);
+
+        var second = await pipeline.SubmitAsync(BeginCall("compose", "begin-compose", first.State.Revision));
+        Assert.Equal("budget-exhausted", second.Rule);
+        Assert.Equal("budget", second.RejectionCode);
+        Assert.Single(second.State!.ModelCalls);
+        Assert.Contains(EventTypes.CommandRejected, (await store.ExecutionEventsAsync(new ExecutionId("exec-1"))).Select(e => e.Type));
+    }
+
+    [Fact]
+    public async Task TheSmallerModelCallLimitWinsAndAnUnreadableLimitDoesNotWiden()
+    {
+        var (tighter, _) = BudgetPipeline(new ModelCallBudgetRule(3), new ModelCallBudgetRule(0));
+        var started = await tighter.SubmitAsync(Start());
+        var blocked = await tighter.SubmitAsync(BeginCall("gather", "begin-zero", started.State!.Revision));
+        Assert.Equal("budget-exhausted", blocked.Rule);
+        Assert.Empty(blocked.State!.ModelCalls);
+
+        var (unreadable, _) = BudgetPipeline(new ModelCallBudgetRule(5), new ModelCallBudgetRule(null));
+        var running = await unreadable.SubmitAsync(Start());
+        var rejected = await unreadable.SubmitAsync(BeginCall("gather", "begin-unread", running.State!.Revision));
+        Assert.Equal("budget-unevaluable", rejected.Rule);
+        Assert.Equal("budget", rejected.RejectionCode);
+        Assert.Empty(rejected.State!.ModelCalls);
+    }
+
+    private static (AdmissionPipeline Pipeline, InMemoryExecutionStore Store) BudgetPipeline(
+        params ModelCallBudgetRule[] rules)
+    {
+        var store = new InMemoryExecutionStore();
+        var pipeline = new AdmissionPipeline(store, Catalog(rules), new FixedClock(When), new SequentialIds());
+        return (pipeline, store);
+    }
+
+    private static CommandEnvelope BeginCall(string workItem, string key, long revision) =>
+        Build(
+            key,
+            "exec-1",
+            Acme,
+            Operator,
+            "cmd-" + key,
+            revision,
+            CommandTypes.BeginModelCall,
+            1,
+            new BeginModelCallPayload(workItem, "pinned-1", "model:" + workItem),
+            target: null);
+
+    private static (AdmissionPipeline Pipeline, InMemoryExecutionStore Store) PolicyPipeline(
+        AutonomyConstraint autonomy,
+        params PolicyConstraint[] policies)
+    {
+        var agent = new PrincipalId("Summarizer");
+        var store = new InMemoryExecutionStore();
+        var pipeline = new AdmissionPipeline(store, new AdmissionCatalog(
+            [Operator.Id, agent],
+            [
+                new Grant(Acme, Operator.Id, AdmissionActions.StartExecution),
+                new Grant(Acme, agent, AdmissionActions.PublishArtifact),
+            ],
+            [autonomy],
+            policies), new FixedClock(When), new SequentialIds());
+        return (pipeline, store);
+    }
+
+    private static (AdmissionPipeline Pipeline, InMemoryExecutionStore Store) AgentPipeline(params AutonomyConstraint[] rules)
+    {
+        var agent = new PrincipalId("Summarizer");
+        var store = new InMemoryExecutionStore();
+        var pipeline = new AdmissionPipeline(store, new AdmissionCatalog(
+            [Operator.Id, agent],
+            [
+                new Grant(Acme, Operator.Id, AdmissionActions.StartExecution),
+                new Grant(Acme, agent, AdmissionActions.PublishArtifact),
+            ],
+            rules), new FixedClock(When), new SequentialIds());
+        return (pipeline, store);
+    }
+
+    private static CommandEnvelope AgentPublish(Principal agent, string key, long revision) =>
+        Build(key, "exec-1", Acme, agent, "cmd-" + key, revision, CommandTypes.PublishArtifact, 1,
+            new PublishArtifactPayload("summarize", "Text", "pinned-1", "a short summary"), target: null);
+
+    [Fact]
+    public async Task PublishWithoutAGrantDoesNotRecordAnArtifact()
+    {
+        var (pipeline, store) = Harness();
+        await pipeline.SubmitAsync(Start());
+
+        var denied = await pipeline.SubmitAsync(Publish(key: "pub", revision: 1, issuer: Intruder));
+
+        Assert.Equal("forbidden", denied.RejectionCode);
+        Assert.Null(denied.State);
+        Assert.Empty((await store.FindExecutionAsync(new ExecutionId("exec-1")))!.Artifacts);
+        Assert.Single(await store.ExecutionEventsAsync(new ExecutionId("exec-1")));
+    }
+
+    [Fact]
+    public async Task CancelOfAMissingExecutionConflictsAfterPermission()
     {
         var (pipeline, _) = Harness();
 
-        var result = pipeline.Submit(Cancel(key: "missing", execution: "nope", revision: 1));
+        var result = await pipeline.SubmitAsync(Cancel(key: "missing", execution: "nope", revision: 1));
 
         Assert.Equal(AdmissionStage.StateValidity, result.DecidingStage);
         Assert.Equal("execution-missing", result.Rule);
@@ -239,28 +496,28 @@ public class AdmissionPipelineTests
     }
 
     [Fact]
-    public void UnknownIssuerIsUnauthenticatedAndDoesNotCreateAnExecution()
+    public async Task UnknownIssuerIsUnauthenticatedAndDoesNotCreateAnExecution()
     {
         var (pipeline, store) = Harness();
         var stranger = new Principal(new PrincipalId("stranger"), CommandOrigin.Agent);
 
-        var result = pipeline.Submit(Start(key: "x", issuer: stranger));
+        var result = await pipeline.SubmitAsync(Start(key: "x", issuer: stranger));
 
         Assert.Equal(AdmissionStage.Authentication, result.DecidingStage);
         Assert.Equal("unauthenticated", result.RejectionCode);
-        Assert.Null(store.FindExecution(new ExecutionId("exec-1")));
-        Assert.Single(store.TenantRejections(Acme));
+        Assert.Null(await store.FindExecutionAsync(new ExecutionId("exec-1")));
+        Assert.Single(await store.TenantRejectionsAsync(Acme));
     }
 
     [Fact]
-    public void AMissingGrantLooksTheSameWhetherOrNotTheExecutionExists()
+    public async Task AMissingGrantLooksTheSameWhetherOrNotTheExecutionExists()
     {
         var (pipeline, store) = Harness();
-        pipeline.Submit(Start());
-        var before = store.FindExecution(new ExecutionId("exec-1"));
+        await pipeline.SubmitAsync(Start());
+        var before = await store.FindExecutionAsync(new ExecutionId("exec-1"));
 
-        var missing = pipeline.Submit(Cancel(key: "a", execution: "absent", revision: 1, issuer: Intruder));
-        var present = pipeline.Submit(Cancel(key: "b", revision: 1, issuer: Intruder));
+        var missing = await pipeline.SubmitAsync(Cancel(key: "a", execution: "absent", revision: 1, issuer: Intruder));
+        var present = await pipeline.SubmitAsync(Cancel(key: "b", revision: 1, issuer: Intruder));
 
         Assert.Equal(AdmissionStage.Permission, missing.DecidingStage);
         Assert.Equal(missing.DecidingStage, present.DecidingStage);
@@ -271,53 +528,53 @@ public class AdmissionPipelineTests
         Assert.Null(missing.State);
         Assert.Null(present.State);
         Assert.DoesNotContain("exec-1", present.Message, StringComparison.Ordinal);
-        Assert.Equal(before, store.FindExecution(new ExecutionId("exec-1")));
-        Assert.Single(store.ExecutionEvents(new ExecutionId("exec-1")));
+        Assert.Equal(before, await store.FindExecutionAsync(new ExecutionId("exec-1")));
+        Assert.Single(await store.ExecutionEventsAsync(new ExecutionId("exec-1")));
     }
 
     [Fact]
-    public void AGrantInOneTenantDoesNotAuthorizeAnother()
+    public async Task AGrantInOneTenantDoesNotAuthorizeAnother()
     {
         var (pipeline, store) = Harness();
 
-        var result = pipeline.Submit(Start(tenant: new TenantId("nope"), execution: "exec-9"));
+        var result = await pipeline.SubmitAsync(Start(tenant: new TenantId("nope"), execution: "exec-9"));
 
         Assert.Equal("forbidden", result.RejectionCode);
-        Assert.Null(store.FindExecution(new ExecutionId("exec-9")));
+        Assert.Null(await store.FindExecutionAsync(new ExecutionId("exec-9")));
     }
 
     [Fact]
-    public void AnotherTenantsExecutionIsNotVisibleAndIsNotModified()
+    public async Task AnotherTenantsExecutionIsNotVisibleAndIsNotModified()
     {
         var (pipeline, store) = Harness();
-        pipeline.Submit(Start());
-        var before = store.FindExecution(new ExecutionId("exec-1"));
-        var eventsBefore = store.ExecutionEvents(new ExecutionId("exec-1"));
+        await pipeline.SubmitAsync(Start());
+        var before = await store.FindExecutionAsync(new ExecutionId("exec-1"));
+        var eventsBefore = await store.ExecutionEventsAsync(new ExecutionId("exec-1"));
 
-        var cancel = pipeline.Submit(Cancel(tenant: Other, key: "cross-cancel", revision: 1));
-        var start = pipeline.Submit(Start(tenant: Other, key: "cross-start"));
+        var cancel = await pipeline.SubmitAsync(Cancel(tenant: Other, key: "cross-cancel", revision: 1));
+        var start = await pipeline.SubmitAsync(Start(tenant: Other, key: "cross-start"));
 
         Assert.Equal("execution-missing", cancel.Rule);
         Assert.Equal("execution-exists", start.Rule);
-        Assert.Equal(before, store.FindExecution(new ExecutionId("exec-1")));
-        Assert.Equal(eventsBefore.Select(e => e.Id), store.ExecutionEvents(new ExecutionId("exec-1")).Select(e => e.Id));
+        Assert.Equal(before, await store.FindExecutionAsync(new ExecutionId("exec-1")));
+        Assert.Equal(eventsBefore.Select(e => e.Id), (await store.ExecutionEventsAsync(new ExecutionId("exec-1"))).Select(e => e.Id));
         Assert.DoesNotContain("acme", cancel.Message, StringComparison.Ordinal);
         Assert.DoesNotContain("acme", start.Message, StringComparison.Ordinal);
     }
 
     [Theory]
     [MemberData(nameof(InvalidCommands))]
-    public void InvalidEnvelopesAreRejectedWithoutAnExecution(CommandEnvelope command, string rule)
+    public async Task InvalidEnvelopesAreRejectedWithoutAnExecution(CommandEnvelope command, string rule)
     {
         var (pipeline, store) = Harness();
 
-        var result = pipeline.Submit(command);
+        var result = await pipeline.SubmitAsync(command);
 
         Assert.False(result.Accepted);
         Assert.Equal(AdmissionStage.Envelope, result.DecidingStage);
         Assert.Equal(rule, result.Rule);
         Assert.Equal("invalid", result.RejectionCode);
-        Assert.Null(store.FindExecution(command.ExecutionId));
+        Assert.Null(await store.FindExecutionAsync(command.ExecutionId));
     }
 
     public static IEnumerable<object[]> InvalidCommands()
@@ -336,64 +593,65 @@ public class AdmissionPipelineTests
     }
 
     [Fact]
-    public void ACommandWithNoTenantIsNotRecordedSoItCannotCollide()
+    public async Task ACommandWithNoTenantIsNotRecordedSoItCannotCollide()
     {
         var (pipeline, store) = Harness();
         var command = Start(tenant: new TenantId(""), key: "loose");
 
-        pipeline.Submit(command);
-        pipeline.Submit(command);
+        await pipeline.SubmitAsync(command);
+        await pipeline.SubmitAsync(command);
 
-        Assert.Empty(store.TenantRejections(new TenantId("")));
+        Assert.Empty(await store.TenantRejectionsAsync(new TenantId("")));
     }
 
     [Fact]
-    public void ConcurrentDuplicateKeysAdmitOnce()
+    public async Task ConcurrentDuplicateKeysAdmitOnce()
     {
         var (pipeline, store) = Harness();
         var command = Start(key: "race");
         var results = new AdmissionResult[8];
 
-        Parallel.For(0, results.Length, i => results[i] = pipeline.Submit(command));
+        var submitted = await Task.WhenAll(results.Select(_ => Task.Run(() => pipeline.SubmitAsync(command))));
+        submitted.CopyTo(results, 0);
 
         Assert.Equal(1, results.Count(r => r.Accepted && !r.Duplicate));
         Assert.Equal(7, results.Count(r => r.Duplicate));
-        Assert.Single(store.ExecutionEvents(new ExecutionId("exec-1")));
+        Assert.Single(await store.ExecutionEventsAsync(new ExecutionId("exec-1")));
     }
 
     [Fact]
-    public void AStaleEpochCommitsNothingAndARetryCanSucceed()
+    public async Task AStaleEpochCommitsNothingAndARetryCanSucceed()
     {
         var store = new InMemoryExecutionStore();
         var flipping = new FirstCommitGoesStale(store);
         var pipeline = new AdmissionPipeline(flipping, Catalog(), new FixedClock(When), new SequentialIds());
 
-        var stale = pipeline.Submit(Start(key: "once"));
-        var retried = pipeline.Submit(Start(key: "once"));
+        var stale = await pipeline.SubmitAsync(Start(key: "once"));
+        var retried = await pipeline.SubmitAsync(Start(key: "once"));
 
         Assert.Equal("stale-epoch", stale.Rule);
         Assert.Equal("conflict", stale.RejectionCode);
         Assert.False(stale.Accepted);
         Assert.True(retried.Accepted);
-        Assert.Single(store.ExecutionEvents(new ExecutionId("exec-1")));
+        Assert.Single(await store.ExecutionEventsAsync(new ExecutionId("exec-1")));
     }
 
     [Fact]
-    public void TheStoreRejectsAStaleEpochAndAConflictingCreateWithoutWriting()
+    public async Task TheStoreRejectsAStaleEpochAndAConflictingCreateWithoutWriting()
     {
         var store = new InMemoryExecutionStore();
-        var epoch = store.Epoch;
-        var first = store.Commit(epoch, CreateCommit("exec-1", "key-a"));
+        var epoch = await store.GetEpochAsync();
+        var first = await store.CommitAsync(epoch, CreateCommit("exec-1", "key-a"));
         store.AdvanceEpoch();
-        var stale = store.Commit(epoch, CreateCommit("exec-2", "key-b"));
-        var conflict = store.Commit(store.Epoch, CreateCommit("exec-1", "key-c"));
+        var stale = await store.CommitAsync(epoch, CreateCommit("exec-2", "key-b"));
+        var conflict = await store.CommitAsync(await store.GetEpochAsync(), CreateCommit("exec-1", "key-c"));
 
         Assert.Equal(CommitOutcomeKind.Committed, first.Kind);
         Assert.Equal(CommitOutcomeKind.StaleEpoch, stale.Kind);
         Assert.Equal(CommitOutcomeKind.Conflict, conflict.Kind);
-        Assert.Null(store.FindExecution(new ExecutionId("exec-2")));
-        Assert.Null(store.FindIdempotency(Acme, "key-c"));
-        Assert.Single(store.ExecutionEvents(new ExecutionId("exec-1")));
+        Assert.Null(await store.FindExecutionAsync(new ExecutionId("exec-2")));
+        Assert.Null(await store.FindIdempotencyAsync(Acme, "key-c"));
+        Assert.Single(await store.ExecutionEventsAsync(new ExecutionId("exec-1")));
     }
 
     private static CreateExecutionCommit CreateCommit(string execution, string key)
@@ -420,7 +678,7 @@ public class AdmissionPipelineTests
         return (pipeline, store);
     }
 
-    private static AdmissionCatalog Catalog() => new(
+    private static AdmissionCatalog Catalog(IEnumerable<ModelCallBudgetRule>? modelCalls = null) => new(
         [Operator.Id, Intruder.Id],
         [
             new Grant(Acme, Operator.Id, AdmissionActions.StartExecution),
@@ -430,7 +688,10 @@ public class AdmissionPipelineTests
             new Grant(Acme, Operator.Id, AdmissionActions.PublishArtifact),
             new Grant(Acme, Operator.Id, AdmissionActions.ModelCall),
             new Grant(Acme, Operator.Id, AdmissionActions.RecordStep),
-        ]);
+            new Grant(Acme, Operator.Id, AdmissionActions.CompleteExecution),
+            new Grant(Acme, Operator.Id, AdmissionActions.FailExecution),
+        ],
+        modelCalls: modelCalls);
 
     private static CommandEnvelope Start(
         string key = "k1",
@@ -541,25 +802,28 @@ public class AdmissionPipelineTests
     {
         private int _commits;
 
-        public long Epoch => inner.Epoch;
+        public Task<long> GetEpochAsync(CancellationToken cancellationToken = default) => inner.GetEpochAsync(cancellationToken);
 
-        public ExecutionState? FindExecution(ExecutionId id) => inner.FindExecution(id);
+        public Task<ExecutionState?> FindExecutionAsync(ExecutionId id, CancellationToken cancellationToken = default) =>
+            inner.FindExecutionAsync(id, cancellationToken);
 
-        public IdempotencyRecord? FindIdempotency(TenantId tenant, string idempotencyKey) =>
-            inner.FindIdempotency(tenant, idempotencyKey);
+        public Task<IdempotencyRecord?> FindIdempotencyAsync(TenantId tenant, string idempotencyKey, CancellationToken cancellationToken = default) =>
+            inner.FindIdempotencyAsync(tenant, idempotencyKey, cancellationToken);
 
-        public IReadOnlyList<EventEnvelope> ExecutionEvents(ExecutionId id) => inner.ExecutionEvents(id);
+        public Task<IReadOnlyList<EventEnvelope>> ExecutionEventsAsync(ExecutionId id, long afterSequence = 0, CancellationToken cancellationToken = default) =>
+            inner.ExecutionEventsAsync(id, afterSequence, cancellationToken);
 
-        public IReadOnlyList<EventEnvelope> TenantRejections(TenantId tenant) => inner.TenantRejections(tenant);
+        public Task<IReadOnlyList<EventEnvelope>> TenantRejectionsAsync(TenantId tenant, CancellationToken cancellationToken = default) =>
+            inner.TenantRejectionsAsync(tenant, cancellationToken);
 
-        public CommitOutcome Commit(long expectedEpoch, CommitRequest request)
+        public Task<CommitOutcome> CommitAsync(long expectedEpoch, CommitRequest request, CancellationToken cancellationToken = default)
         {
             if (Interlocked.Increment(ref _commits) == 1)
             {
-                return new CommitOutcome(CommitOutcomeKind.StaleEpoch, null, null);
+                return Task.FromResult(new CommitOutcome(CommitOutcomeKind.StaleEpoch, null, null));
             }
 
-            return inner.Commit(expectedEpoch, request);
+            return inner.CommitAsync(expectedEpoch, request, cancellationToken);
         }
     }
 }

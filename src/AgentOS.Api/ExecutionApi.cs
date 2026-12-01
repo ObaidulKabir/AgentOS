@@ -1,6 +1,7 @@
 using System.Text.Json;
 using Microsoft.AspNetCore.Http.Features;
 using AgentOS.Abstractions;
+using AgentOS.Agent;
 using AgentOS.Kernel.Admission;
 using AgentOS.Kernel.State;
 
@@ -8,7 +9,8 @@ namespace AgentOS.Api;
 
 /// <summary>
 /// Thin command HTTP surface. It builds a <see cref="CommandEnvelope"/> and submits it to the
-/// kernel. It does not change execution state itself and it never calls a model (ADR-0004).
+/// kernel. It does not change execution state itself and its endpoints never call a model
+/// (ADR-0004); with a hosted application, <see cref="ExecutionWorker"/> runs started executions.
 /// The event stream reads the execution log, which is the record of truth (Runtime §5).
 /// </summary>
 public static class ExecutionApi
@@ -19,12 +21,22 @@ public static class ExecutionApi
     private static readonly JsonSerializerOptions Json = new(JsonSerializerDefaults.Web);
     private static readonly TimeSpan StreamPollInterval = TimeSpan.FromMilliseconds(20);
 
-    /// <summary>One known caller for <c>dotnet run</c>. Tests pass their own catalog to the pipeline.</summary>
-    public static AdmissionCatalog LocalCatalog() => new(
-        [new PrincipalId("aos-api")],
-        [new Grant(new TenantId("local"), new PrincipalId("aos-api"), AdmissionActions.StartExecution)]);
+    public static readonly TenantId LocalTenant = new("local");
 
-    public static WebApplication Create(IExecutionStore store, AdmissionPipeline pipeline, string[]? args = null, string? listenUrl = null)
+    public static readonly PrincipalId LocalCaller = new("aos-api");
+
+    /// <summary>One known caller for <c>dotnet run</c> without a hosted application. Tests pass their own catalog to the pipeline.</summary>
+    public static AdmissionCatalog LocalCatalog() => new(
+        [LocalCaller],
+        [new Grant(LocalTenant, LocalCaller, AdmissionActions.StartExecution)]);
+
+    /// <param name="application">
+    /// The application this host runs. With one, a started execution of that application runs in
+    /// the background under its governance, and starts of any other application are refused.
+    /// Without one, the API only records starts.
+    /// </param>
+    public static WebApplication Create(
+        IExecutionStore store, AdmissionPipeline pipeline, string[]? args = null, string? listenUrl = null, HostedApplication? application = null)
     {
         ArgumentNullException.ThrowIfNull(store);
         ArgumentNullException.ThrowIfNull(pipeline);
@@ -46,16 +58,26 @@ public static class ExecutionApi
             options.SerializerOptions.PropertyNameCaseInsensitive = true;
         });
 
+        if (application is not null)
+        {
+            builder.Services.AddSingleton(application);
+            builder.Services.AddSingleton(pipeline);
+            builder.Services.AddSingleton<ExecutionWorker>();
+            builder.Services.AddHostedService(services => services.GetRequiredService<ExecutionWorker>());
+        }
+
         var app = builder.Build();
-        app.MapPost("/v1/executions", (HttpRequest request, CancellationToken cancellation) => Start(request, pipeline, cancellation));
-        app.MapGet("/v1/executions/{id}", (string id, HttpRequest request) => ReadExecution(id, request, store));
-        app.MapGet("/v1/executions/{id}/events", (string id, HttpRequest request) => ReadEvents(id, request, store));
+        var worker = app.Services.GetService<ExecutionWorker>();
+        app.MapPost("/v1/executions", (HttpRequest request, CancellationToken cancellation) => StartAsync(request, pipeline, application, worker, cancellation));
+        app.MapGet("/v1/executions/{id}", (string id, HttpRequest request, CancellationToken cancellation) => ReadExecutionAsync(id, request, store, cancellation));
+        app.MapGet("/v1/executions/{id}/events", (string id, HttpRequest request, CancellationToken cancellation) => ReadEventsAsync(id, request, store, cancellation));
         app.MapGet("/v1/executions/{id}/events/stream", (HttpContext context, string id, long? after, CancellationToken cancellation) =>
-            StreamEvents(context, id, after, store, cancellation));
+            StreamEventsAsync(context, id, after, store, cancellation));
         return app;
     }
 
-    private static async Task<IResult> Start(HttpRequest request, AdmissionPipeline pipeline, CancellationToken cancellation)
+    private static async Task<IResult> StartAsync(
+        HttpRequest request, AdmissionPipeline pipeline, HostedApplication? application, ExecutionWorker? worker, CancellationToken cancellation)
     {
         if (!TryCaller(request, out var tenant, out var principal, out var headerError))
         {
@@ -77,6 +99,11 @@ public static class ExecutionApi
             return Problem(StatusCodes.Status400BadRequest, "Request body is required.");
         }
 
+        if (application is not null && body.ApplicationName != application.Deployment.ApplicationName)
+        {
+            return Problem(StatusCodes.Status404NotFound, $"No application named '{body.ApplicationName}' is deployed here.");
+        }
+
         var executionId = body.ExecutionId ?? "";
         var command = new CommandEnvelope(
             new CommandId(string.IsNullOrWhiteSpace(body.CommandId) ? NewId("cmd") : body.CommandId),
@@ -92,19 +119,29 @@ public static class ExecutionApi
             CausationId: null,
             new StartExecutionPayload(body.ApplicationName ?? ""));
 
-        var result = pipeline.Submit(command);
+        var result = await pipeline.SubmitAsync(command, cancellation).ConfigureAwait(false);
         var visible = Visible(result.State, tenant);
+        if (result.Accepted && visible is { Phase: ExecutionPhase.Running } && worker is not null)
+        {
+            // A repeated start of a running execution resumes it, unless a run is already on it.
+            worker.TryRun(new ExecutionRun(
+                command.ExecutionId,
+                command.CorrelationId,
+                body.Input ?? "",
+                new ExecutionStart(command.Issuer, command.IdempotencyKey, command.Id.Value)));
+        }
+
         return Results.Json(ToResponse(result, visible), Json, statusCode: StatusFor(result));
     }
 
-    private static IResult ReadExecution(string id, HttpRequest request, IExecutionStore store)
+    private static async Task<IResult> ReadExecutionAsync(string id, HttpRequest request, IExecutionStore store, CancellationToken cancellation)
     {
         if (!TryCaller(request, out var tenant, out _, out var headerError))
         {
             return headerError;
         }
 
-        var state = store.FindExecution(new ExecutionId(id));
+        var state = await store.FindExecutionAsync(new ExecutionId(id), cancellation).ConfigureAwait(false);
         if (state is null || state.Tenant.Value != tenant)
         {
             return Results.NotFound();
@@ -113,7 +150,7 @@ public static class ExecutionApi
         return Results.Json(ToExecution(state), Json);
     }
 
-    private static IResult ReadEvents(string id, HttpRequest request, IExecutionStore store)
+    private static async Task<IResult> ReadEventsAsync(string id, HttpRequest request, IExecutionStore store, CancellationToken cancellation)
     {
         if (!TryCaller(request, out var tenant, out _, out var headerError))
         {
@@ -121,23 +158,25 @@ public static class ExecutionApi
         }
 
         var executionId = new ExecutionId(id);
-        var state = store.FindExecution(executionId);
+        var state = await store.FindExecutionAsync(executionId, cancellation).ConfigureAwait(false);
         if (state is null || state.Tenant.Value != tenant)
         {
             return Results.NotFound();
         }
 
-        var events = store.ExecutionEvents(executionId).Select(ToEvent).ToArray();
+        var events = (await store.ExecutionEventsAsync(executionId, cancellationToken: cancellation).ConfigureAwait(false)).Select(ToEvent).ToArray();
         return Results.Json(new EventListResponse(id, state.Revision, events), Json);
     }
 
     /// <summary>
     /// Server-sent events for one execution, in sequence order. <paramref name="after"/>, or the
     /// Last-Event-ID header when the query is omitted, is the last sequence the caller already has.
-    /// Events at or below that sequence are not sent again. The connection then stays open and
-    /// sends events that commit later.
+    /// Events at or below that sequence are not sent again. The connection then stays open, sends
+    /// events that commit later, and closes after the event that ends the execution (completed,
+    /// failed or cancelled), so a caller can await the outcome. Rejections recorded after that stay
+    /// readable from <c>/events</c>.
     /// </summary>
-    private static async Task StreamEvents(HttpContext context, string id, long? after, IExecutionStore store, CancellationToken cancellation)
+    private static async Task StreamEventsAsync(HttpContext context, string id, long? after, IExecutionStore store, CancellationToken cancellation)
     {
         var response = context.Response;
         if (!TryCaller(context.Request, out var tenant, out _, out _))
@@ -155,7 +194,7 @@ public static class ExecutionApi
         }
 
         var executionId = new ExecutionId(id);
-        var state = store.FindExecution(executionId);
+        var state = await store.FindExecutionAsync(executionId, cancellation).ConfigureAwait(false);
         if (state is null || state.Tenant.Value != tenant)
         {
             response.StatusCode = StatusCodes.Status404NotFound;
@@ -171,24 +210,25 @@ public static class ExecutionApi
         {
             while (!cancellation.IsCancellationRequested)
             {
-                state = store.FindExecution(executionId);
+                // State first: the events read next include everything up to its revision.
+                state = await store.FindExecutionAsync(executionId, cancellation).ConfigureAwait(false);
                 if (state is null || state.Tenant.Value != tenant)
                 {
                     break;
                 }
 
-                foreach (var item in store.ExecutionEvents(executionId))
+                foreach (var item in await store.ExecutionEventsAsync(executionId, position, cancellation).ConfigureAwait(false))
                 {
-                    if (item.Sequence <= position)
-                    {
-                        continue;
-                    }
-
-                    await WriteEvent(response, item, cancellation);
+                    await WriteEventAsync(response, item, cancellation).ConfigureAwait(false);
                     position = item.Sequence;
                 }
 
-                await Task.Delay(StreamPollInterval, cancellation);
+                if (state.Phase.IsTerminal())
+                {
+                    break;
+                }
+
+                await Task.Delay(StreamPollInterval, cancellation).ConfigureAwait(false);
             }
         }
         catch (OperationCanceledException) when (cancellation.IsCancellationRequested)
@@ -230,7 +270,7 @@ public static class ExecutionApi
         return false;
     }
 
-    private static async Task WriteEvent(HttpResponse response, EventEnvelope item, CancellationToken cancellation)
+    private static async Task WriteEventAsync(HttpResponse response, EventEnvelope item, CancellationToken cancellation)
     {
         var payload = JsonSerializer.Serialize(ToEvent(item), Json);
         await response.WriteAsync($"id: {item.Sequence}\n", cancellation);
@@ -321,12 +361,14 @@ public static class ExecutionApi
     private static string NewId(string prefix) => prefix + "-" + Guid.NewGuid().ToString("n");
 }
 
+/// <summary><see cref="Input"/> is the application's input text; it is not stored with the execution yet.</summary>
 public sealed record StartExecutionRequest(
     string? IdempotencyKey,
     string? ExecutionId,
     string? ApplicationName,
     string? CorrelationId,
-    string? CommandId);
+    string? CommandId,
+    string? Input = null);
 
 public sealed record AdmissionResponse(
     bool Accepted,

@@ -5,22 +5,24 @@ namespace AgentOS.Kernel.State;
 
 /// <summary>
 /// The port the kernel commits through (ADR-0017). One commit writes the new state, its event
-/// and the idempotency record together, or it writes nothing. <see cref="Epoch"/> is the lease
-/// fencing token (ADR-0003): a commit that captured an older epoch is rejected.
+/// and the idempotency record together, or it writes nothing. The epoch is the lease fencing
+/// token (ADR-0003): a commit that captured an older epoch is rejected. Implementations must be
+/// safe to call concurrently; the commit is the only place state changes.
 /// </summary>
 public interface IExecutionStore
 {
-    long Epoch { get; }
+    Task<long> GetEpochAsync(CancellationToken cancellationToken = default);
 
-    ExecutionState? FindExecution(ExecutionId id);
+    Task<ExecutionState?> FindExecutionAsync(ExecutionId id, CancellationToken cancellationToken = default);
 
-    IdempotencyRecord? FindIdempotency(TenantId tenant, string idempotencyKey);
+    Task<IdempotencyRecord?> FindIdempotencyAsync(TenantId tenant, string idempotencyKey, CancellationToken cancellationToken = default);
 
-    IReadOnlyList<EventEnvelope> ExecutionEvents(ExecutionId id);
+    /// <summary>Events of one execution with a sequence above <paramref name="afterSequence"/>, in order.</summary>
+    Task<IReadOnlyList<EventEnvelope>> ExecutionEventsAsync(ExecutionId id, long afterSequence = 0, CancellationToken cancellationToken = default);
 
-    IReadOnlyList<EventEnvelope> TenantRejections(TenantId tenant);
+    Task<IReadOnlyList<EventEnvelope>> TenantRejectionsAsync(TenantId tenant, CancellationToken cancellationToken = default);
 
-    CommitOutcome Commit(long expectedEpoch, CommitRequest request);
+    Task<CommitOutcome> CommitAsync(long expectedEpoch, CommitRequest request, CancellationToken cancellationToken = default);
 }
 
 /// <summary>

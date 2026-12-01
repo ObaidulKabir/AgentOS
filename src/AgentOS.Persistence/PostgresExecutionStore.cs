@@ -10,8 +10,10 @@ namespace AgentOS.Persistence;
 /// PostgreSQL implementation of <see cref="IExecutionStore"/>. One transaction writes the new
 /// state, its event, and the idempotency record, or it writes nothing (ADR-0003). The row in
 /// <c>kernel.lease</c> is the fencing token: a commit that captured an older epoch is rejected.
+/// Every commit locks that row, so commits are serialized node-wide; tenant rejection sequences
+/// and duplicate creates rely on that.
 /// </summary>
-public sealed class PostgresExecutionStore : IExecutionStore, IDisposable
+public sealed class PostgresExecutionStore : IExecutionStore, IDisposable, IAsyncDisposable
 {
     private readonly NpgsqlDataSource _dataSource;
 
@@ -27,92 +29,90 @@ public sealed class PostgresExecutionStore : IExecutionStore, IDisposable
     /// is not there yet. Later migrations belong to the migration runner; this only bootstraps
     /// the current log.
     /// </summary>
-    public static PostgresExecutionStore Open(string connectionString)
+    public static async Task<PostgresExecutionStore> OpenAsync(string connectionString, CancellationToken cancellationToken = default)
     {
-        EnsureCurrentSchema(connectionString);
+        await EnsureCurrentSchemaAsync(connectionString, cancellationToken).ConfigureAwait(false);
         return new PostgresExecutionStore(connectionString);
     }
 
-    public static void EnsureCurrentSchema(string connectionString)
+    public static async Task EnsureCurrentSchemaAsync(string connectionString, CancellationToken cancellationToken = default)
     {
-        using var dataSource = NpgsqlDataSource.Create(connectionString);
-        using var connection = dataSource.OpenConnection();
-        using var probe = new NpgsqlCommand("select to_regclass('kernel.lease')::text", connection);
-        if (probe.ExecuteScalar() is not string)
+        await using var dataSource = NpgsqlDataSource.Create(connectionString);
+        await using var connection = await dataSource.OpenConnectionAsync(cancellationToken).ConfigureAwait(false);
+        await using var probe = new NpgsqlCommand("select to_regclass('kernel.lease')::text", connection);
+        if (await probe.ExecuteScalarAsync(cancellationToken).ConfigureAwait(false) is not string)
         {
-            using var apply = new NpgsqlCommand(SchemaSql(), connection);
-            apply.ExecuteNonQuery();
+            await using var apply = new NpgsqlCommand(SchemaSql(), connection);
+            await apply.ExecuteNonQueryAsync(cancellationToken).ConfigureAwait(false);
             return;
         }
 
-        using var stepProbe = new NpgsqlCommand("select to_regclass('kernel.step')::text", connection);
-        if (stepProbe.ExecuteScalar() is string)
+        await using var stepProbe = new NpgsqlCommand("select to_regclass('kernel.step')::text", connection);
+        if (await stepProbe.ExecuteScalarAsync(cancellationToken).ConfigureAwait(false) is string)
             return;
 
-        using var steps = new NpgsqlCommand(StepSql(), connection);
-        steps.ExecuteNonQuery();
+        await using var steps = new NpgsqlCommand(StepSql(), connection);
+        await steps.ExecuteNonQueryAsync(cancellationToken).ConfigureAwait(false);
     }
 
-    internal static void RecreateSchema(string connectionString)
+    internal static async Task RecreateSchemaAsync(string connectionString)
     {
-        using var dataSource = NpgsqlDataSource.Create(connectionString);
-        using var connection = dataSource.OpenConnection();
-        using (var drop = new NpgsqlCommand("drop schema if exists kernel cascade", connection))
-            drop.ExecuteNonQuery();
-        using var apply = new NpgsqlCommand(SchemaSql(), connection);
-        apply.ExecuteNonQuery();
+        await using var dataSource = NpgsqlDataSource.Create(connectionString);
+        await using var connection = await dataSource.OpenConnectionAsync().ConfigureAwait(false);
+        await using (var drop = new NpgsqlCommand("drop schema if exists kernel cascade", connection))
+            await drop.ExecuteNonQueryAsync().ConfigureAwait(false);
+        await using var apply = new NpgsqlCommand(SchemaSql(), connection);
+        await apply.ExecuteNonQueryAsync().ConfigureAwait(false);
     }
 
-    public long Epoch
+    public async Task<long> GetEpochAsync(CancellationToken cancellationToken = default)
     {
-        get
-        {
-            using var connection = _dataSource.OpenConnection();
-            using var command = new NpgsqlCommand("select epoch from kernel.lease where id = 1", connection);
-            return (long)command.ExecuteScalar()!;
-        }
+        await using var connection = await _dataSource.OpenConnectionAsync(cancellationToken).ConfigureAwait(false);
+        await using var command = new NpgsqlCommand("select epoch from kernel.lease where id = 1", connection);
+        return (long)(await command.ExecuteScalarAsync(cancellationToken).ConfigureAwait(false))!;
     }
 
     /// <summary>Lease handoff. Commits that already read the previous epoch fail closed.</summary>
-    public void AdvanceEpoch()
+    public async Task AdvanceEpochAsync(CancellationToken cancellationToken = default)
     {
-        using var connection = _dataSource.OpenConnection();
-        using var command = new NpgsqlCommand("update kernel.lease set epoch = epoch + 1 where id = 1", connection);
-        command.ExecuteNonQuery();
+        await using var connection = await _dataSource.OpenConnectionAsync(cancellationToken).ConfigureAwait(false);
+        await using var command = new NpgsqlCommand("update kernel.lease set epoch = epoch + 1 where id = 1", connection);
+        await command.ExecuteNonQueryAsync(cancellationToken).ConfigureAwait(false);
     }
 
-    public ExecutionState? FindExecution(ExecutionId id)
+    public async Task<ExecutionState?> FindExecutionAsync(ExecutionId id, CancellationToken cancellationToken = default)
     {
-        using var connection = _dataSource.OpenConnection();
-        return LoadState(connection, null, id);
+        await using var connection = await _dataSource.OpenConnectionAsync(cancellationToken).ConfigureAwait(false);
+        return await LoadStateAsync(connection, null, id, cancellationToken).ConfigureAwait(false);
     }
 
-    public IdempotencyRecord? FindIdempotency(TenantId tenant, string idempotencyKey)
+    public async Task<IdempotencyRecord?> FindIdempotencyAsync(TenantId tenant, string idempotencyKey, CancellationToken cancellationToken = default)
     {
-        using var connection = _dataSource.OpenConnection();
-        return LoadIdempotency(connection, null, tenant, idempotencyKey);
+        await using var connection = await _dataSource.OpenConnectionAsync(cancellationToken).ConfigureAwait(false);
+        return await LoadIdempotencyAsync(connection, null, tenant, idempotencyKey, cancellationToken).ConfigureAwait(false);
     }
 
-    public IReadOnlyList<EventEnvelope> ExecutionEvents(ExecutionId id)
+    public async Task<IReadOnlyList<EventEnvelope>> ExecutionEventsAsync(ExecutionId id, long afterSequence = 0, CancellationToken cancellationToken = default)
     {
-        using var connection = _dataSource.OpenConnection();
-        using var command = new NpgsqlCommand(
+        await using var connection = await _dataSource.OpenConnectionAsync(cancellationToken).ConfigureAwait(false);
+        await using var command = new NpgsqlCommand(
             """
             select event_id, type, type_version, subject_kind, subject_id, tenant, execution_id,
                    sequence, occurred_at, actor_id, actor_origin, correlation_id, causation_id, payload_json
             from kernel.execution_event
-            where execution_id = $1
+            where execution_id = $1 and sequence > $2
             order by sequence
             """,
             connection);
         command.Parameters.AddWithValue(id.Value);
-        return ReadEvents(command);
+        command.Parameters.AddWithValue(afterSequence);
+        return await ReadEventsAsync(command, cancellationToken).ConfigureAwait(false);
     }
 
-    public IReadOnlyList<EventEnvelope> TenantRejections(TenantId tenant)
+    public async Task<IReadOnlyList<EventEnvelope>> TenantRejectionsAsync(TenantId tenant, CancellationToken cancellationToken = default)
     {
-        using var connection = _dataSource.OpenConnection();
-        using var command = new NpgsqlCommand(
+        await using var connection = await _dataSource.OpenConnectionAsync(cancellationToken).ConfigureAwait(false);
+        await using var command = new NpgsqlCommand(
             """
             select event_id, type, type_version, subject_kind, subject_id, tenant, execution_id,
                    sequence, occurred_at, actor_id, actor_origin, correlation_id, causation_id, payload_json
@@ -122,183 +122,164 @@ public sealed class PostgresExecutionStore : IExecutionStore, IDisposable
             """,
             connection);
         command.Parameters.AddWithValue(tenant.Value);
-        return ReadEvents(command);
+        return await ReadEventsAsync(command, cancellationToken).ConfigureAwait(false);
     }
 
-    public CommitOutcome Commit(long expectedEpoch, CommitRequest request)
+    public async Task<CommitOutcome> CommitAsync(long expectedEpoch, CommitRequest request, CancellationToken cancellationToken = default)
     {
         ArgumentNullException.ThrowIfNull(request);
-        using var connection = _dataSource.OpenConnection();
-        using var tx = connection.BeginTransaction();
+        await using var connection = await _dataSource.OpenConnectionAsync(cancellationToken).ConfigureAwait(false);
+        await using var tx = await connection.BeginTransactionAsync(cancellationToken).ConfigureAwait(false);
 
-        using (var lease = new NpgsqlCommand("select epoch from kernel.lease where id = 1 for update", connection, tx))
+        await using (var lease = new NpgsqlCommand("select epoch from kernel.lease where id = 1 for update", connection, tx))
         {
-            var epoch = (long)lease.ExecuteScalar()!;
+            var epoch = (long)(await lease.ExecuteScalarAsync(cancellationToken).ConfigureAwait(false))!;
             if (epoch != expectedEpoch)
             {
-                tx.Rollback();
+                await tx.RollbackAsync(cancellationToken).ConfigureAwait(false);
                 return new CommitOutcome(CommitOutcomeKind.StaleEpoch, null, null);
             }
         }
 
-        var existing = LoadIdempotency(connection, tx, request.Idempotency.Tenant, request.Idempotency.Key);
+        var existing = await LoadIdempotencyAsync(connection, tx, request.Idempotency.Tenant, request.Idempotency.Key, cancellationToken).ConfigureAwait(false);
         if (existing is not null)
         {
-            var current = LoadState(connection, tx, request.ExecutionId);
-            tx.Commit();
+            var current = await LoadStateAsync(connection, tx, request.ExecutionId, cancellationToken).ConfigureAwait(false);
+            await tx.CommitAsync(cancellationToken).ConfigureAwait(false);
             return new CommitOutcome(CommitOutcomeKind.Duplicate, existing, current);
         }
 
-        var outcome = Apply(connection, tx, request);
+        var outcome = await ApplyAsync(connection, tx, request, cancellationToken).ConfigureAwait(false);
         if (outcome.Kind != CommitOutcomeKind.Committed)
         {
-            tx.Rollback();
+            await tx.RollbackAsync(cancellationToken).ConfigureAwait(false);
             return outcome;
         }
 
-        tx.Commit();
+        await tx.CommitAsync(cancellationToken).ConfigureAwait(false);
         return outcome;
     }
 
     public void Dispose() => _dataSource.Dispose();
 
-    private static CommitOutcome Apply(NpgsqlConnection connection, NpgsqlTransaction tx, CommitRequest request)
+    public ValueTask DisposeAsync() => _dataSource.DisposeAsync();
+
+    private static async Task<CommitOutcome> ApplyAsync(NpgsqlConnection connection, NpgsqlTransaction tx, CommitRequest request, CancellationToken ct)
     {
         switch (request)
         {
             case CreateExecutionCommit create:
-                if (LoadState(connection, tx, create.ExecutionId) is not null)
+                if (await LoadStateAsync(connection, tx, create.ExecutionId, ct).ConfigureAwait(false) is not null)
                     return new CommitOutcome(CommitOutcomeKind.Conflict, null, null);
 
-                Execute(connection, tx,
+                await ExecuteAsync(connection, tx, ct,
                     """
                     insert into kernel.execution (execution_id, tenant, application_name, phase, revision)
                     values ($1, $2, $3, $4, 1)
                     """,
-                    create.ExecutionId.Value, create.Tenant.Value, create.ApplicationName, nameof(ExecutionPhase.Running));
-                InsertEvent(connection, tx, "kernel.execution_event", create.Tenant, create.ExecutionId, 1, create.Event);
-                InsertIdempotency(connection, tx, create.Idempotency);
-                return new CommitOutcome(CommitOutcomeKind.Committed, create.Idempotency, LoadState(connection, tx, create.ExecutionId));
+                    create.ExecutionId.Value, create.Tenant.Value, create.ApplicationName, nameof(ExecutionPhase.Running)).ConfigureAwait(false);
+                await InsertEventAsync(connection, tx, "kernel.execution_event", create.Tenant, create.ExecutionId, 1, create.Event, ct).ConfigureAwait(false);
+                return await CommittedAsync(connection, tx, create, ct).ConfigureAwait(false);
 
             case ApplyTransitionCommit apply:
-                var running = LockExecution(connection, tx, apply.ExecutionId);
+                var running = await LockExecutionAsync(connection, tx, apply.ExecutionId, ct).ConfigureAwait(false);
                 if (running is null || running.Tenant != apply.Tenant || running.Revision != apply.ExpectedRevision || running.Phase != ExecutionPhase.Running)
                     return new CommitOutcome(CommitOutcomeKind.Conflict, null, null);
 
-                var nextRevision = running.Revision + 1;
-                SetRevision(connection, tx, apply.ExecutionId, apply.Phase, nextRevision);
-                InsertEvent(connection, tx, "kernel.execution_event", apply.Tenant, apply.ExecutionId, nextRevision, apply.Event);
-                InsertIdempotency(connection, tx, apply.Idempotency);
-                return new CommitOutcome(CommitOutcomeKind.Committed, apply.Idempotency, LoadState(connection, tx, apply.ExecutionId));
+                await AdvanceAsync(connection, tx, apply, apply.Phase, running.Revision + 1, ct).ConfigureAwait(false);
+                return await CommittedAsync(connection, tx, apply, ct).ConfigureAwait(false);
 
             case BeginModelCallCommit begin:
-                var beginning = LockExecution(connection, tx, begin.ExecutionId);
+                var beginning = await LockExecutionAsync(connection, tx, begin.ExecutionId, ct).ConfigureAwait(false);
                 if (beginning is null || beginning.Tenant != begin.Tenant || beginning.Revision != begin.ExpectedRevision
                     || beginning.Phase != ExecutionPhase.Running
                     || beginning.ModelCalls.Any(c => c.WorkItemName == begin.Call.WorkItemName))
                     return new CommitOutcome(CommitOutcomeKind.Conflict, null, null);
 
-                var beginRevision = beginning.Revision + 1;
-                Execute(connection, tx,
+                await ExecuteAsync(connection, tx, ct,
                     """
                     insert into kernel.model_call (execution_id, ordinal, work_item_name, offering_id, idempotency_key, content)
                     values ($1, $2, $3, $4, $5, $6)
                     """,
-                    begin.ExecutionId.Value, beginning.ModelCalls.Count + 1, begin.Call.WorkItemName, begin.Call.OfferingId, begin.Call.IdempotencyKey, begin.Call.Content);
-                SetRevision(connection, tx, begin.ExecutionId, beginning.Phase, beginRevision);
-                InsertEvent(connection, tx, "kernel.execution_event", begin.Tenant, begin.ExecutionId, beginRevision, begin.Event);
-                InsertIdempotency(connection, tx, begin.Idempotency);
-                return new CommitOutcome(CommitOutcomeKind.Committed, begin.Idempotency, LoadState(connection, tx, begin.ExecutionId));
+                    begin.ExecutionId.Value, beginning.ModelCalls.Count + 1, begin.Call.WorkItemName, begin.Call.OfferingId, begin.Call.IdempotencyKey, begin.Call.Content).ConfigureAwait(false);
+                await AdvanceAsync(connection, tx, begin, beginning.Phase, beginning.Revision + 1, ct).ConfigureAwait(false);
+                return await CommittedAsync(connection, tx, begin, ct).ConfigureAwait(false);
 
             case CompleteModelCallCommit complete:
-                var completing = LockExecution(connection, tx, complete.ExecutionId);
+                var completing = await LockExecutionAsync(connection, tx, complete.ExecutionId, ct).ConfigureAwait(false);
                 var open = completing?.ModelCalls.FirstOrDefault(c => c.WorkItemName == complete.WorkItemName);
                 if (completing is null || completing.Tenant != complete.Tenant || completing.Revision != complete.ExpectedRevision
                     || completing.Phase != ExecutionPhase.Running || open is null || open.Content is not null || open.OfferingId != complete.OfferingId)
                     return new CommitOutcome(CommitOutcomeKind.Conflict, null, null);
 
-                var completeRevision = completing.Revision + 1;
-                Execute(connection, tx,
+                await ExecuteAsync(connection, tx, ct,
                     "update kernel.model_call set content = $1 where execution_id = $2 and work_item_name = $3",
-                    complete.Content, complete.ExecutionId.Value, complete.WorkItemName);
-                SetRevision(connection, tx, complete.ExecutionId, completing.Phase, completeRevision);
-                InsertEvent(connection, tx, "kernel.execution_event", complete.Tenant, complete.ExecutionId, completeRevision, complete.Event);
-                InsertIdempotency(connection, tx, complete.Idempotency);
-                return new CommitOutcome(CommitOutcomeKind.Committed, complete.Idempotency, LoadState(connection, tx, complete.ExecutionId));
+                    complete.Content, complete.ExecutionId.Value, complete.WorkItemName).ConfigureAwait(false);
+                await AdvanceAsync(connection, tx, complete, completing.Phase, completing.Revision + 1, ct).ConfigureAwait(false);
+                return await CommittedAsync(connection, tx, complete, ct).ConfigureAwait(false);
 
             case BeginStepCommit beginStep:
-                var stepping = LockExecution(connection, tx, beginStep.ExecutionId);
+                var stepping = await LockExecutionAsync(connection, tx, beginStep.ExecutionId, ct).ConfigureAwait(false);
                 if (stepping is null || stepping.Tenant != beginStep.Tenant || stepping.Revision != beginStep.ExpectedRevision
                     || stepping.Phase != ExecutionPhase.Running
                     || stepping.Steps.Any(s => s.WorkItemName == beginStep.Step.WorkItemName))
                     return new CommitOutcome(CommitOutcomeKind.Conflict, null, null);
 
-                var stepRevision = stepping.Revision + 1;
-                Execute(connection, tx,
+                await ExecuteAsync(connection, tx, ct,
                     """
                     insert into kernel.step (execution_id, ordinal, work_item_name, step_number, outcome)
                     values ($1, $2, $3, $4, $5)
                     """,
-                    beginStep.ExecutionId.Value, stepping.Steps.Count + 1, beginStep.Step.WorkItemName, beginStep.Step.Number, beginStep.Step.Outcome);
-                SetRevision(connection, tx, beginStep.ExecutionId, stepping.Phase, stepRevision);
-                InsertEvent(connection, tx, "kernel.execution_event", beginStep.Tenant, beginStep.ExecutionId, stepRevision, beginStep.Event);
-                InsertIdempotency(connection, tx, beginStep.Idempotency);
-                return new CommitOutcome(CommitOutcomeKind.Committed, beginStep.Idempotency, LoadState(connection, tx, beginStep.ExecutionId));
+                    beginStep.ExecutionId.Value, stepping.Steps.Count + 1, beginStep.Step.WorkItemName, beginStep.Step.Number, beginStep.Step.Outcome).ConfigureAwait(false);
+                await AdvanceAsync(connection, tx, beginStep, stepping.Phase, stepping.Revision + 1, ct).ConfigureAwait(false);
+                return await CommittedAsync(connection, tx, beginStep, ct).ConfigureAwait(false);
 
             case CompleteStepCommit completeStep:
-                var closing = LockExecution(connection, tx, completeStep.ExecutionId);
+                var closing = await LockExecutionAsync(connection, tx, completeStep.ExecutionId, ct).ConfigureAwait(false);
                 var openStep = closing?.Steps.FirstOrDefault(s => s.WorkItemName == completeStep.WorkItemName);
                 if (closing is null || closing.Tenant != completeStep.Tenant || closing.Revision != completeStep.ExpectedRevision
                     || closing.Phase != ExecutionPhase.Running || openStep is null || openStep.Outcome is not null
                     || closing.Artifacts.All(a => a.WorkItemName != completeStep.WorkItemName))
                     return new CommitOutcome(CommitOutcomeKind.Conflict, null, null);
 
-                var closeRevision = closing.Revision + 1;
-                Execute(connection, tx,
+                await ExecuteAsync(connection, tx, ct,
                     "update kernel.step set outcome = $1 where execution_id = $2 and work_item_name = $3",
-                    completeStep.Outcome, completeStep.ExecutionId.Value, completeStep.WorkItemName);
-                SetRevision(connection, tx, completeStep.ExecutionId, closing.Phase, closeRevision);
-                InsertEvent(connection, tx, "kernel.execution_event", completeStep.Tenant, completeStep.ExecutionId, closeRevision, completeStep.Event);
-                InsertIdempotency(connection, tx, completeStep.Idempotency);
-                return new CommitOutcome(CommitOutcomeKind.Committed, completeStep.Idempotency, LoadState(connection, tx, completeStep.ExecutionId));
+                    completeStep.Outcome, completeStep.ExecutionId.Value, completeStep.WorkItemName).ConfigureAwait(false);
+                await AdvanceAsync(connection, tx, completeStep, closing.Phase, closing.Revision + 1, ct).ConfigureAwait(false);
+                return await CommittedAsync(connection, tx, completeStep, ct).ConfigureAwait(false);
 
             case PublishArtifactCommit publish:
-                var publishing = LockExecution(connection, tx, publish.ExecutionId);
+                var publishing = await LockExecutionAsync(connection, tx, publish.ExecutionId, ct).ConfigureAwait(false);
                 if (publishing is null || publishing.Tenant != publish.Tenant || publishing.Revision != publish.ExpectedRevision
                     || publishing.Phase != ExecutionPhase.Running
                     || publishing.Artifacts.Any(a => a.WorkItemName == publish.Artifact.WorkItemName))
                     return new CommitOutcome(CommitOutcomeKind.Conflict, null, null);
 
-                var publishRevision = publishing.Revision + 1;
-                Execute(connection, tx,
+                await ExecuteAsync(connection, tx, ct,
                     """
                     insert into kernel.artifact (execution_id, ordinal, work_item_name, artifact_type, offering_id, content)
                     values ($1, $2, $3, $4, $5, $6)
                     """,
                     publish.ExecutionId.Value, publishing.Artifacts.Count + 1, publish.Artifact.WorkItemName,
-                    publish.Artifact.ArtifactType, publish.Artifact.OfferingId, publish.Artifact.Content);
-                SetRevision(connection, tx, publish.ExecutionId, publishing.Phase, publishRevision);
-                InsertEvent(connection, tx, "kernel.execution_event", publish.Tenant, publish.ExecutionId, publishRevision, publish.Event);
-                InsertIdempotency(connection, tx, publish.Idempotency);
-                return new CommitOutcome(CommitOutcomeKind.Committed, publish.Idempotency, LoadState(connection, tx, publish.ExecutionId));
+                    publish.Artifact.ArtifactType, publish.Artifact.OfferingId, publish.Artifact.Content).ConfigureAwait(false);
+                await AdvanceAsync(connection, tx, publish, publishing.Phase, publishing.Revision + 1, ct).ConfigureAwait(false);
+                return await CommittedAsync(connection, tx, publish, ct).ConfigureAwait(false);
 
             case RecordRejectionCommit rejection:
                 ExecutionState? state = null;
-                var target = LockExecution(connection, tx, rejection.ExecutionId);
+                var target = await LockExecutionAsync(connection, tx, rejection.ExecutionId, ct).ConfigureAwait(false);
                 if (rejection.AppendToExecutionIfPresent && target is not null && target.Tenant == rejection.Tenant)
                 {
-                    var revision = target.Revision + 1;
-                    SetRevision(connection, tx, rejection.ExecutionId, target.Phase, revision);
-                    InsertEvent(connection, tx, "kernel.execution_event", rejection.Tenant, rejection.ExecutionId, revision, rejection.Event);
-                    state = LoadState(connection, tx, rejection.ExecutionId);
+                    await AdvanceAsync(connection, tx, rejection, target.Phase, target.Revision + 1, ct).ConfigureAwait(false);
+                    state = await LoadStateAsync(connection, tx, rejection.ExecutionId, ct).ConfigureAwait(false);
                 }
                 else
                 {
-                    var sequence = NextRejectionSequence(connection, tx, rejection.Tenant);
-                    InsertEvent(connection, tx, "kernel.tenant_rejection", rejection.Tenant, rejection.ExecutionId, sequence, rejection.Event);
+                    var sequence = await NextRejectionSequenceAsync(connection, tx, rejection.Tenant, ct).ConfigureAwait(false);
+                    await InsertEventAsync(connection, tx, "kernel.tenant_rejection", rejection.Tenant, rejection.ExecutionId, sequence, rejection.Event, ct).ConfigureAwait(false);
                 }
 
-                InsertIdempotency(connection, tx, rejection.Idempotency);
+                await InsertIdempotencyAsync(connection, tx, rejection.Idempotency, ct).ConfigureAwait(false);
                 return new CommitOutcome(CommitOutcomeKind.Committed, rejection.Idempotency, state);
 
             default:
@@ -306,33 +287,41 @@ public sealed class PostgresExecutionStore : IExecutionStore, IDisposable
         }
     }
 
-    private static ExecutionState? LockExecution(NpgsqlConnection connection, NpgsqlTransaction tx, ExecutionId id)
+    /// <summary>Moves the execution to <paramref name="revision"/> and appends the request's event at that sequence.</summary>
+    private static async Task AdvanceAsync(NpgsqlConnection connection, NpgsqlTransaction tx, CommitRequest request, ExecutionPhase phase, long revision, CancellationToken ct)
     {
-        using var command = new NpgsqlCommand("select execution_id from kernel.execution where execution_id = $1 for update", connection, tx);
-        command.Parameters.AddWithValue(id.Value);
-        if (command.ExecuteScalar() is null or DBNull)
-            return null;
-        return LoadState(connection, tx, id);
-    }
-
-    private static void SetRevision(NpgsqlConnection connection, NpgsqlTransaction tx, ExecutionId id, ExecutionPhase phase, long revision)
-    {
-        Execute(connection, tx,
+        await ExecuteAsync(connection, tx, ct,
             "update kernel.execution set phase = $1, revision = $2 where execution_id = $3",
-            phase.ToString(), revision, id.Value);
+            phase.ToString(), revision, request.ExecutionId.Value).ConfigureAwait(false);
+        await InsertEventAsync(connection, tx, "kernel.execution_event", request.Tenant, request.ExecutionId, revision, request.Event, ct).ConfigureAwait(false);
     }
 
-    private static long NextRejectionSequence(NpgsqlConnection connection, NpgsqlTransaction tx, TenantId tenant)
+    private static async Task<CommitOutcome> CommittedAsync(NpgsqlConnection connection, NpgsqlTransaction tx, CommitRequest request, CancellationToken ct)
     {
-        using var command = new NpgsqlCommand(
+        await InsertIdempotencyAsync(connection, tx, request.Idempotency, ct).ConfigureAwait(false);
+        var state = await LoadStateAsync(connection, tx, request.ExecutionId, ct).ConfigureAwait(false);
+        return new CommitOutcome(CommitOutcomeKind.Committed, request.Idempotency, state);
+    }
+
+    private static async Task<ExecutionState?> LockExecutionAsync(NpgsqlConnection connection, NpgsqlTransaction tx, ExecutionId id, CancellationToken ct)
+    {
+        await using var command = new NpgsqlCommand("select execution_id from kernel.execution where execution_id = $1 for update", connection, tx);
+        command.Parameters.AddWithValue(id.Value);
+        if (await command.ExecuteScalarAsync(ct).ConfigureAwait(false) is null or DBNull)
+            return null;
+        return await LoadStateAsync(connection, tx, id, ct).ConfigureAwait(false);
+    }
+
+    private static async Task<long> NextRejectionSequenceAsync(NpgsqlConnection connection, NpgsqlTransaction tx, TenantId tenant, CancellationToken ct)
+    {
+        await using var command = new NpgsqlCommand(
             "select coalesce(max(sequence), 0) + 1 from kernel.tenant_rejection where tenant = $1", connection, tx);
         command.Parameters.AddWithValue(tenant.Value);
-        return (long)command.ExecuteScalar()!;
+        return (long)(await command.ExecuteScalarAsync(ct).ConfigureAwait(false))!;
     }
 
-    private static void InsertEvent(NpgsqlConnection connection, NpgsqlTransaction tx, string table, TenantId tenant, ExecutionId executionId, long sequence, PendingEvent pending)
-    {
-        Execute(connection, tx,
+    private static Task InsertEventAsync(NpgsqlConnection connection, NpgsqlTransaction tx, string table, TenantId tenant, ExecutionId executionId, long sequence, PendingEvent pending, CancellationToken ct) =>
+        ExecuteAsync(connection, tx, ct,
             $"""
             insert into {table}
                 (execution_id, sequence, event_id, type, type_version, subject_kind, subject_id, tenant,
@@ -342,97 +331,101 @@ public sealed class PostgresExecutionStore : IExecutionStore, IDisposable
             executionId.Value, sequence, pending.Id.Value, pending.Type, pending.TypeVersion, pending.Subject.Kind, pending.Subject.Id,
             tenant.Value, pending.OccurredAt, pending.Actor.Id.Value, pending.Actor.Origin.ToString(), pending.CorrelationId.Value,
             pending.CausationId, pending.PayloadJson);
-    }
 
-    private static void InsertIdempotency(NpgsqlConnection connection, NpgsqlTransaction tx, IdempotencyRecord record)
-    {
-        Execute(connection, tx,
+    private static Task InsertIdempotencyAsync(NpgsqlConnection connection, NpgsqlTransaction tx, IdempotencyRecord record, CancellationToken ct) =>
+        ExecuteAsync(connection, tx, ct,
             """
             insert into kernel.idempotency (tenant, key, accepted, deciding_stage, rule, rejection_code, message)
             values ($1, $2, $3, $4, $5, $6, $7)
             """,
             record.Tenant.Value, record.Key, record.Accepted, record.DecidingStage.ToString(), record.Rule, record.RejectionCode, record.Message);
+
+    private static async Task<ExecutionState?> LoadStateAsync(NpgsqlConnection connection, NpgsqlTransaction? tx, ExecutionId id, CancellationToken ct)
+    {
+        TenantId tenant;
+        string application;
+        ExecutionPhase phase;
+        long revision;
+        await using (var command = new NpgsqlCommand(
+            "select tenant, application_name, phase, revision from kernel.execution where execution_id = $1", connection, tx))
+        {
+            command.Parameters.AddWithValue(id.Value);
+            await using var reader = await command.ExecuteReaderAsync(ct).ConfigureAwait(false);
+            if (!await reader.ReadAsync(ct).ConfigureAwait(false))
+                return null;
+
+            tenant = new TenantId(reader.GetString(0));
+            application = reader.GetString(1);
+            phase = Enum.Parse<ExecutionPhase>(reader.GetString(2));
+            revision = reader.GetInt64(3);
+        }
+
+        // One connection runs one command at a time, so the three journals load in turn.
+        var artifacts = await LoadArtifactsAsync(connection, tx, id, ct).ConfigureAwait(false);
+        var calls = await LoadModelCallsAsync(connection, tx, id, ct).ConfigureAwait(false);
+        var steps = await LoadStepsAsync(connection, tx, id, ct).ConfigureAwait(false);
+        return new ExecutionState(id, tenant, application, phase, revision, artifacts, calls, steps);
     }
 
-    private static ExecutionState? LoadState(NpgsqlConnection connection, NpgsqlTransaction? tx, ExecutionId id)
+    private static async Task<PublishedArtifact[]> LoadArtifactsAsync(NpgsqlConnection connection, NpgsqlTransaction? tx, ExecutionId id, CancellationToken ct)
     {
-        using var command = new NpgsqlCommand(
-            "select tenant, application_name, phase, revision from kernel.execution where execution_id = $1", connection, tx);
-        command.Parameters.AddWithValue(id.Value);
-        using var reader = command.ExecuteReader();
-        if (!reader.Read())
-            return null;
-
-        var tenant = new TenantId(reader.GetString(0));
-        var application = reader.GetString(1);
-        var phase = Enum.Parse<ExecutionPhase>(reader.GetString(2));
-        var revision = reader.GetInt64(3);
-        reader.Close();
-
-        return new ExecutionState(
-            id, tenant, application, phase, revision,
-            LoadArtifacts(connection, tx, id), LoadModelCalls(connection, tx, id), LoadSteps(connection, tx, id));
-    }
-
-    private static PublishedArtifact[] LoadArtifacts(NpgsqlConnection connection, NpgsqlTransaction? tx, ExecutionId id)
-    {
-        using var command = new NpgsqlCommand(
+        await using var command = new NpgsqlCommand(
             """
             select work_item_name, artifact_type, offering_id, content
             from kernel.artifact where execution_id = $1 order by ordinal
             """,
             connection, tx);
         command.Parameters.AddWithValue(id.Value);
-        using var reader = command.ExecuteReader();
+        await using var reader = await command.ExecuteReaderAsync(ct).ConfigureAwait(false);
         var items = new List<PublishedArtifact>();
-        while (reader.Read())
+        while (await reader.ReadAsync(ct).ConfigureAwait(false))
             items.Add(new PublishedArtifact(reader.GetString(0), reader.GetString(1), reader.GetString(2), reader.GetString(3)));
         return items.ToArray();
     }
 
-    private static StepJournal[] LoadSteps(NpgsqlConnection connection, NpgsqlTransaction? tx, ExecutionId id)
+    private static async Task<StepJournal[]> LoadStepsAsync(NpgsqlConnection connection, NpgsqlTransaction? tx, ExecutionId id, CancellationToken ct)
     {
-        using var command = new NpgsqlCommand(
+        await using var command = new NpgsqlCommand(
             """
             select work_item_name, step_number, outcome
             from kernel.step where execution_id = $1 order by ordinal
             """,
             connection, tx);
         command.Parameters.AddWithValue(id.Value);
-        using var reader = command.ExecuteReader();
+        await using var reader = await command.ExecuteReaderAsync(ct).ConfigureAwait(false);
         var items = new List<StepJournal>();
-        while (reader.Read())
+        while (await reader.ReadAsync(ct).ConfigureAwait(false))
         {
             items.Add(new StepJournal(
                 reader.GetString(0), reader.GetInt32(1),
-                reader.IsDBNull(2) ? null : reader.GetString(2)));
+                await reader.IsDBNullAsync(2, ct).ConfigureAwait(false) ? null : reader.GetString(2)));
         }
         return items.ToArray();
     }
 
-    private static ModelCallJournal[] LoadModelCalls(NpgsqlConnection connection, NpgsqlTransaction? tx, ExecutionId id)
+    private static async Task<ModelCallJournal[]> LoadModelCallsAsync(NpgsqlConnection connection, NpgsqlTransaction? tx, ExecutionId id, CancellationToken ct)
     {
-        using var command = new NpgsqlCommand(
+        await using var command = new NpgsqlCommand(
             """
             select work_item_name, offering_id, idempotency_key, content
             from kernel.model_call where execution_id = $1 order by ordinal
             """,
             connection, tx);
         command.Parameters.AddWithValue(id.Value);
-        using var reader = command.ExecuteReader();
+        await using var reader = await command.ExecuteReaderAsync(ct).ConfigureAwait(false);
         var items = new List<ModelCallJournal>();
-        while (reader.Read())
+        while (await reader.ReadAsync(ct).ConfigureAwait(false))
         {
             items.Add(new ModelCallJournal(
                 reader.GetString(0), reader.GetString(1), reader.GetString(2),
-                reader.IsDBNull(3) ? null : reader.GetString(3)));
+                await reader.IsDBNullAsync(3, ct).ConfigureAwait(false) ? null : reader.GetString(3)));
         }
         return items.ToArray();
     }
 
-    private static IdempotencyRecord? LoadIdempotency(NpgsqlConnection connection, NpgsqlTransaction? tx, TenantId tenant, string key)
+    private static async Task<IdempotencyRecord?> LoadIdempotencyAsync(NpgsqlConnection connection, NpgsqlTransaction? tx, TenantId tenant, string key, CancellationToken ct)
     {
-        using var command = new NpgsqlCommand(
+        await using var command = new NpgsqlCommand(
             """
             select accepted, deciding_stage, rule, rejection_code, message
             from kernel.idempotency where tenant = $1 and key = $2
@@ -440,8 +433,8 @@ public sealed class PostgresExecutionStore : IExecutionStore, IDisposable
             connection, tx);
         command.Parameters.AddWithValue(tenant.Value);
         command.Parameters.AddWithValue(key);
-        using var reader = command.ExecuteReader();
-        if (!reader.Read())
+        await using var reader = await command.ExecuteReaderAsync(ct).ConfigureAwait(false);
+        if (!await reader.ReadAsync(ct).ConfigureAwait(false))
             return null;
 
         return new IdempotencyRecord(
@@ -450,15 +443,15 @@ public sealed class PostgresExecutionStore : IExecutionStore, IDisposable
             reader.GetBoolean(0),
             Enum.Parse<AdmissionStage>(reader.GetString(1)),
             reader.GetString(2),
-            reader.IsDBNull(3) ? null : reader.GetString(3),
+            await reader.IsDBNullAsync(3, ct).ConfigureAwait(false) ? null : reader.GetString(3),
             reader.GetString(4));
     }
 
-    private static List<EventEnvelope> ReadEvents(NpgsqlCommand command)
+    private static async Task<IReadOnlyList<EventEnvelope>> ReadEventsAsync(NpgsqlCommand command, CancellationToken ct)
     {
-        using var reader = command.ExecuteReader();
+        await using var reader = await command.ExecuteReaderAsync(ct).ConfigureAwait(false);
         var events = new List<EventEnvelope>();
-        while (reader.Read())
+        while (await reader.ReadAsync(ct).ConfigureAwait(false))
         {
             events.Add(new EventEnvelope(
                 new EventId(reader.GetString(0)),
@@ -477,12 +470,12 @@ public sealed class PostgresExecutionStore : IExecutionStore, IDisposable
         return events;
     }
 
-    private static void Execute(NpgsqlConnection connection, NpgsqlTransaction tx, string sql, params object?[] values)
+    private static async Task ExecuteAsync(NpgsqlConnection connection, NpgsqlTransaction tx, CancellationToken ct, string sql, params object?[] values)
     {
-        using var command = new NpgsqlCommand(sql, connection, tx);
+        await using var command = new NpgsqlCommand(sql, connection, tx);
         foreach (var value in values)
             command.Parameters.AddWithValue(value ?? DBNull.Value);
-        command.ExecuteNonQuery();
+        await command.ExecuteNonQueryAsync(ct).ConfigureAwait(false);
     }
 
     private static string SchemaSql() => ReadMigration("AgentOS.Persistence.0002_execution_log.sql");

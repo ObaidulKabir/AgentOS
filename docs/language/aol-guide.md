@@ -33,6 +33,10 @@ capability Summarize(text: Text) -> Text {
 agent Summarizer {
   role "You summarize the input."
   provides Summarize
+  autonomy {
+    allow call
+    allow publish
+  }
 }
 
 application SummarizeOnce {
@@ -46,6 +50,129 @@ application SummarizeOnce {
 ```
 
 `module` names the file. Each segment of the name has to be an ordinary word: `union` and `application` are reserved, so `learn.union` is not a module name. A `capability` is a typed operation. An `agent` provides that capability and carries the instruction in `role`. An `application` is what a run starts. Inside an `achievement` objective, `work` calls a capability and assigns it to an agent. `outcome` names the value the objective produces.
+
+The model call and the artifact publish are issued as that agent. An action the agent's `autonomy` block does not `allow` is denied, and a `deny` wins over an `allow`. This run needs `allow call` and `allow publish`. An `allow` with a `where` condition is not treated as an allow yet, because that condition is not evaluated at admission.
+
+Add `deny publish` beside the allows and the same run stops after the model call. The artifact is not published:
+
+```aol
+module demo.summarize
+
+capability Summarize(text: Text) -> Text {
+  effects none
+}
+
+agent Summarizer {
+  role "You summarize the input."
+  provides Summarize
+  autonomy {
+    allow call
+    allow publish
+    deny publish
+  }
+}
+
+application SummarizeOnce {
+  input text: Text
+
+  objective Produce achievement {
+    work summarize = Summarize(text) by Summarizer
+    outcome summary = summarize.output
+  }
+}
+```
+
+```text
+dotnet run --project src/AgentOS.Cli -- run --local summarize.aol --offering pinned-1 --input "hello world" --recording pinned.txt --execution demo-deny
+```
+
+```text
+aos: run failed — The agent's autonomy denies this action.
+aos: execution demo-deny failed and cannot be resumed
+```
+
+A refusal ends the execution with `Execution.Failed`, whose payload names the work item, the stage and the rule. The decision is remembered, so running the same execution again would only be refused again; a model call that fails, by contrast, leaves the execution running for a later run to resume.
+
+Leave the `autonomy` block out entirely and the call is denied before it starts:
+
+```text
+aos: run failed — The agent has no allow rule for this action.
+aos: execution demo-deny failed and cannot be resumed
+```
+
+A policy is checked after autonomy, and it applies to every command. `deny` wins over `allow`. This application allows the agent to publish, then the policy refuses it:
+
+```aol
+module demo.summarize
+
+capability Summarize(text: Text) -> Text {
+  effects none
+}
+
+agent Summarizer {
+  role "You summarize the input."
+  provides Summarize
+  autonomy {
+    allow call
+    allow publish
+  }
+}
+
+application SummarizeOnce {
+  input text: Text
+
+  policy Keep {
+    deny publish
+  }
+
+  objective Produce achievement {
+    work summarize = Summarize(text) by Summarizer
+    outcome summary = summarize.output
+  }
+}
+```
+
+```text
+aos: run failed — Policy denies this action.
+```
+
+An action that no policy mentions is allowed. An `allow` with a `where` condition is not treated as an allow yet.
+
+A budget of `modelCalls <= n` counts each work item's model call. The call is reserved before it starts, and it stays counted after the response is recorded. This module allows one call, so the second work item is refused:
+
+```aol
+module demo.calls
+
+capability Summarize(text: Text) -> Text { effects none }
+capability Restate(text: Text) -> Text { effects none }
+
+agent Summarizer {
+  role "You summarize the input."
+  provides Summarize, Restate
+  autonomy {
+    allow call
+    allow publish
+  }
+}
+
+application SummarizeOnce {
+  input text: Text
+
+  budget { modelCalls <= 1 }
+
+  objective Produce achievement {
+    work summarize = Summarize(text) by Summarizer
+    work restate = Restate(summarize.output) by Summarizer
+    outcome summary = restate.output
+  }
+}
+```
+
+```text
+aos: run failed — The model-call budget is exhausted.
+```
+
+The smaller cap wins when several `modelCalls` caps are written. A `modelCalls` cap that is not a plain whole number is not treated as unlimited. Money, tokens, and wall time are not charged yet.
 
 ## Run it
 
@@ -76,17 +203,93 @@ event 3 ModelCall.IntentRecorded
 event 4 ModelCall.Completed
 event 5 Artifact.Published
 event 6 Step.Completed
+event 7 Execution.Completed
 ```
 
-`Execution.Started` opens the execution. `Step.Started` opens the one step for `summarize`. `ModelCall.IntentRecorded` is written before the recorded response is used. `ModelCall.Completed` stores that response. `Artifact.Published` is the work item's output. `Step.Completed` closes the step, and only after the artifact is there.
+`Execution.Started` opens the execution. `Step.Started` opens the one step for `summarize`. `ModelCall.IntentRecorded` is written before the recorded response is used. `ModelCall.Completed` stores that response. `Artifact.Published` is the work item's output. `Step.Completed` closes the step, and only after the artifact is there. `Execution.Completed` ends the execution once no step or model call is open; after it, no command changes the execution's phase, journals or artifacts.
 
-Change `pinned.txt` to `a different summary` and run the same command again:
+An objective can declare several work items. Each one starts as soon as the items it depends on have published, even when a later item is written first, and items that do not depend on each other run at the same time. The item that passes `gather.output` receives the artifact `gather` published:
+
+```aol
+module learn.order
+
+capability GatherFindings(topic: Text) -> Text { effects none }
+capability ComposeBrief(findings: Text) -> Text { effects none }
+
+agent Researcher {
+  role "You gather findings."
+  provides GatherFindings
+  autonomy {
+    allow call
+    allow publish
+  }
+}
+
+agent Writer {
+  role "You write the brief."
+  provides ComposeBrief
+  autonomy {
+    allow call
+    allow publish
+  }
+}
+
+application MarketOnce {
+  input topic: Text
+
+  objective Produce achievement {
+    work compose = ComposeBrief(gather.output) by Writer
+    work gather = GatherFindings(topic) by Researcher
+  }
+}
+```
+
+`gather` runs, then `compose`. Both calls use the one pinned recording, so both artifacts are that recorded text. The second call's input is the first artifact. Each item adds its own step, model call, and artifact to the trace.
+
+The reference application is [`samples/MarketBrief/MarketBrief.aol`](../../samples/MarketBrief/MarketBrief.aol). Researcher and Writer allow `call` and `publish`, the two commands this run issues for an agent. `allow spend <= 2 USD per assignment` and `allow message Researcher` name a narrower action, so each stays out of the catalog. `accept BriefAcceptance` and `on Budget.ThresholdReached` remain declarations. With the same `pinned.txt`, the command is:
+
+```text
+dotnet run --project src/AgentOS.Cli -- run --local samples/MarketBrief/MarketBrief.aol --offering pinned-1 --input "EU payments" --recording pinned.txt --execution market-brief
+```
+
+The money and wall-time limits are reported on the error stream:
+
+```text
+aos: warning: budget limit 'money <= 10 USD' is not enforced yet
+aos: warning: budget limit 'wallTime <= deadline' is not enforced yet
+```
+
+The standard stream is the two artifacts and the twelve events. `compose` starts after `gather` has published, and both artifacts are the recording:
+
+```text
+execution market-brief
+work gather by Researcher
+offering pinned-1
+a short summary
+work compose by Writer
+offering pinned-1
+a short summary
+event 1 Execution.Started
+event 2 Step.Started
+event 3 ModelCall.IntentRecorded
+event 4 ModelCall.Completed
+event 5 Artifact.Published
+event 6 Step.Completed
+event 7 Step.Started
+event 8 ModelCall.IntentRecorded
+event 9 ModelCall.Completed
+event 10 Artifact.Published
+event 11 Step.Completed
+event 12 Execution.Completed
+```
+
+Change `pinned.txt` to `a different summary` and run the first program again, with the same execution id:
 
 ```text
 dotnet run --project src/AgentOS.Cli -- run --local summarize.aol --offering pinned-1 --input "hello world" --recording pinned.txt --execution demo0001
 ```
 
-The second process prints the first response. The trace is still those six events, not a second copy:
+The second process prints the first response. The trace is still those seven events, not a second copy:
 
 ```text
 execution demo0001
@@ -99,18 +302,31 @@ event 3 ModelCall.IntentRecorded
 event 4 ModelCall.Completed
 event 5 Artifact.Published
 event 6 Step.Completed
+event 7 Execution.Completed
 ```
 
 The journal already held `a short summary`, so the new recording is not used. Leave `AGENTOS_POSTGRES` unset and each process keeps its execution in memory: the same `--execution` starts over, and the new recording is what gets published.
 
-The database is the disposable one in `infra/docker-compose.spike.yml` (PostgreSQL on port 55432, database `agentos_spike`). The API uses that same variable. It does not run the work item. After the command above, with the variable still set, start it and read the trace from the address it prints:
+The database is the disposable one in `infra/docker-compose.spike.yml` (PostgreSQL on port 55432, database `agentos_spike`). The API uses that same variable. After the command above, with the variable still set, start it and read the trace from the address it prints:
 
 ```text
 dotnet run --project src/AgentOS.Api
 curl -H "X-AgentOS-Tenant: local" -H "X-AgentOS-Principal: aos-api" http://127.0.0.1:5000/v1/executions/demo0001/events
 ```
 
-Replace the host and port with the ones the API prints. The JSON lists the same six types, in sequence order. `GET /v1/executions/demo0001/events/stream` sends them as server-sent events and then stays open for later ones. Another tenant gets nothing for this execution.
+Replace the host and port with the ones the API prints. The JSON lists the same seven types, in sequence order. `GET /v1/executions/demo0001/events/stream` sends them as server-sent events, follows later ones, and closes after the event that ends the execution. Another tenant gets nothing for this execution.
+
+The API can also host the application and run what it starts. Name the file and the recording it should answer model calls from:
+
+```text
+AGENTOS_APP=summarize.aol AGENTOS_OFFERING=pinned-1 AGENTOS_RECORDING=pinned.txt dotnet run --project src/AgentOS.Api
+curl -X POST -H "Content-Type: application/json" -H "X-AgentOS-Tenant: local" -H "X-AgentOS-Principal: aos-api" \
+  -d '{"idempotencyKey":"start:demo0002","executionId":"demo0002","applicationName":"SummarizeOnce","correlationId":"c1","input":"hello world"}' \
+  http://127.0.0.1:5000/v1/executions
+curl -N -H "X-AgentOS-Tenant: local" -H "X-AgentOS-Principal: aos-api" http://127.0.0.1:5000/v1/executions/demo0002/events/stream
+```
+
+The start is admitted, then a background worker runs the work items under the same autonomy, policy and budget rules as `aos run`, and the stream closes after `Execution.Completed` (or `Execution.Failed` when governance refuses a work item). A start naming any other application is refused with 404 before anything is written. Sending the same start again resumes an execution that stopped before finishing, for example because a model call failed; it does nothing to a finished one. The input is not stored with the execution yet, so a resuming start must send it again.
 
 ## Data
 
@@ -308,15 +524,15 @@ application MarketBrief {
 
 An application collects the inputs a run receives, optional outputs and config, one budget, collaboration spaces, objectives, policies, and reactions.
 
-A budget limit uses `<=` or `>=`. `warn at 80%` is a threshold, not a limit. `80%` is a percentage quantity. Other quantity units are `USD`, `EUR`, `GBP`, `tokens`, `min`, `sec`, `hour`, `hours`, `day`, `days`, and `ms`.
+A budget limit uses `<=` or `>=`. `warn at 80%` is a threshold, not a limit. `80%` is a percentage quantity. Other quantity units are `USD`, `EUR`, `GBP`, `tokens`, `min`, `sec`, `hour`, `hours`, `day`, `days`, and `ms`. The local run enforces `modelCalls <= n` for a whole number `n`. Each work item reserves one call. Money, tokens, and wall time are not charged, and `warn at` does not emit an event.
 
 A space lists its members. The pattern name, such as `directed`, is recorded.
 
 A work item may depend on another. Writing `gather.output` in a later call makes that dependency. `after gather` says it explicitly. `after gather soft` is accepted and stored as an ordinary `after`. The checker rejects a cycle.
 
-Objective kinds are `achievement`, `maintenance`, `optimization`, and `reactive`. The local runner executes the first achievement work item only.
+Objective kinds are `achievement`, `maintenance`, `optimization`, and `reactive`. The local runner executes the achievement work items of the first achievement objective, each as soon as its dependencies have published, so independent items run concurrently.
 
-A policy is a named `allow` / `deny` block, the same shape as autonomy.
+A policy is a named `allow` / `deny` block, the same shape as autonomy. The local run enforces it after autonomy. `deny` wins, and an action no policy mentions is allowed.
 
 A reaction listens for an event. The family before the first dot must be one the runtime knows, such as `Budget` or `Execution`. `Budget.*` listens for every event in that family. The body may only issue commands:
 
@@ -434,4 +650,4 @@ These words are reserved or described in the architecture, and the compiler reje
 - A language server, and the CLI commands `publish`, `deploy`, and `explain`.
 - The expression function `matches` (regular expressions).
 
-The local runtime is narrower than the language. [Run it](#run-it) executes the first achievement work item of the first achievement objective as one step around a recorded model call. Later work items, reactions, contracts, and budgets are checked, and they are not executed by that command.
+The local runtime is narrower than the language. [Run it](#run-it) executes the achievement work items of the first achievement objective, each as one step around the same recorded model call, running independent items concurrently, then completes the execution. A `modelCalls` cap is enforced. Reactions, contracts, and other budget dimensions are checked, and they are not executed by that command; a cap it does not enforce is reported as a warning. An autonomy or policy `allow` with a qualifier or a `where` condition is not enforceable yet, so it is left out, and the action stays denied.

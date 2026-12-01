@@ -1087,15 +1087,17 @@ public sealed class Parser
         Expect(SyntaxKind.ByKeyword, "after a work item's call (expected 'by <assignee>')");
         string assignee = Expect(SyntaxKind.Identifier, "as the work item's assignee").Text;
 
-        var after = new List<string>();
+        var after = new List<WorkDependency>();
         Expr? accept = null;
         while (Is(SyntaxKind.AfterKeyword) || Is(SyntaxKind.AcceptKeyword))
         {
             if (Is(SyntaxKind.AfterKeyword))
             {
                 Advance();
-                after.Add(Expect(SyntaxKind.Identifier, "after 'after'").Text);
-                if (Is(SyntaxKind.SoftKeyword)) Advance(); // soft dependency flag — tracked as a plain 'after' for now
+                string afterName = Expect(SyntaxKind.Identifier, "after 'after'").Text;
+                bool isSoft = Is(SyntaxKind.SoftKeyword);
+                if (isSoft) Advance();
+                after.Add(new WorkDependency(afterName, isSoft));
             }
             else
             {

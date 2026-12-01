@@ -319,7 +319,7 @@ public static class ModulePrinter
             foreach (var w in o.WorkItems)
             {
                 sb.Append($"    work {w.Name} = {w.CapabilityName}({string.Join(", ", w.Arguments.Select(ExprPrinter.Print))}) by {w.Assignee}");
-                foreach (var after in w.AfterDependencies) sb.Append($" after {after}");
+                foreach (var after in w.AfterDependencies) sb.Append(after.IsSoft ? $" after {after.Name} soft" : $" after {after.Name}");
                 if (w.AcceptContract is not null) sb.Append($" accept {ExprPrinter.Print(w.AcceptContract)}");
                 sb.AppendLine();
             }

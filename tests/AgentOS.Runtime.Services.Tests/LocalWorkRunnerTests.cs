@@ -36,7 +36,7 @@ public class LocalWorkRunnerTests
         """;
 
     [Fact]
-    public void ADeclaredWorkItemRunsOnceAndPublishesTheRecordedResponse()
+    public async Task ADeclaredWorkItemRunsOnceAndPublishesTheRecordedResponse()
     {
         var declared = Compile();
         var gateway = new RecordedInferenceGateway(new Dictionary<string, string>
@@ -47,8 +47,8 @@ public class LocalWorkRunnerTests
         var executionId = new ExecutionId("exec-summarize");
         var step = Step(declared, "hello world", "pinned-1");
 
-        var first = runner.Run(Tenant, Issuer, executionId, new CorrelationId("corr"), step);
-        var second = runner.Run(Tenant, Issuer, executionId, new CorrelationId("corr"), step);
+        var first = await runner.RunAsync(Tenant, Issuer, executionId, new CorrelationId("corr"), step);
+        var second = await runner.RunAsync(Tenant, Issuer, executionId, new CorrelationId("corr"), step);
 
         Assert.True(first.Completed, first.Failure);
         Assert.Equal("a short summary", Assert.Single(first.Publish!.State!.Artifacts).Content);
@@ -68,12 +68,12 @@ public class LocalWorkRunnerTests
                 EventTypes.ArtifactPublished,
                 EventTypes.StepCompleted,
             },
-            store.ExecutionEvents(executionId).Select(e => e.Type).ToArray());
-        Assert.Equal("completed", store.FindExecution(executionId)!.Steps.Single().Outcome);
+            (await store.ExecutionEventsAsync(executionId)).Select(e => e.Type).ToArray());
+        Assert.Equal("completed", (await store.FindExecutionAsync(executionId))!.Steps.Single().Outcome);
     }
 
     [Fact]
-    public void ACrashAfterTheCallReusesTheGatewayResult()
+    public async Task ACrashAfterTheCallReusesTheGatewayResult()
     {
         var declared = Compile();
         var gateway = new RecordedInferenceGateway(new Dictionary<string, string> { ["pinned-1"] = "a short summary" });
@@ -82,18 +82,18 @@ public class LocalWorkRunnerTests
         var executionId = new ExecutionId("exec-crash-call");
         var step = Step(declared, "hello", "pinned-1");
 
-        var killed = runner.Run(Tenant, Issuer, executionId, new CorrelationId("corr"), step);
+        var killed = await runner.RunAsync(Tenant, Issuer, executionId, new CorrelationId("corr"), step);
         gateway.AfterRecord = null;
-        var resumed = new LocalWorkRunner(pipeline, gateway).Run(Tenant, Issuer, executionId, new CorrelationId("corr"), step);
+        var resumed = await new LocalWorkRunner(pipeline, gateway).RunAsync(Tenant, Issuer, executionId, new CorrelationId("corr"), step);
 
         Assert.False(killed.Completed);
         Assert.True(resumed.Completed, resumed.Failure);
         Assert.Equal(1, gateway.CallCount);
-        Assert.Equal("a short summary", Assert.Single(store.FindExecution(executionId)!.Artifacts).Content);
+        Assert.Equal("a short summary", Assert.Single((await store.FindExecutionAsync(executionId))!.Artifacts).Content);
     }
 
     [Fact]
-    public void ACrashAfterTheJournaledResponseDoesNotCallAgain()
+    public async Task ACrashAfterTheJournaledResponseDoesNotCallAgain()
     {
         var declared = Compile();
         var gateway = new RecordedInferenceGateway(new Dictionary<string, string> { ["pinned-1"] = "a short summary" });
@@ -102,17 +102,17 @@ public class LocalWorkRunnerTests
         var executionId = new ExecutionId("exec-crash-journal");
         var step = Step(declared, "hello", "pinned-1");
 
-        Assert.Throws<InvalidOperationException>(() => runner.Run(Tenant, Issuer, executionId, new CorrelationId("corr"), step));
-        var resumed = new LocalWorkRunner(pipeline, gateway).Run(Tenant, Issuer, executionId, new CorrelationId("corr"), step);
+        await Assert.ThrowsAsync<InvalidOperationException>(() => runner.RunAsync(Tenant, Issuer, executionId, new CorrelationId("corr"), step));
+        var resumed = await new LocalWorkRunner(pipeline, gateway).RunAsync(Tenant, Issuer, executionId, new CorrelationId("corr"), step);
 
         Assert.True(resumed.Completed, resumed.Failure);
         Assert.Equal(1, gateway.CallCount);
-        Assert.Equal("a short summary", Assert.Single(store.FindExecution(executionId)!.Artifacts).Content);
-        Assert.Equal("a short summary", store.FindExecution(executionId)!.ModelCalls.Single().Content);
+        Assert.Equal("a short summary", Assert.Single((await store.FindExecutionAsync(executionId))!.Artifacts).Content);
+        Assert.Equal("a short summary", (await store.FindExecutionAsync(executionId))!.ModelCalls.Single().Content);
     }
 
     [Fact]
-    public void AnUnpinnedOfferingDoesNotPublish()
+    public async Task AnUnpinnedOfferingDoesNotPublish()
     {
         var declared = Compile();
         var gateway = new RecordedInferenceGateway(new Dictionary<string, string>
@@ -122,20 +122,20 @@ public class LocalWorkRunnerTests
         var (runner, store, _) = Runner(gateway);
         var executionId = new ExecutionId("exec-miss");
 
-        var result = runner.Run(Tenant, Issuer, executionId, new CorrelationId("corr"), Step(declared, "hello", "other-model"));
+        var result = await runner.RunAsync(Tenant, Issuer, executionId, new CorrelationId("corr"), Step(declared, "hello", "other-model"));
 
         Assert.False(result.Completed);
         Assert.Null(result.Publish);
-        Assert.Empty(store.FindExecution(executionId)!.Artifacts);
+        Assert.Empty((await store.FindExecutionAsync(executionId))!.Artifacts);
         Assert.Equal(0, gateway.CallCount);
         Assert.Equal(
             new[] { EventTypes.ExecutionStarted, EventTypes.StepStarted, EventTypes.ModelCallIntentRecorded },
-            store.ExecutionEvents(executionId).Select(e => e.Type).ToArray());
-        Assert.Null(store.FindExecution(executionId)!.Steps.Single().Outcome);
+            (await store.ExecutionEventsAsync(executionId)).Select(e => e.Type).ToArray());
+        Assert.Null((await store.FindExecutionAsync(executionId))!.Steps.Single().Outcome);
     }
 
     [Fact]
-    public void ACrashAfterPublishCompletesTheSameStep()
+    public async Task ACrashAfterPublishCompletesTheSameStep()
     {
         var declared = Compile();
         var gateway = new RecordedInferenceGateway(new Dictionary<string, string> { ["pinned-1"] = "a short summary" });
@@ -144,38 +144,493 @@ public class LocalWorkRunnerTests
         var executionId = new ExecutionId("exec-crash-step");
         var step = Step(declared, "hello", "pinned-1");
 
-        Assert.Throws<InvalidOperationException>(() => runner.Run(Tenant, Issuer, executionId, new CorrelationId("corr"), step));
-        var open = store.FindExecution(executionId);
+        await Assert.ThrowsAsync<InvalidOperationException>(() => runner.RunAsync(Tenant, Issuer, executionId, new CorrelationId("corr"), step));
+        var open = await store.FindExecutionAsync(executionId);
         Assert.NotNull(open);
         Assert.Single(open.Artifacts);
         Assert.Null(Assert.Single(open.Steps).Outcome);
 
-        var resumed = new LocalWorkRunner(pipeline, gateway).Run(Tenant, Issuer, executionId, new CorrelationId("corr"), step);
+        var resumed = await new LocalWorkRunner(pipeline, gateway).RunAsync(Tenant, Issuer, executionId, new CorrelationId("corr"), step);
 
         Assert.True(resumed.Completed, resumed.Failure);
         Assert.Null(resumed.Publish);
         Assert.Equal(1, gateway.CallCount);
-        var closed = store.FindExecution(executionId);
+        var closed = await store.FindExecutionAsync(executionId);
         Assert.NotNull(closed);
         Assert.Single(closed.Artifacts);
         Assert.Equal("completed", Assert.Single(closed.Steps).Outcome);
-        Assert.Equal(6, store.ExecutionEvents(executionId).Count);
+        Assert.Equal(6, (await store.ExecutionEventsAsync(executionId)).Count);
     }
 
-    private static readonly TenantId Tenant = new("local");
-    private static readonly Principal Issuer = new(new PrincipalId("aos-local"), CommandOrigin.System);
+    [Fact]
+    public async Task ALaterWorkItemReceivesTheEarlierArtifact()
+    {
+        const string source = """
+            module demo.brief
 
-    private static (LocalWorkRunner Runner, InMemoryExecutionStore Store, AdmissionPipeline Pipeline) Runner(RecordedInferenceGateway gateway)
+            capability GatherFindings(topic: Text) -> Text { effects none }
+            capability ComposeBrief(findings: Text) -> Text { effects none }
+
+            agent Researcher {
+              role "You gather findings."
+              provides GatherFindings
+            }
+
+            agent Writer {
+              role "You write the brief."
+              provides ComposeBrief
+            }
+
+            application MarketOnce {
+              input topic: Text
+              objective Produce achievement {
+                work compose = ComposeBrief(gather.output) by Writer
+                work gather = GatherFindings(topic) by Researcher
+              }
+            }
+            """;
+        var plan = Plan(source);
+        Assert.Equal(["gather", "compose"], plan.Select(item => item.WorkItemName).ToArray());
+
+        var gateway = new RecordingGateway();
+        var (runner, store, _) = Runner(gateway);
+        var executionId = new ExecutionId("exec-two");
+        var result = await runner.RunPlanAsync(Tenant, Issuer, executionId, new CorrelationId("corr"), Planned(plan), "a topic");
+
+        Assert.True(result.Completed, result.Failure);
+        Assert.Equal(["gather", "compose"], gateway.Requests.Select(r => r.WorkItemName).ToArray());
+        Assert.Equal("a topic", gateway.Requests[0].InputText);
+        Assert.Equal("You gather findings.", gateway.Requests[0].Instruction);
+        Assert.Equal("out:gather", gateway.Requests[1].InputText);
+        Assert.Equal("You write the brief.", gateway.Requests[1].Instruction);
+        Assert.Equal("out:gather", (await store.FindExecutionAsync(executionId))!.Artifacts.Single(a => a.WorkItemName == "gather").Content);
+        Assert.Equal("out:compose", (await store.FindExecutionAsync(executionId))!.Artifacts.Single(a => a.WorkItemName == "compose").Content);
+        var events = await store.ExecutionEventsAsync(executionId);
+        Assert.Equal(12, events.Count);
+        Assert.Equal(EventTypes.ExecutionCompleted, events[^1].Type);
+        Assert.Equal(ExecutionPhase.Completed, result.State!.Phase);
+    }
+
+    [Fact]
+    public async Task MarketBriefRunsWithoutExecutingItsQualityGate()
+    {
+        var host = new Principal(new PrincipalId("aos-local"), CommandOrigin.System);
+        var compiled = Deployment.Compile(File.ReadAllText(MarketBriefPath()), new TenantId("local"), host, callers: []);
+        Assert.Null(compiled.Error);
+        var deployment = compiled.Deployment!;
+        Assert.Equal(["gather", "compose"], deployment.Plan.Select(item => item.WorkItemName).ToArray());
+        Assert.Contains("budget limit 'money <= 10 USD' is not enforced yet", deployment.Warnings);
+        Assert.Contains("budget limit 'wallTime <= deadline' is not enforced yet", deployment.Warnings);
+
+        var gateway = new RecordingGateway();
+        var store = new InMemoryExecutionStore();
+        var runner = new LocalWorkRunner(new AdmissionPipeline(store, deployment.Catalog), gateway);
+        var executionId = new ExecutionId("exec-market-brief");
+        var result = await runner.RunPlanAsync(
+            deployment.Tenant,
+            deployment.Host,
+            executionId,
+            new CorrelationId("corr"),
+            deployment.PlanWith("pinned-1"),
+            "EU payments");
+
+        Assert.True(result.Completed, result.Failure);
+        Assert.Equal(ExecutionPhase.Completed, result.State!.Phase);
+        Assert.Equal(["gather", "compose"], gateway.Requests.Select(request => request.WorkItemName).ToArray());
+        Assert.Equal("EU payments", gateway.Requests[0].InputText);
+        Assert.Contains("You research a market topic", gateway.Requests[0].Instruction);
+        Assert.Equal("out:gather", gateway.Requests[1].InputText);
+        Assert.Contains("You write a concise market brief", gateway.Requests[1].Instruction);
+        Assert.Equal(
+            [
+                EventTypes.ExecutionStarted,
+                EventTypes.StepStarted,
+                EventTypes.ModelCallIntentRecorded,
+                EventTypes.ModelCallCompleted,
+                EventTypes.ArtifactPublished,
+                EventTypes.StepCompleted,
+                EventTypes.StepStarted,
+                EventTypes.ModelCallIntentRecorded,
+                EventTypes.ModelCallCompleted,
+                EventTypes.ArtifactPublished,
+                EventTypes.StepCompleted,
+                EventTypes.ExecutionCompleted,
+            ],
+            (await store.ExecutionEventsAsync(executionId)).Select(happened => happened.Type).ToArray());
+    }
+
+    private static string MarketBriefPath()
+    {
+        var dir = AppContext.BaseDirectory;
+        while (dir is not null && !File.Exists(Path.Combine(dir, "AgentOS.slnx")))
+        {
+            dir = Path.GetDirectoryName(dir);
+        }
+
+        Assert.NotNull(dir);
+        return Path.Combine(dir!, "samples", "MarketBrief", "MarketBrief.aol");
+    }
+
+    [Fact]
+    public async Task IndependentWorkItemsRunConcurrently()
+    {
+        // 'left' and 'right' share no data, so both model calls must be in flight together;
+        // 'merge' needs both and starts only after they publish.
+        var plan = Plan("""
+            module demo.fan
+            capability Look(topic: Text) -> Text { effects none }
+            capability Merge(a: Text, b: Text) -> Text { effects none }
+            agent Ag { role "r" provides Look, Merge }
+            application Fan {
+              input topic: Text
+              objective Produce achievement {
+                work left = Look(topic) by Ag
+                work right = Look(topic) by Ag
+                work merge = Merge(left.output, right.output) by Ag
+              }
+            }
+            """);
+        var gateway = new RendezvousGateway(expected: 2);
+        var (runner, store, _) = Runner(gateway);
+        var executionId = new ExecutionId("exec-fan");
+
+        var result = await runner.RunPlanAsync(Tenant, Issuer, executionId, new CorrelationId("corr"), Planned(plan), "a topic")
+            .WaitAsync(TimeSpan.FromSeconds(10));
+
+        Assert.True(result.Completed, result.Failure);
+        Assert.Equal(2, gateway.MaxInFlight);
+        Assert.Equal("merge", gateway.Order[^1]);
+        Assert.Equal(["left", "right"], gateway.Order.Take(2).Order().ToArray());
+        var state = await store.FindExecutionAsync(executionId);
+        Assert.Equal(ExecutionPhase.Completed, state!.Phase);
+        Assert.Equal(3, state.Steps.Count(s => s.Outcome == "completed"));
+    }
+
+    [Fact]
+    public async Task ARunOfAFinishedExecutionChangesNothing()
+    {
+        var plan = Plan(Source);
+        var (runner, store, _) = Runner(new RecordingGateway());
+        var executionId = new ExecutionId("exec-finished");
+        Assert.True((await runner.RunPlanAsync(Tenant, Issuer, executionId, new CorrelationId("corr"), Planned(plan), "x")).Completed);
+        var before = (await store.ExecutionEventsAsync(executionId)).Count;
+
+        var again = await runner.RunPlanAsync(Tenant, Issuer, executionId, new CorrelationId("corr"), Planned(plan), "x");
+
+        Assert.True(again.Completed, again.Failure);
+        Assert.Equal(ExecutionPhase.Completed, again.State!.Phase);
+        Assert.Equal(before, (await store.ExecutionEventsAsync(executionId)).Count);
+    }
+
+    [Fact]
+    public async Task ACrashOnTheSecondItemResumesWithoutRepeatingTheFirst()
+    {
+        var plan = Plan("""
+            module demo.brief
+
+            capability GatherFindings(topic: Text) -> Text { effects none }
+            capability ComposeBrief(findings: Text) -> Text { effects none }
+
+            agent Researcher {
+              role "You gather findings."
+              provides GatherFindings
+            }
+
+            agent Writer {
+              role "You write the brief."
+              provides ComposeBrief
+            }
+
+            application MarketOnce {
+              input topic: Text
+              objective Produce achievement {
+                work gather = GatherFindings(topic) by Researcher
+                work compose = ComposeBrief(gather.output) by Writer
+              }
+            }
+            """);
+        var gateway = new RecordedInferenceGateway(new Dictionary<string, string> { ["pinned-1"] = "a short summary" });
+        var (runner, store, pipeline) = Runner(gateway);
+        var publishes = 0;
+        runner.BeforePublish = () =>
+        {
+            publishes++;
+            if (publishes == 2)
+            {
+                throw new InvalidOperationException("killed on the second publish");
+            }
+        };
+        var executionId = new ExecutionId("exec-two-crash");
+        var planned = Planned(plan);
+
+        await Assert.ThrowsAsync<InvalidOperationException>(() =>
+            runner.RunPlanAsync(Tenant, Issuer, executionId, new CorrelationId("corr"), planned, "a topic"));
+        Assert.Equal(2, gateway.CallCount);
+        Assert.Single((await store.FindExecutionAsync(executionId))!.Artifacts);
+
+        var resumed = await new LocalWorkRunner(pipeline, gateway).RunPlanAsync(
+            Tenant, Issuer, executionId, new CorrelationId("corr"), planned, "a topic");
+
+        Assert.True(resumed.Completed, resumed.Failure);
+        Assert.Equal(2, gateway.CallCount);
+        Assert.Equal(2, (await store.FindExecutionAsync(executionId))!.Artifacts.Count);
+        Assert.Equal("a short summary", (await store.FindExecutionAsync(executionId))!.Artifacts.Single(a => a.WorkItemName == "compose").Content);
+    }
+
+    [Fact]
+    public void TheModelReceivesTheRoleTextNotItsSourceSpelling()
+    {
+        var plan = Plan("""
+            module demo.quote
+            capability Summarize(text: Text) -> Text { effects none }
+            agent Summarizer {
+              role "Don't guess.\nCite sources."
+              provides Summarize
+            }
+            application Once {
+              input text: Text
+              objective Produce achievement {
+                work summarize = Summarize(text) by Summarizer
+              }
+            }
+            """);
+
+        Assert.Equal("Don't guess.\nCite sources.", Assert.Single(plan).Instruction);
+    }
+
+    [Fact]
+    public async Task EveryCommandInARunHasItsOwnId()
+    {
+        var plan = Plan("""
+            module demo.brief
+            capability GatherFindings(topic: Text) -> Text { effects none }
+            capability ComposeBrief(findings: Text) -> Text { effects none }
+            agent Researcher { role "r" provides GatherFindings }
+            agent Writer { role "w" provides ComposeBrief }
+            application MarketOnce {
+              input topic: Text
+              objective Produce achievement {
+                work gather = GatherFindings(topic) by Researcher
+                work compose = ComposeBrief(gather.output) by Writer
+              }
+            }
+            """);
+        var (runner, store, _) = Runner(new RecordingGateway());
+        var executionId = new ExecutionId("exec-causation");
+
+        var result = await runner.RunPlanAsync(Tenant, Issuer, executionId, new CorrelationId("corr"), Planned(plan), "a topic");
+
+        Assert.True(result.Completed, result.Failure);
+        var causes = (await store.ExecutionEventsAsync(executionId)).Select(e => e.CausationId).ToArray();
+        Assert.Equal(causes.Length, causes.Distinct().Count());
+    }
+
+    [Fact]
+    public void AnArgumentIsMatchedToADependencyByWholeName()
+    {
+        // 'regather.output' mentions regather, not gather.
+        var input = WorkInputs.For(
+            ["regather.output"],
+            ["gather", "regather"],
+            "app input",
+            new Dictionary<string, string> { ["gather"] = "gather out", ["regather"] = "regather out" });
+
+        Assert.Equal("regather out", input);
+    }
+
+    [Fact]
+    public async Task ConcurrentCommandsOnOneExecutionAllLandWithAGapFreeLog()
+    {
+        var (_, store, pipeline) = Runner(new RecordingGateway());
+        var executionId = new ExecutionId("exec-contended");
+        var sender = new CommandSender(pipeline);
+        Assert.True((await sender.SendAsync(Command(executionId, "start", CommandTypes.StartExecution, null, new StartExecutionPayload("app")))).Accepted);
+
+        // Every command starts from the same, soon stale, revision.
+        var results = await Task.WhenAll(Enumerable.Range(1, 20).Select(n => Task.Run(() =>
+            sender.SendAsync(Command(executionId, "step-" + n, CommandTypes.BeginStep, 1, new BeginStepPayload("item-" + n, 1))))));
+
+        Assert.All(results, result => Assert.True(result.Accepted, result.Message));
+        var events = await store.ExecutionEventsAsync(executionId);
+        Assert.Equal(Enumerable.Range(1, 21).Select(n => (long)n), events.Select(e => e.Sequence));
+        Assert.DoesNotContain(events, e => e.Type == EventTypes.CommandRejected);
+    }
+
+    [Fact]
+    public async Task ConcurrentModelCallsCannotOverspendTheBudget()
     {
         var store = new InMemoryExecutionStore();
         var catalog = new AdmissionCatalog(
             [Issuer.Id],
             [
                 new Grant(Tenant, Issuer.Id, AdmissionActions.StartExecution),
-                new Grant(Tenant, Issuer.Id, AdmissionActions.PublishArtifact),
                 new Grant(Tenant, Issuer.Id, AdmissionActions.ModelCall),
-                new Grant(Tenant, Issuer.Id, AdmissionActions.RecordStep),
-            ]);
+            ],
+            modelCalls: [new ModelCallBudgetRule(1)]);
+        var sender = new CommandSender(new AdmissionPipeline(store, catalog));
+        var executionId = new ExecutionId("exec-budget-race");
+        await sender.SendAsync(Command(executionId, "start", CommandTypes.StartExecution, null, new StartExecutionPayload("app")));
+
+        var results = await Task.WhenAll(Enumerable.Range(1, 8).Select(n => Task.Run(() =>
+            sender.SendAsync(Command(executionId, "call-" + n, CommandTypes.BeginModelCall, 1, new BeginModelCallPayload("item-" + n, "pinned-1", "model:" + n))))));
+
+        Assert.Single(results, result => result.Accepted);
+        Assert.All(results.Where(r => !r.Accepted), r => Assert.Equal("budget-exhausted", r.Rule));
+        Assert.Single((await store.FindExecutionAsync(executionId))!.ModelCalls);
+    }
+
+    [Fact]
+    public async Task AGovernanceRefusalFailsTheExecution()
+    {
+        var plan = Plan(Source);
+        var (runner, store) = GovernedRunner(new RecordingGateway(), new PolicyConstraint("publish", AutonomyVerdict.Deny));
+        var executionId = new ExecutionId("exec-refused");
+
+        var result = await runner.RunPlanAsync(Tenant, Issuer, executionId, new CorrelationId("corr"), Planned(plan), "x");
+
+        Assert.False(result.Completed);
+        Assert.Equal("Policy denies this action.", result.Failure);
+        Assert.Equal(ExecutionPhase.Failed, result.State!.Phase);
+        var events = await store.ExecutionEventsAsync(executionId);
+        Assert.Equal(EventTypes.ExecutionFailed, events[^1].Type);
+        Assert.Contains("summarize", events[^1].PayloadJson, StringComparison.Ordinal);
+        Assert.Contains("policy-deny", events[^1].PayloadJson, StringComparison.Ordinal);
+
+        var again = await runner.RunPlanAsync(Tenant, Issuer, executionId, new CorrelationId("corr"), Planned(plan), "x");
+
+        Assert.False(again.Completed);
+        Assert.Equal("The execution is Failed.", again.Failure);
+        Assert.Equal(events.Count, (await store.ExecutionEventsAsync(executionId)).Count);
+    }
+
+    [Fact]
+    public async Task AFailedModelCallLeavesTheExecutionRunningForALaterRun()
+    {
+        var plan = Plan(Source);
+        var (failing, store) = GovernedRunner(new FailingGateway("summarize"));
+        var executionId = new ExecutionId("exec-transient");
+
+        var first = await failing.RunPlanAsync(Tenant, Issuer, executionId, new CorrelationId("corr"), Planned(plan), "x");
+
+        Assert.False(first.Completed);
+        Assert.Equal(ExecutionPhase.Running, (await store.FindExecutionAsync(executionId))!.Phase);
+        Assert.DoesNotContain(await store.ExecutionEventsAsync(executionId), e => e.Type == EventTypes.ExecutionFailed);
+
+        var (healthy, _) = GovernedRunner(new RecordingGateway(), store: store);
+        var resumed = await healthy.RunPlanAsync(Tenant, Issuer, executionId, new CorrelationId("corr"), Planned(plan), "x");
+
+        Assert.True(resumed.Completed, resumed.Failure);
+        Assert.Equal(ExecutionPhase.Completed, resumed.State!.Phase);
+    }
+
+    [Fact]
+    public async Task ARefusalFailsTheExecutionEvenWhenAnotherItemFailedFirst()
+    {
+        // 'left' fails for a reason a later run can fix; 'right' is refused, which no run can fix.
+        var plan = Plan("""
+            module demo.fan
+            capability Look(topic: Text) -> Text { effects none }
+            agent Ag { role "r" provides Look }
+            agent Denied { role "d" provides Look }
+            application Fan {
+              input topic: Text
+              objective Produce achievement {
+                work left = Look(topic) by Ag
+                work right = Look(topic) by Denied
+              }
+            }
+            """);
+        var (runner, store) = GovernedRunner(new FailingGateway("left"));
+        var executionId = new ExecutionId("exec-mixed");
+
+        var result = await runner.RunPlanAsync(Tenant, Issuer, executionId, new CorrelationId("corr"), Planned(plan), "x");
+
+        Assert.False(result.Completed);
+        Assert.Equal(ExecutionPhase.Failed, result.State!.Phase);
+        Assert.Equal("default-deny", result.Rejection!.Rule);
+        Assert.Contains("right", (await store.ExecutionEventsAsync(executionId))[^1].PayloadJson, StringComparison.Ordinal);
+    }
+
+    /// <summary>
+    /// Agents Summarizer and Ag may call and publish; Denied is known and granted but has no
+    /// autonomy, so its first model call is refused.
+    /// </summary>
+    private static (LocalWorkRunner Runner, InMemoryExecutionStore Store) GovernedRunner(
+        IInferenceGateway gateway, PolicyConstraint? policy = null, InMemoryExecutionStore? store = null)
+    {
+        store ??= new InMemoryExecutionStore();
+        var agents = new[] { "Summarizer", "Ag", "Denied" }.Select(name => new PrincipalId(name)).ToArray();
+        var grants = new List<Grant>
+        {
+            new(Tenant, Issuer.Id, AdmissionActions.StartExecution),
+            new(Tenant, Issuer.Id, AdmissionActions.RecordStep),
+            new(Tenant, Issuer.Id, AdmissionActions.CompleteExecution),
+            new(Tenant, Issuer.Id, AdmissionActions.FailExecution),
+        };
+        grants.AddRange(agents.SelectMany(agent => new[]
+        {
+            new Grant(Tenant, agent, AdmissionActions.ModelCall),
+            new Grant(Tenant, agent, AdmissionActions.PublishArtifact),
+        }));
+        var autonomy = agents.Where(agent => agent.Value != "Denied").SelectMany(agent => new[]
+        {
+            new AutonomyConstraint(agent, "call", AutonomyVerdict.Allow),
+            new AutonomyConstraint(agent, "publish", AutonomyVerdict.Allow),
+        });
+        var catalog = new AdmissionCatalog([Issuer.Id, .. agents], grants, autonomy, policy is null ? null : [policy]);
+        return (new LocalWorkRunner(new AdmissionPipeline(store, catalog), gateway), store);
+    }
+
+    /// <summary>Fails the model call for one work item, as an unreachable provider would; answers the rest.</summary>
+    private sealed class FailingGateway(string failFor) : IInferenceGateway
+    {
+        public Task<InferenceResponse> CompleteAsync(InferenceRequest request, CancellationToken cancellationToken = default) =>
+            request.WorkItemName == failFor
+                ? Task.FromException<InferenceResponse>(new InferenceException("The provider did not answer."))
+                : Task.FromResult(new InferenceResponse(request.OfferingId, "out:" + request.WorkItemName));
+    }
+
+    private static CommandEnvelope Command(ExecutionId executionId, string key, string type, long? revision, CommandPayload payload) => new(
+        new CommandId("cmd-" + key),
+        key,
+        type,
+        1,
+        new SubjectRef(SubjectKinds.Execution, executionId.Value),
+        revision,
+        Issuer,
+        Tenant,
+        executionId,
+        new CorrelationId("corr"),
+        null,
+        payload);
+
+    private static readonly TenantId Tenant = new("local");
+    private static readonly Principal Issuer = new(new PrincipalId("aos-local"), CommandOrigin.System);
+
+    private static (LocalWorkRunner Runner, InMemoryExecutionStore Store, AdmissionPipeline Pipeline) Runner(IInferenceGateway gateway)
+    {
+        var store = new InMemoryExecutionStore();
+        var known = new List<PrincipalId> { Issuer.Id };
+        var grants = new List<Grant>
+        {
+            new(Tenant, Issuer.Id, AdmissionActions.StartExecution),
+            new(Tenant, Issuer.Id, AdmissionActions.PublishArtifact),
+            new(Tenant, Issuer.Id, AdmissionActions.ModelCall),
+            new(Tenant, Issuer.Id, AdmissionActions.RecordStep),
+            new(Tenant, Issuer.Id, AdmissionActions.CompleteExecution),
+        };
+        var autonomy = new List<AutonomyConstraint>();
+        foreach (var name in new[] { "Summarizer", "Researcher", "Writer", "Ag" })
+        {
+            var agent = new PrincipalId(name);
+            known.Add(agent);
+            grants.Add(new Grant(Tenant, agent, AdmissionActions.ModelCall));
+            grants.Add(new Grant(Tenant, agent, AdmissionActions.PublishArtifact));
+            autonomy.Add(new AutonomyConstraint(agent, "call", AutonomyVerdict.Allow));
+            autonomy.Add(new AutonomyConstraint(agent, "publish", AutonomyVerdict.Allow));
+        }
+
+        var catalog = new AdmissionCatalog(known, grants, autonomy);
         var pipeline = new AdmissionPipeline(store, catalog);
         var runner = new LocalWorkRunner(pipeline, gateway);
         return (runner, store, pipeline);
@@ -183,6 +638,107 @@ public class LocalWorkRunnerTests
 
     private static WorkStep Step(DeclaredWorkItem declared, string input, string offering) =>
         new(declared.ApplicationName, declared.WorkItemName, declared.Assignee, declared.Instruction, input, declared.ArtifactType, offering);
+
+    private static IReadOnlyList<DeclaredWorkItem> Plan(string source)
+    {
+        var diagnostics = new DiagnosticBag();
+        var module = Parser.Parse(source, diagnostics);
+        var checker = new Checker(module, diagnostics);
+        checker.Check();
+        Assert.False(diagnostics.HasErrors, string.Join("; ", diagnostics.Diagnostics.Select(d => d.ToString())));
+        var plan = DeclaredWork.AchievementPlan(Lowering.Lower(module, checker.Binder));
+        Assert.NotNull(plan);
+        return plan;
+    }
+
+    private static PlannedWork[] Planned(IReadOnlyList<DeclaredWorkItem> plan) =>
+        plan.Select(item => new PlannedWork(
+            item.ApplicationName,
+            item.WorkItemName,
+            item.Assignee,
+            item.Instruction,
+            item.ArtifactType,
+            "pinned-1",
+            item.DependsOn,
+            item.ArgumentSources)).ToArray();
+
+    private sealed class RecordingGateway : IInferenceGateway
+    {
+        private readonly object _gate = new();
+        private readonly List<InferenceRequest> _requests = [];
+
+        public IReadOnlyList<InferenceRequest> Requests
+        {
+            get
+            {
+                lock (_gate)
+                {
+                    return _requests.ToArray();
+                }
+            }
+        }
+
+        public Task<InferenceResponse> CompleteAsync(InferenceRequest request, CancellationToken cancellationToken = default)
+        {
+            lock (_gate)
+            {
+                _requests.Add(request);
+            }
+
+            return Task.FromResult(new InferenceResponse(request.OfferingId, "out:" + request.WorkItemName));
+        }
+    }
+
+    /// <summary>Holds each call until <c>expected</c> calls are in flight at once, so it only finishes if they run concurrently.</summary>
+    private sealed class RendezvousGateway(int expected) : IInferenceGateway
+    {
+        private readonly object _gate = new();
+        private readonly TaskCompletionSource _allArrived = new(TaskCreationOptions.RunContinuationsAsynchronously);
+        private readonly List<string> _order = [];
+        private int _inFlight;
+        private int _arrived;
+
+        public int MaxInFlight { get; private set; }
+
+        public IReadOnlyList<string> Order
+        {
+            get
+            {
+                lock (_gate)
+                {
+                    return _order.ToArray();
+                }
+            }
+        }
+
+        public async Task<InferenceResponse> CompleteAsync(InferenceRequest request, CancellationToken cancellationToken = default)
+        {
+            int arrival;
+            lock (_gate)
+            {
+                _order.Add(request.WorkItemName);
+                _inFlight++;
+                MaxInFlight = Math.Max(MaxInFlight, _inFlight);
+                arrival = ++_arrived;
+                if (arrival == expected)
+                {
+                    _allArrived.SetResult();
+                }
+            }
+
+            if (arrival <= expected)
+            {
+                await _allArrived.Task.WaitAsync(TimeSpan.FromSeconds(5), cancellationToken);
+            }
+
+            lock (_gate)
+            {
+                _inFlight--;
+            }
+
+            return new InferenceResponse(request.OfferingId, "out:" + request.WorkItemName);
+        }
+    }
 
     private static DeclaredWorkItem Compile()
     {

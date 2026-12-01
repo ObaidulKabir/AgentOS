@@ -16,14 +16,11 @@ public sealed class InMemoryExecutionStore : IExecutionStore
     private readonly Dictionary<TenantId, List<EventEnvelope>> _rejections = [];
     private readonly Dictionary<(TenantId Tenant, string Key), IdempotencyRecord> _idempotency = [];
 
-    public long Epoch
+    public Task<long> GetEpochAsync(CancellationToken cancellationToken = default)
     {
-        get
+        lock (_gate)
         {
-            lock (_gate)
-            {
-                return _epoch;
-            }
+            return Task.FromResult(_epoch);
         }
     }
 
@@ -36,41 +33,51 @@ public sealed class InMemoryExecutionStore : IExecutionStore
         }
     }
 
-    public ExecutionState? FindExecution(ExecutionId id)
+    public Task<ExecutionState?> FindExecutionAsync(ExecutionId id, CancellationToken cancellationToken = default)
     {
         lock (_gate)
         {
-            return _executions.TryGetValue(id, out var state) ? state : null;
+            return Task.FromResult(_executions.TryGetValue(id, out var state) ? state : null);
         }
     }
 
-    public IdempotencyRecord? FindIdempotency(TenantId tenant, string idempotencyKey)
+    public Task<IdempotencyRecord?> FindIdempotencyAsync(TenantId tenant, string idempotencyKey, CancellationToken cancellationToken = default)
     {
         lock (_gate)
         {
-            return _idempotency.TryGetValue((tenant, idempotencyKey), out var record) ? record : null;
+            return Task.FromResult(_idempotency.TryGetValue((tenant, idempotencyKey), out var record) ? record : null);
         }
     }
 
-    public IReadOnlyList<EventEnvelope> ExecutionEvents(ExecutionId id)
+    public Task<IReadOnlyList<EventEnvelope>> ExecutionEventsAsync(ExecutionId id, long afterSequence = 0, CancellationToken cancellationToken = default)
     {
         lock (_gate)
         {
-            return _events.TryGetValue(id, out var list) ? list.ToArray() : [];
+            IReadOnlyList<EventEnvelope> events = _events.TryGetValue(id, out var list)
+                ? list.Where(e => e.Sequence > afterSequence).ToArray()
+                : [];
+            return Task.FromResult(events);
         }
     }
 
-    public IReadOnlyList<EventEnvelope> TenantRejections(TenantId tenant)
+    public Task<IReadOnlyList<EventEnvelope>> TenantRejectionsAsync(TenantId tenant, CancellationToken cancellationToken = default)
     {
         lock (_gate)
         {
-            return _rejections.TryGetValue(tenant, out var list) ? list.ToArray() : [];
+            IReadOnlyList<EventEnvelope> events = _rejections.TryGetValue(tenant, out var list) ? list.ToArray() : [];
+            return Task.FromResult(events);
         }
     }
 
-    public CommitOutcome Commit(long expectedEpoch, CommitRequest request)
+    public Task<CommitOutcome> CommitAsync(long expectedEpoch, CommitRequest request, CancellationToken cancellationToken = default)
     {
         ArgumentNullException.ThrowIfNull(request);
+        cancellationToken.ThrowIfCancellationRequested();
+        return Task.FromResult(Commit(expectedEpoch, request));
+    }
+
+    private CommitOutcome Commit(long expectedEpoch, CommitRequest request)
+    {
         lock (_gate)
         {
             if (expectedEpoch != _epoch)

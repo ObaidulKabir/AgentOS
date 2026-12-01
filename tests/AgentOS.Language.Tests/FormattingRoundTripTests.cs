@@ -50,6 +50,7 @@ public class FormattingRoundTripTests
         yield return ["module m\nartifact A { x: Int where (1 + 2) * 3 > x && !(x == 4) || x in [1, 2] }"];
         yield return ["module m\nartifact A { x: Text where x.startsWith('a\\'b\\n') ? true : false }"];
         yield return ["module m\napplication App { input t: Text = 'x'\n output o: Text = t\n config c: Int = 1\n budget { money <= 10 USD\n tokens >= 5\n warn at 80% } }"];
+        yield return ["module m\ncapability A() -> Text { effects none }\ncapability B() -> Text { effects none }\nagent Ag { role 'r' provides A, B }\napplication App { objective O achievement {\n work one = A() by Ag\n work two = B() by Ag after one soft\n } }"];
     }
 
     [Theory]

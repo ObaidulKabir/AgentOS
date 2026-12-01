@@ -37,7 +37,9 @@ public sealed record StageTrace(AdmissionStage Stage, string Rule, StageOutcome 
 /// <see cref="State"/> is the execution after this call's commit, or null when the caller must
 /// not be shown it (a forbidden or unauthenticated command) or when no execution exists.
 /// On a duplicate of an admitted command, <see cref="State"/> is the execution as it is now,
-/// which may have moved on since the original decision.
+/// which may have moved on since the original decision. <see cref="IsRetryableConflict"/> means
+/// the command lost a revision race: nothing was written, the key is still free, and
+/// <see cref="State"/> is the current execution to retry against.
 /// </summary>
 public sealed record AdmissionResult(
     bool Accepted,
@@ -47,13 +49,69 @@ public sealed record AdmissionResult(
     string? RejectionCode,
     string Message,
     ExecutionState? State,
-    IReadOnlyList<StageTrace> Trace);
+    IReadOnlyList<StageTrace> Trace)
+{
+    public bool IsRetryableConflict =>
+        !Accepted && !Duplicate && Rule is "revision-mismatch" or "concurrent-modification";
+
+    /// <summary>
+    /// A governance stage (who may do what) refused the command. The decision is remembered
+    /// under its key, so re-sending the command returns it again: work that needs it cannot finish.
+    /// </summary>
+    public bool IsGovernanceRejection =>
+        !Accepted && DecidingStage is AdmissionStage.Authentication or AdmissionStage.Permission
+            or AdmissionStage.Autonomy or AdmissionStage.Policy or AdmissionStage.Budget;
+}
 
 /// <summary>
 /// Who may issue which action in which tenant. Grants are not inferred from being a known
-/// principal. Actions are not yet resource-scoped; M2 adds autonomy, policy and budget on top.
+/// principal. Agent-origin commands are also checked against <see cref="AutonomyConstraint"/>
+/// rules. Policy and budget are still deferred.
 /// </summary>
 public sealed record Grant(TenantId Tenant, PrincipalId Principal, string Action);
+
+/// <summary>
+/// One unconditional autonomy rule for an agent. An allow that depends on a <c>where</c>
+/// expression is not represented here: the host must not install an allow it cannot evaluate.
+/// A deny is installed even when it has a condition, because dropping it would widen the boundary.
+/// </summary>
+public sealed record AutonomyConstraint(PrincipalId Agent, string ActionKey, AutonomyVerdict Verdict);
+
+/// <summary>
+/// One unconditional application policy rule. Rules from every policy are combined and the
+/// most restrictive wins: deny, then require-approval, then allow (Domain Model §11.5).
+/// An action with no policy rule is allowed. An allow that depends on a <c>where</c> expression
+/// is not installed, because that condition is not evaluated yet.
+/// </summary>
+public sealed record PolicyConstraint(string ActionKey, AutonomyVerdict Verdict);
+
+/// <summary>
+/// One application limit on model calls. A null <see cref="HardLimit"/> means the source
+/// could not be read as a whole number, so the limit must not be dropped.
+/// </summary>
+public sealed record ModelCallBudgetRule(long? HardLimit);
+
+public enum ModelCallBudgetDecision
+{
+    NoLimit,
+    Reserve,
+    Exhausted,
+    Unevaluable,
+}
+
+public enum PolicyDecision
+{
+    Allow,
+    Deny,
+    RequireApproval,
+}
+
+public enum AutonomyVerdict
+{
+    Allow,
+    Deny,
+    RequireApproval,
+}
 
 public static class AdmissionActions
 {
@@ -62,25 +120,107 @@ public static class AdmissionActions
     public const string PublishArtifact = "artifact.publish";
     public const string ModelCall = "model.call";
     public const string RecordStep = "step.record";
+    public const string CompleteExecution = "execution.complete";
+    public const string FailExecution = "execution.fail";
+}
+
+public enum AutonomyDecision
+{
+    Allow,
+    Deny,
+    RequireApproval,
+    DefaultDeny,
 }
 
 public sealed class AdmissionCatalog
 {
     private readonly HashSet<PrincipalId> _known;
     private readonly HashSet<Grant> _grants;
+    private readonly List<AutonomyConstraint> _autonomy;
+    private readonly List<PolicyConstraint> _policies;
+    private readonly List<ModelCallBudgetRule> _modelCalls;
 
-    public AdmissionCatalog(IEnumerable<PrincipalId> knownPrincipals, IEnumerable<Grant> grants)
+    public AdmissionCatalog(
+        IEnumerable<PrincipalId> knownPrincipals,
+        IEnumerable<Grant> grants,
+        IEnumerable<AutonomyConstraint>? autonomy = null,
+        IEnumerable<PolicyConstraint>? policies = null,
+        IEnumerable<ModelCallBudgetRule>? modelCalls = null)
     {
         ArgumentNullException.ThrowIfNull(knownPrincipals);
         ArgumentNullException.ThrowIfNull(grants);
         _known = knownPrincipals.ToHashSet();
         _grants = grants.ToHashSet();
+        _autonomy = autonomy?.ToList() ?? [];
+        _policies = policies?.ToList() ?? [];
+        _modelCalls = modelCalls?.ToList() ?? [];
     }
 
     public bool IsKnown(PrincipalId principal) => _known.Contains(principal);
 
     public bool HasGrant(TenantId tenant, PrincipalId principal, string action) =>
         _grants.Contains(new Grant(tenant, principal, action));
+
+    /// <summary>Deny wins. An agent with no matching allow is denied.</summary>
+    public AutonomyDecision AutonomyFor(PrincipalId agent, string actionKey)
+    {
+        var rules = _autonomy.Where(rule => rule.Agent == agent && rule.ActionKey == actionKey).ToArray();
+        if (rules.Any(rule => rule.Verdict == AutonomyVerdict.Deny))
+        {
+            return AutonomyDecision.Deny;
+        }
+
+        if (rules.Any(rule => rule.Verdict == AutonomyVerdict.RequireApproval))
+        {
+            return AutonomyDecision.RequireApproval;
+        }
+
+        if (rules.Any(rule => rule.Verdict == AutonomyVerdict.Allow))
+        {
+            return AutonomyDecision.Allow;
+        }
+
+        return AutonomyDecision.DefaultDeny;
+    }
+
+    /// <summary>Deny wins over require-approval, which wins over allow. No rule allows the action.</summary>
+    public PolicyDecision PolicyFor(string actionKey)
+    {
+        var rules = _policies.Where(rule => rule.ActionKey == actionKey).ToArray();
+        if (rules.Any(rule => rule.Verdict == AutonomyVerdict.Deny))
+        {
+            return PolicyDecision.Deny;
+        }
+
+        if (rules.Any(rule => rule.Verdict == AutonomyVerdict.RequireApproval))
+        {
+            return PolicyDecision.RequireApproval;
+        }
+
+        return PolicyDecision.Allow;
+    }
+
+    /// <summary>
+    /// One new model call needs a free reservation. The smallest hard cap wins.
+    /// A cap that cannot be read rejects the call instead of allowing it.
+    /// </summary>
+    public ModelCallBudgetDecision ReserveModelCall(int alreadyRecorded)
+    {
+        if (_modelCalls.Count == 0)
+        {
+            return ModelCallBudgetDecision.NoLimit;
+        }
+
+        if (_modelCalls.Any(rule => rule.HardLimit is null))
+        {
+            return ModelCallBudgetDecision.Unevaluable;
+        }
+
+        var hard = _modelCalls.Min(rule => rule.HardLimit!.Value);
+        return alreadyRecorded + 1 > hard
+            ? ModelCallBudgetDecision.Exhausted
+            : ModelCallBudgetDecision.Reserve;
+    }
 }
 
 public interface IEventIdGenerator

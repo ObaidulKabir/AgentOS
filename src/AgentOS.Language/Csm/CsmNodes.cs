@@ -67,14 +67,25 @@ public sealed record AgentDefinitionCsm(
     IReadOnlyList<CsmAutonomyRule> Autonomy, IReadOnlyList<CsmProfile> Profiles,
     IReadOnlyList<string> TraitIds, IReadOnlyList<CsmAutonomyRule> EffectiveAutonomy) : CsmNode(Id, "agent", Name);
 
+/// <param name="DependsOn">Every dependency, explicit and data-flow-inferred alike — the ordering seed.</param>
+/// <param name="SoftDependsOn">
+/// The subset of <see cref="DependsOn"/> declared with AOL's <c>after x soft</c> (AOL §4.6):
+/// a preferred ordering the scheduler may violate, not a hard constraint. Data-flow-inferred
+/// dependencies and plain <c>after x</c> are hard and never appear here.
+/// </param>
 public sealed record CsmWorkItem(
     string Name, string CapabilityId, IReadOnlyList<string> ArgumentSources, string Assignee,
-    IReadOnlyList<string> DependsOn, string? AcceptContractSource);
+    IReadOnlyList<string> DependsOn, string? AcceptContractSource,
+    IReadOnlyList<string> SoftDependsOn);
 
 public sealed record CsmObjective(string Name, string Kind, IReadOnlyList<CsmWorkItem> WorkItems, string? OutcomeName, string? OutcomeSource);
 
 public sealed record CsmInput(string Name, CsmTypeRef Type, string? DefaultValueSource);
-public sealed record CsmBudgetLimit(string Dimension, string LimitSource);
+/// <summary>
+/// One budget limit. <see cref="IsUpperBound"/> is true for <c>&lt;=</c>, which is a hard cap.
+/// A <c>&gt;=</c> limit is a floor and is not a cap.
+/// </summary>
+public sealed record CsmBudgetLimit(string Dimension, string LimitSource, bool IsUpperBound);
 public sealed record CsmRequires(string Kind, string Name, CsmTypeRef? Type);
 
 public sealed record ApplicationVersionCsm(

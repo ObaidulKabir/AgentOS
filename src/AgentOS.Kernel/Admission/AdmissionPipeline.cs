@@ -5,10 +5,10 @@ using AgentOS.Kernel.State;
 namespace AgentOS.Kernel.Admission;
 
 /// <summary>
-/// The only way to change execution state (ADR-0004). Stages 1–5 and apply are enforced.
-/// Autonomy, policy and budget record a deferred pass so the stage list stays the real one;
-/// they start rejecting in M2. Approval routing is a no-op until a stage asks for approval.
-/// Admission never calls a model or another service.
+/// The only way to change execution state (ADR-0004). Every stage runs in the fixed order;
+/// approval routing is a no-op until a stage asks for approval. Admission never calls a model
+/// or another service. Safe to call concurrently: the store's fenced, revision-checked commit
+/// decides between racing commands, and the loser gets a <c>conflict</c> that wrote nothing.
 /// </summary>
 public sealed class AdmissionPipeline
 {
@@ -31,7 +31,7 @@ public sealed class AdmissionPipeline
         _ids = ids ?? new GuidEventIdGenerator();
     }
 
-    public AdmissionResult Submit(CommandEnvelope command)
+    public async Task<AdmissionResult> SubmitAsync(CommandEnvelope command, CancellationToken cancellationToken = default)
     {
         ArgumentNullException.ThrowIfNull(command);
         using var activity = Telemetry.ActivitySource.StartActivity("kernel.admission");
@@ -39,10 +39,10 @@ public sealed class AdmissionPipeline
         activity?.SetTag("tenant", command.Tenant.Value);
 
         // Captured once. A lease loss after this point fails the commit closed.
-        var epoch = _store.Epoch;
+        var epoch = await _store.GetEpochAsync(cancellationToken).ConfigureAwait(false);
         var trace = new List<StageTrace>();
 
-        var earlier = Earlier(command);
+        var earlier = await EarlierAsync(command, cancellationToken).ConfigureAwait(false);
         if (earlier is not null)
         {
             return earlier;
@@ -50,7 +50,7 @@ public sealed class AdmissionPipeline
 
         if (!TryCheckEnvelope(command, out var problem))
         {
-            return Reject(epoch, command, AdmissionStage.Envelope, problem.Rule, "invalid", problem.Message, trace, appendToExecution: false);
+            return await RejectAsync(epoch, command, AdmissionStage.Envelope, problem.Rule, "invalid", problem.Message, trace, appendToExecution: false, cancellationToken).ConfigureAwait(false);
         }
 
         trace.Add(new StageTrace(AdmissionStage.Envelope, "envelope-valid", StageOutcome.Passed));
@@ -58,7 +58,7 @@ public sealed class AdmissionPipeline
 
         if (command.Issuer is null || !_catalog.IsKnown(command.Issuer.Id))
         {
-            return Reject(epoch, command, AdmissionStage.Authentication, "issuer-unknown", "unauthenticated", "Issuer is not a known principal.", trace, appendToExecution: false);
+            return await RejectAsync(epoch, command, AdmissionStage.Authentication, "issuer-unknown", "unauthenticated", "Issuer is not a known principal.", trace, appendToExecution: false, cancellationToken).ConfigureAwait(false);
         }
 
         trace.Add(new StageTrace(AdmissionStage.Authentication, "issuer-known", StageOutcome.Passed));
@@ -68,26 +68,107 @@ public sealed class AdmissionPipeline
         var action = ActionFor(command.Type);
         if (!_catalog.HasGrant(command.Tenant, command.Issuer.Id, action))
         {
-            return Reject(epoch, command, AdmissionStage.Permission, "no-grant", "forbidden", "Issuer has no grant for this action in this tenant.", trace, appendToExecution: false);
+            return await RejectAsync(epoch, command, AdmissionStage.Permission, "no-grant", "forbidden", "Issuer has no grant for this action in this tenant.", trace, appendToExecution: false, cancellationToken).ConfigureAwait(false);
         }
 
         trace.Add(new StageTrace(AdmissionStage.Permission, "grant-matched", StageOutcome.Passed));
 
-        if (!TryCheckState(command, out var stateProblem))
+        // A row owned by another tenant is not visible. Cancel looks like a missing execution.
+        // Start still fails later as "already exists", and the message does not name the owner.
+        var row = await _store.FindExecutionAsync(command.ExecutionId, cancellationToken).ConfigureAwait(false);
+        var visible = row is not null && row.Tenant == command.Tenant ? row : null;
+        if (!TryCheckState(command, row, visible, out var stateProblem))
         {
-            return Reject(epoch, command, AdmissionStage.StateValidity, stateProblem.Rule, "conflict", stateProblem.Message, trace, appendToExecution: true);
+            if (stateProblem.Rule == "revision-mismatch")
+            {
+                // A stale view, not a decision: nothing is written and the key stays free, so the
+                // caller retries at the current revision with the same key (Runtime §10).
+                return Conflict(trace, AdmissionStage.StateValidity, stateProblem.Rule, stateProblem.Message, visible);
+            }
+
+            return await RejectAsync(epoch, command, AdmissionStage.StateValidity, stateProblem.Rule, "conflict", stateProblem.Message, trace, appendToExecution: true, cancellationToken).ConfigureAwait(false);
         }
 
         trace.Add(new StageTrace(AdmissionStage.StateValidity, "state-allows", StageOutcome.Passed));
-        trace.Add(new StageTrace(AdmissionStage.Autonomy, "autonomy-deferred-until-m2", StageOutcome.Deferred));
-        trace.Add(new StageTrace(AdmissionStage.Policy, "policy-deferred-until-m2", StageOutcome.Deferred));
-        trace.Add(new StageTrace(AdmissionStage.Budget, "budget-deferred-until-m2", StageOutcome.Deferred));
+
+        if (command.Issuer.Origin == CommandOrigin.Agent)
+        {
+            var decision = _catalog.AutonomyFor(command.Issuer.Id, AutonomyKey(command.Type));
+            if (decision != AutonomyDecision.Allow)
+            {
+                var (rule, message) = decision switch
+                {
+                    AutonomyDecision.Deny => ("autonomy-deny", "The agent's autonomy denies this action."),
+                    AutonomyDecision.RequireApproval => ("require-approval", "This action requires approval, which is not routed yet."),
+                    _ => ("default-deny", "The agent has no allow rule for this action."),
+                };
+                return await RejectAsync(epoch, command, AdmissionStage.Autonomy, rule, "autonomy", message, trace, appendToExecution: true, cancellationToken).ConfigureAwait(false);
+            }
+
+            trace.Add(new StageTrace(AdmissionStage.Autonomy, "autonomy-allows", StageOutcome.Passed));
+        }
+        else
+        {
+            trace.Add(new StageTrace(AdmissionStage.Autonomy, "not-agent-origin", StageOutcome.Passed));
+        }
+
+        var policy = _catalog.PolicyFor(AutonomyKey(command.Type));
+        if (policy != PolicyDecision.Allow)
+        {
+            var (rule, message) = policy == PolicyDecision.Deny
+                ? ("policy-deny", "Policy denies this action.")
+                : ("require-approval", "Policy requires approval, which is not routed yet.");
+            return await RejectAsync(epoch, command, AdmissionStage.Policy, rule, "policy", message, trace, appendToExecution: true, cancellationToken).ConfigureAwait(false);
+        }
+
+        trace.Add(new StageTrace(AdmissionStage.Policy, "policy-allows", StageOutcome.Passed));
+        if (command.Type == CommandTypes.BeginModelCall)
+        {
+            // Read from the same revision the commit is checked against, so a racing call cannot overspend.
+            var recorded = visible?.ModelCalls.Count ?? 0;
+            switch (_catalog.ReserveModelCall(recorded))
+            {
+                case ModelCallBudgetDecision.Unevaluable:
+                    return await RejectAsync(
+                        epoch,
+                        command,
+                        AdmissionStage.Budget,
+                        "budget-unevaluable",
+                        "budget",
+                        "The model-call budget cannot be evaluated yet.",
+                        trace,
+                        appendToExecution: true,
+                        cancellationToken).ConfigureAwait(false);
+                case ModelCallBudgetDecision.Exhausted:
+                    return await RejectAsync(
+                        epoch,
+                        command,
+                        AdmissionStage.Budget,
+                        "budget-exhausted",
+                        "budget",
+                        "The model-call budget is exhausted.",
+                        trace,
+                        appendToExecution: true,
+                        cancellationToken).ConfigureAwait(false);
+                case ModelCallBudgetDecision.Reserve:
+                    trace.Add(new StageTrace(AdmissionStage.Budget, "budget-reserved", StageOutcome.Passed));
+                    break;
+                default:
+                    trace.Add(new StageTrace(AdmissionStage.Budget, "no-model-call-limit", StageOutcome.Passed));
+                    break;
+            }
+        }
+        else
+        {
+            trace.Add(new StageTrace(AdmissionStage.Budget, "no-reservation", StageOutcome.Passed));
+        }
+
         trace.Add(new StageTrace(AdmissionStage.ApprovalRouting, "no-approval-required", StageOutcome.Passed));
 
-        return Apply(epoch, command, trace);
+        return await ApplyAsync(epoch, command, trace, cancellationToken).ConfigureAwait(false);
     }
 
-    private AdmissionResult Apply(long epoch, CommandEnvelope command, List<StageTrace> trace)
+    private async Task<AdmissionResult> ApplyAsync(long epoch, CommandEnvelope command, List<StageTrace> trace, CancellationToken cancellationToken)
     {
         var record = Remember(command, accepted: true, AdmissionStage.Apply, "applied", rejectionCode: null, "Admitted.");
         CommitRequest request = command.Payload switch
@@ -167,37 +248,51 @@ public sealed class AdmissionPipeline
                 })),
                 command.ExpectedRevision ?? throw new InvalidOperationException("State stage requires a revision."),
                 new PublishedArtifact(publish.WorkItemName, publish.ArtifactType, publish.OfferingId, publish.Content)),
+            CompleteExecutionPayload => new ApplyTransitionCommit(
+                command.Tenant,
+                command.ExecutionId,
+                record,
+                EventFor(command, EventTypes.ExecutionCompleted, "{}"),
+                ExecutionPhase.Completed,
+                command.ExpectedRevision ?? throw new InvalidOperationException("State stage requires a revision.")),
+            FailExecutionPayload fail => new ApplyTransitionCommit(
+                command.Tenant,
+                command.ExecutionId,
+                record,
+                EventFor(command, EventTypes.ExecutionFailed, JsonSerializer.Serialize(new { reason = fail.Reason })),
+                ExecutionPhase.Failed,
+                command.ExpectedRevision ?? throw new InvalidOperationException("State stage requires a revision.")),
             _ => throw new InvalidOperationException("Envelope stage should have rejected this payload."),
         };
 
-        var outcome = _store.Commit(epoch, request);
+        var outcome = await _store.CommitAsync(epoch, request, cancellationToken).ConfigureAwait(false);
         return outcome.Kind switch
         {
             CommitOutcomeKind.Committed => Accepted(record, outcome.State, trace),
-            CommitOutcomeKind.Duplicate => FromRecord(outcome.Record!, command.ExecutionId),
+            CommitOutcomeKind.Duplicate => await FromRecordAsync(outcome.Record!, command.ExecutionId, cancellationToken).ConfigureAwait(false),
             CommitOutcomeKind.StaleEpoch => Stale(trace),
-            CommitOutcomeKind.Conflict => ConflictAtApply(trace),
+            CommitOutcomeKind.Conflict => await ConflictAtApplyAsync(command, trace, cancellationToken).ConfigureAwait(false),
             _ => throw new InvalidOperationException($"Unexpected commit outcome {outcome.Kind}."),
         };
     }
 
-    private AdmissionResult? Earlier(CommandEnvelope command)
+    private async Task<AdmissionResult?> EarlierAsync(CommandEnvelope command, CancellationToken cancellationToken)
     {
         if (!command.Tenant.IsPresent || string.IsNullOrWhiteSpace(command.IdempotencyKey))
         {
             return null;
         }
 
-        var existing = _store.FindIdempotency(command.Tenant, command.IdempotencyKey);
-        return existing is null ? null : FromRecord(existing, command.ExecutionId);
+        var existing = await _store.FindIdempotencyAsync(command.Tenant, command.IdempotencyKey, cancellationToken).ConfigureAwait(false);
+        return existing is null ? null : await FromRecordAsync(existing, command.ExecutionId, cancellationToken).ConfigureAwait(false);
     }
 
-    private AdmissionResult FromRecord(IdempotencyRecord record, ExecutionId? executionId = null)
+    private async Task<AdmissionResult> FromRecordAsync(IdempotencyRecord record, ExecutionId executionId, CancellationToken cancellationToken)
     {
         ExecutionState? state = null;
-        if (record.Accepted && executionId is { } id)
+        if (record.Accepted)
         {
-            state = _store.FindExecution(id);
+            state = await _store.FindExecutionAsync(executionId, cancellationToken).ConfigureAwait(false);
         }
 
         return new AdmissionResult(
@@ -280,6 +375,11 @@ public sealed class AdmissionPipeline
                 return CheckText(begin.WorkItemName, "work-item-name", "Work item name", MaxNameLength, out problem);
             case CommandTypes.CompleteStep when command.Payload is CompleteStepPayload complete:
                 return CheckText(complete.WorkItemName, "work-item-name", "Work item name", MaxNameLength, out problem);
+            case CommandTypes.CompleteExecution when command.Payload is CompleteExecutionPayload:
+                problem = default;
+                return true;
+            case CommandTypes.FailExecution when command.Payload is FailExecutionPayload fail:
+                return CheckText(fail.Reason, "reason", "Failure reason", MaxReasonLength, out problem);
             case CommandTypes.PublishArtifact when command.Payload is PublishArtifactPayload publish:
                 return CheckText(publish.WorkItemName, "work-item-name", "Work item name", MaxNameLength, out problem)
                     && CheckText(publish.ArtifactType, "artifact-type", "Artifact type", MaxNameLength, out problem)
@@ -292,6 +392,8 @@ public sealed class AdmissionPipeline
             case CommandTypes.BeginStep:
             case CommandTypes.CompleteStep:
             case CommandTypes.PublishArtifact:
+            case CommandTypes.CompleteExecution:
+            case CommandTypes.FailExecution:
                 problem = new CheckProblem("payload-type-mismatch", "Payload does not match the command type.");
                 return false;
             default:
@@ -324,13 +426,8 @@ public sealed class AdmissionPipeline
         return true;
     }
 
-    private bool TryCheckState(CommandEnvelope command, out CheckProblem problem)
+    private static bool TryCheckState(CommandEnvelope command, ExecutionState? row, ExecutionState? visible, out CheckProblem problem)
     {
-        // A row owned by another tenant is not visible. Cancel looks like a missing execution.
-        // Start still fails later as "already exists", and the message does not name the owner.
-        var row = _store.FindExecution(command.ExecutionId);
-        var visible = row is not null && row.Tenant == command.Tenant ? row : null;
-
         switch (command.Payload)
         {
             case StartExecutionPayload when row is not null:
@@ -438,13 +535,43 @@ public sealed class AdmissionPipeline
             case CompleteStepPayload done when visible.Artifacts.All(a => a.WorkItemName != done.WorkItemName):
                 problem = new CheckProblem("artifact-missing", "A step completes only after its artifact is published.");
                 return false;
+            case CompleteExecutionPayload when visible is null:
+                problem = new CheckProblem("execution-missing", "Execution does not exist.");
+                return false;
+            case CompleteExecutionPayload when visible.Phase != ExecutionPhase.Running:
+                problem = new CheckProblem("phase-disallows", "Execution is not running.");
+                return false;
+            case CompleteExecutionPayload when command.ExpectedRevision is null:
+                problem = new CheckProblem("revision-required", "CompleteExecution requires the expected revision.");
+                return false;
+            case CompleteExecutionPayload when command.ExpectedRevision != visible.Revision:
+                problem = new CheckProblem("revision-mismatch", "Expected revision does not match the execution.");
+                return false;
+            case CompleteExecutionPayload when visible.Steps.Any(s => s.Outcome is null):
+                problem = new CheckProblem("step-open", "An execution completes only after every step completes.");
+                return false;
+            case CompleteExecutionPayload when visible.ModelCalls.Any(c => c.Content is null):
+                problem = new CheckProblem("model-call-open", "An execution completes only after every model call has a response.");
+                return false;
+            case FailExecutionPayload when visible is null:
+                problem = new CheckProblem("execution-missing", "Execution does not exist.");
+                return false;
+            case FailExecutionPayload when visible.Phase != ExecutionPhase.Running:
+                problem = new CheckProblem("phase-disallows", "Execution is not running.");
+                return false;
+            case FailExecutionPayload when command.ExpectedRevision is null:
+                problem = new CheckProblem("revision-required", "FailExecution requires the expected revision.");
+                return false;
+            case FailExecutionPayload when command.ExpectedRevision != visible.Revision:
+                problem = new CheckProblem("revision-mismatch", "Expected revision does not match the execution.");
+                return false;
             default:
                 problem = default;
                 return true;
         }
     }
 
-    private AdmissionResult Reject(
+    private async Task<AdmissionResult> RejectAsync(
         long epoch,
         CommandEnvelope command,
         AdmissionStage stage,
@@ -452,7 +579,8 @@ public sealed class AdmissionPipeline
         string code,
         string message,
         List<StageTrace> trace,
-        bool appendToExecution)
+        bool appendToExecution,
+        CancellationToken cancellationToken)
     {
         trace.Add(new StageTrace(stage, rule, StageOutcome.Rejected));
         if (!CanRecord(command))
@@ -461,7 +589,7 @@ public sealed class AdmissionPipeline
         }
 
         var record = Remember(command, accepted: false, stage, rule, code, message);
-        var outcome = _store.Commit(epoch, new RecordRejectionCommit(
+        var outcome = await _store.CommitAsync(epoch, new RecordRejectionCommit(
             command.Tenant,
             command.ExecutionId,
             record,
@@ -473,7 +601,7 @@ public sealed class AdmissionPipeline
                 rule,
                 code,
             })),
-            appendToExecution));
+            appendToExecution), cancellationToken).ConfigureAwait(false);
 
         return outcome.Kind switch
         {
@@ -486,9 +614,9 @@ public sealed class AdmissionPipeline
                 message,
                 appendToExecution ? outcome.State : null,
                 trace),
-            CommitOutcomeKind.Duplicate => FromRecord(outcome.Record!, command.ExecutionId),
+            CommitOutcomeKind.Duplicate => await FromRecordAsync(outcome.Record!, command.ExecutionId, cancellationToken).ConfigureAwait(false),
             CommitOutcomeKind.StaleEpoch => Stale(trace),
-            CommitOutcomeKind.Conflict => ConflictAtApply(trace),
+            CommitOutcomeKind.Conflict => await ConflictAtApplyAsync(command, trace, cancellationToken).ConfigureAwait(false),
             _ => throw new InvalidOperationException($"Unexpected commit outcome {outcome.Kind}."),
         };
     }
@@ -521,18 +649,23 @@ public sealed class AdmissionPipeline
             trace);
     }
 
-    private static AdmissionResult ConflictAtApply(List<StageTrace> trace)
+    private async Task<AdmissionResult> ConflictAtApplyAsync(CommandEnvelope command, List<StageTrace> trace, CancellationToken cancellationToken)
     {
-        trace.Add(new StageTrace(AdmissionStage.Apply, "concurrent-modification", StageOutcome.Rejected));
-        return new AdmissionResult(
-            false,
-            false,
+        // Permission already passed, so the caller may see the state it lost the race to.
+        var row = await _store.FindExecutionAsync(command.ExecutionId, cancellationToken).ConfigureAwait(false);
+        return Conflict(
+            trace,
             AdmissionStage.Apply,
             "concurrent-modification",
-            "conflict",
             "Execution state changed before the command could commit. Retry it.",
-            null,
-            trace);
+            row is not null && row.Tenant == command.Tenant ? row : null);
+    }
+
+    /// <summary>Nothing was written and the key was not used; <paramref name="current"/> lets the caller retry.</summary>
+    private static AdmissionResult Conflict(List<StageTrace> trace, AdmissionStage stage, string rule, string message, ExecutionState? current)
+    {
+        trace.Add(new StageTrace(stage, rule, StageOutcome.Rejected));
+        return new AdmissionResult(false, false, stage, rule, "conflict", message, current, trace);
     }
 
     private static IdempotencyRecord Remember(
@@ -563,6 +696,18 @@ public sealed class AdmissionPipeline
             _clock.GetUtcNow());
     }
 
+    private static string AutonomyKey(string type) => type switch
+    {
+        CommandTypes.PublishArtifact => "publish",
+        CommandTypes.BeginModelCall or CommandTypes.CompleteModelCall => "call",
+        CommandTypes.BeginStep or CommandTypes.CompleteStep => "step",
+        CommandTypes.StartExecution => "start",
+        CommandTypes.CancelExecution => "cancel",
+        CommandTypes.CompleteExecution => "complete",
+        CommandTypes.FailExecution => "fail",
+        _ => type,
+    };
+
     private static string ActionFor(string type) => type switch
     {
         CommandTypes.StartExecution => AdmissionActions.StartExecution,
@@ -572,6 +717,8 @@ public sealed class AdmissionPipeline
         CommandTypes.CompleteModelCall => AdmissionActions.ModelCall,
         CommandTypes.BeginStep => AdmissionActions.RecordStep,
         CommandTypes.CompleteStep => AdmissionActions.RecordStep,
+        CommandTypes.CompleteExecution => AdmissionActions.CompleteExecution,
+        CommandTypes.FailExecution => AdmissionActions.FailExecution,
         _ => type,
     };
 

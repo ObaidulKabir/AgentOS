@@ -2,20 +2,24 @@ using AgentOS.Abstractions;
 using AgentOS.Agent;
 using AgentOS.Gateways.Inference;
 using AgentOS.Kernel.Admission;
+using AgentOS.Language.Diagnostics;
+using AgentOS.Language.Syntax;
 
 namespace AgentOS.Runtime.Services;
 
 /// <summary>
-/// Runs one declared work item through <see cref="StandardLoop"/>. Kept here so local hosts
-/// share one entry point. The kernel never calls the gateway.
+/// Runs declared work through <see cref="StandardLoop"/>. Kept here so local hosts share one
+/// entry point. The kernel never calls the gateway.
 /// </summary>
 public sealed class LocalWorkRunner
 {
     private readonly StandardLoop _loop;
+    private readonly CommandSender _sender;
 
     public LocalWorkRunner(AdmissionPipeline pipeline, IInferenceGateway gateway)
     {
         _loop = new StandardLoop(pipeline, gateway);
+        _sender = new CommandSender(pipeline);
     }
 
     /// <summary>Test seam. Runs after the response is journaled and before the artifact is published.</summary>
@@ -32,6 +36,197 @@ public sealed class LocalWorkRunner
         set => _loop.BeforeStepComplete = value;
     }
 
-    public LocalRunResult Run(TenantId tenant, Principal issuer, ExecutionId executionId, CorrelationId correlationId, WorkStep step) =>
-        _loop.Run(tenant, issuer, executionId, correlationId, step);
+    public Task<LocalRunResult> RunAsync(
+        TenantId tenant, Principal issuer, ExecutionId executionId, CorrelationId correlationId, WorkStep step, CancellationToken cancellationToken = default) =>
+        _loop.RunAsync(tenant, issuer, executionId, correlationId, step, cancellationToken: cancellationToken);
+
+    /// <summary>
+    /// Runs every work item of <paramref name="plan"/> on one execution, then completes the
+    /// execution. Each item starts as soon as the items it depends on have published, so items
+    /// that do not depend on each other run concurrently. An item whose argument names an
+    /// earlier item receives that item's artifact as its input. A completed item is not run
+    /// again (ADR-0014). The plan must list every dependency before the items that need it.
+    /// The result is the first failure in plan order, or the last item's result once the
+    /// execution is completed. When that failure is a governance rejection the execution can
+    /// never finish, so it is failed; any other failure, such as a model call that did not
+    /// return, leaves it running for a later run to resume. <paramref name="opening"/> joins an
+    /// execution someone else started; by default the run starts it as <paramref name="issuer"/>.
+    /// </summary>
+    public async Task<LocalRunResult> RunPlanAsync(
+        TenantId tenant,
+        Principal issuer,
+        ExecutionId executionId,
+        CorrelationId correlationId,
+        IReadOnlyList<PlannedWork> plan,
+        string applicationInput,
+        ExecutionStart? opening = null,
+        CancellationToken cancellationToken = default)
+    {
+        ArgumentNullException.ThrowIfNull(plan);
+        if (plan.Count == 0)
+        {
+            throw new ArgumentException("A plan needs at least one work item.", nameof(plan));
+        }
+
+        var inPlan = plan.Select(item => item.WorkItemName).ToHashSet(StringComparer.Ordinal);
+        var runs = new Dictionary<string, Task<LocalRunResult>>(StringComparer.Ordinal);
+        foreach (var item in plan)
+        {
+            var dependencies = new List<(string Name, Task<LocalRunResult> Run)>();
+            foreach (var name in item.DependsOn.Where(inPlan.Contains))
+            {
+                if (!runs.TryGetValue(name, out var run))
+                {
+                    throw new ArgumentException($"'{item.WorkItemName}' depends on '{name}', which the plan lists later.", nameof(plan));
+                }
+
+                dependencies.Add((name, run));
+            }
+
+            // Task.Run so a root item does not run to completion here before its siblings start.
+            runs[item.WorkItemName] = Task.Run(
+                () => RunWhenReadyAsync(tenant, issuer, executionId, correlationId, item, dependencies, applicationInput, opening, cancellationToken),
+                cancellationToken);
+        }
+
+        var results = await Task.WhenAll(plan.Select(item => runs[item.WorkItemName])).ConfigureAwait(false);
+        var revision = results.Max(result => result.State?.Revision ?? 0);
+        var byItem = plan.Select((item, index) => (item.WorkItemName, Result: results[index])).ToArray();
+
+        // A refusal anywhere means the execution can never finish, whatever else failed first.
+        var refused = byItem.FirstOrDefault(entry => entry.Result.Rejection is { IsGovernanceRejection: true });
+        if (refused.Result is { Rejection: { } rejection })
+        {
+            var failed = await _sender.SendAsync(ExecutionCommand(
+                tenant, issuer, executionId, correlationId, "fail", CommandTypes.FailExecution, revision,
+                new FailExecutionPayload($"Work item '{refused.WorkItemName}' was refused at {rejection.DecidingStage} ({rejection.Rule}): {rejection.Message}")),
+                cancellationToken).ConfigureAwait(false);
+            return failed.Accepted ? refused.Result with { State = failed.State } : refused.Result;
+        }
+
+        var firstFailure = byItem.FirstOrDefault(entry => !entry.Result.Completed);
+        if (firstFailure.Result is not null)
+        {
+            return firstFailure.Result;
+        }
+
+        var last = results[^1];
+        var completed = await _sender.SendAsync(ExecutionCommand(
+            tenant, issuer, executionId, correlationId, "complete", CommandTypes.CompleteExecution, revision,
+            new CompleteExecutionPayload()), cancellationToken).ConfigureAwait(false);
+
+        return completed.Accepted
+            ? last with { State = completed.State }
+            : last with { Completed = false, Failure = completed.Message, State = completed.State, Rejection = completed };
+    }
+
+    private static CommandEnvelope ExecutionCommand(
+        TenantId tenant, Principal issuer, ExecutionId executionId, CorrelationId correlationId,
+        string action, string type, long revision, CommandPayload payload) => new(
+        new CommandId(action + "-execution-" + executionId.Value),
+        action + ":execution:" + executionId.Value,
+        type,
+        TypeVersion: 1,
+        new SubjectRef(SubjectKinds.Execution, executionId.Value),
+        revision,
+        issuer,
+        tenant,
+        executionId,
+        correlationId,
+        null,
+        payload);
+
+    private async Task<LocalRunResult> RunWhenReadyAsync(
+        TenantId tenant,
+        Principal issuer,
+        ExecutionId executionId,
+        CorrelationId correlationId,
+        PlannedWork item,
+        IReadOnlyList<(string Name, Task<LocalRunResult> Run)> dependencies,
+        string applicationInput,
+        ExecutionStart? opening,
+        CancellationToken cancellationToken)
+    {
+        var published = new Dictionary<string, string>(StringComparer.Ordinal);
+        foreach (var (name, run) in dependencies)
+        {
+            var result = await run.ConfigureAwait(false);
+            if (!result.Completed || result.Inference is null)
+            {
+                return result;
+            }
+
+            published[name] = result.Inference.Content;
+        }
+
+        return await _loop.RunAsync(
+            tenant,
+            issuer,
+            executionId,
+            correlationId,
+            new WorkStep(
+                item.ApplicationName,
+                item.WorkItemName,
+                item.Assignee,
+                item.Instruction,
+                WorkInputs.For(item.ArgumentSources, item.DependsOn, applicationInput, published),
+                item.ArtifactType,
+                item.PinnedOfferingId),
+            opening,
+            cancellationToken).ConfigureAwait(false);
+    }
+}
+
+/// <summary>One planned work item. A plan lists dependencies before the items that need them.</summary>
+public sealed record PlannedWork(
+    string ApplicationName,
+    string WorkItemName,
+    string Assignee,
+    string Instruction,
+    string ArtifactType,
+    string PinnedOfferingId,
+    IReadOnlyList<string> DependsOn,
+    IReadOnlyList<string> ArgumentSources);
+
+public static class WorkInputs
+{
+    public static string For(
+        IReadOnlyList<string> argumentSources,
+        IReadOnlyList<string> dependsOn,
+        string applicationInput,
+        IReadOnlyDictionary<string, string> artifacts)
+    {
+        foreach (var source in argumentSources)
+        {
+            foreach (var name in dependsOn)
+            {
+                if (Mentions(source, name) && artifacts.TryGetValue(name, out var content))
+                {
+                    return content;
+                }
+            }
+        }
+
+        return applicationInput;
+    }
+
+    /// <summary>
+    /// True when <paramref name="source"/> refers to <paramref name="name"/> as a whole identifier,
+    /// not as part of a longer name, a member after '.', or text inside a string literal.
+    /// </summary>
+    private static bool Mentions(string source, string name)
+    {
+        var tokens = new Lexer(source, new DiagnosticBag()).Tokenize();
+        for (var i = 0; i < tokens.Count; i++)
+        {
+            if (tokens[i].Kind == SyntaxKind.Identifier
+                && tokens[i].Text == name
+                && (i == 0 || tokens[i - 1].Kind != SyntaxKind.Dot))
+            {
+                return true;
+            }
+        }
+
+        return false;
+    }
 }
