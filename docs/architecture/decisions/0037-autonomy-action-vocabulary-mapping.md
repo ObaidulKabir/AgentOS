@@ -46,11 +46,14 @@ raised as a Knowledge item in the DevWeave plan outline (`AOS-ADR-ACTION-VOCAB`)
 3. **`tools` and `call <Capability>` require a capability-invocation command.** Until the AEE gains an
    admitted `InvokeCapability` command (RT-06/RT-07, ADR-0015) for tool calls made outside a model's own
    tool-use loop, `tools`/`call <Capability>` rules are accepted by the compiler but **not enforced** at
-   runtime, and the compiler must say so (a diagnostic, not a silent gap) until this ADR's item 5 lands.
-4. **`delegate`, `message`, `split` require their own commands.** They map to `coordination.delegate`,
-   `coordination.message` and `work.split` respectively, introduced when the Coordination Broker and planner
-   gain admitted commands for delegation handshakes, interaction posts and agent-proposed splits (§6, §7).
-   Until then they are accepted by the compiler and unenforced, under the same explicit-gap rule as item 3.
+   runtime, and deployment must say so (a warning, not a silent gap) until this ADR's item 5 lands.
+4. **`delegate`, `message`, `split` and `allocate` require their own commands.** They map to
+   `coordination.delegate`, `coordination.message`, `work.split` and `resource.allocate` respectively,
+   introduced when the Coordination Broker, the planner and the Resource Manager gain admitted commands for
+   delegation handshakes, interaction posts, agent-proposed splits and allocations (§6, §7; Resource & Quality
+   RQ-01, whose feasibility filter applies allocation policy such as AOL §3's
+   `deny allocate where provider.region != config.region`). Until then they are accepted by the compiler and
+   unenforced, under the same explicit-gap rule as item 3.
 5. **No new autonomy key ships without this table updated.** Any future admitted command that an AOL verb
    should govern is added to RT-14's mapping table in the same change that introduces the command — the
    mapping is maintained once, centrally, not reinvented per feature.
@@ -60,6 +63,7 @@ raised as a Knowledge item in the DevWeave plan outline (`AOS-ADR-ACTION-VOCAB`)
 | `start` | `execution.start` | Yes |
 | `cancel` | `execution.cancel` | Yes |
 | `publish` | `artifact.publish` | Yes |
+| `call` (bare) | `model.call` | Yes |
 | `call <Capability>` / `tools` | `capability.invoke` (new) | No — pending `InvokeCapability` command |
 | `step` | `step.record` | Yes |
 | `complete` | `execution.complete` | Yes |
@@ -67,7 +71,11 @@ raised as a Knowledge item in the DevWeave plan outline (`AOS-ADR-ACTION-VOCAB`)
 | `delegate` | `coordination.delegate` (new) | No — pending Coordination Broker commands |
 | `message` | `coordination.message` (new) | No — pending Coordination Broker commands |
 | `split` | `work.split` (new) | No — pending planner command |
-| `spend` | *(not an autonomy key — Budget stage, ADR-0007)* | Yes, as a budget check |
+| `allocate` | `resource.allocate` (new) | No — pending allocation through the Resource Manager |
+| `spend` | *(not an autonomy key — Budget stage, ADR-0007)* | Only the model-call count is budgeted today; money is not |
+
+The table is implemented as `AutonomyActions` in `AgentOS.Runtime.Services`, the seam where a compiled
+application becomes an admission catalog.
 
 ## Alternatives considered
 
@@ -87,9 +95,16 @@ raised as a Knowledge item in the DevWeave plan outline (`AOS-ADR-ACTION-VOCAB`)
 
 - `AdmissionPipeline.AutonomyKey` and `ActionFor` collapse into one mapping (they already return nearly the
   same strings per command type); `AutonomyFor`/`PolicyFor` and `HasGrant` look up the same key.
-- The AOL compiler must emit a diagnostic (not silently accept) when a declared `tools`, `call`, `delegate`,
-  `message` or `split` rule has no corresponding admitted command yet — "accepted, not yet enforced" — so
-  authors are not misled into thinking autonomy they wrote is already being checked.
+- Deployment reports a warning (not a silent drop) for every declared rule admission cannot enforce yet —
+  `tools`, `call <Capability>`, `delegate`, `message`, `split`, `allocate`, a `spend` limit, or a verb AOL does
+  not define — so authors are not misled into thinking autonomy they wrote is already being checked. The
+  warning comes from deployment (`aos run --local`, API startup) rather than the language checker, because
+  whether an action is enforced is a property of the runtime, not of the language.
+- The collision also existed one layer up: the language merged an agent's rules by first word
+  (`AutonomyMerge.ActionKey`, ADR-0005 most-restrictive-wins), so `allow call` + `deny call WebSearch` became
+  a single `deny call WebSearch` before deployment ever saw it. A bare `call` and `call <Capability>` now merge
+  separately. Other verbs keep merging by first word, deliberately: that is what lets a `deny message` stop a
+  later `allow message Researcher` from widening it.
 - `InvokeCapability`, `DelegateWork`, `PostInteraction` and `SplitWork` (or equivalent) become required
   admitted commands before Collaboration (§6), tool-use-outside-model-loop, and agent-proposed splits (§7,
   RQ-planner) can be considered autonomy-governed; each is tracked as its own follow-up, not bundled here.

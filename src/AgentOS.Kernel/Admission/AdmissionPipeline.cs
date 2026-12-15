@@ -93,7 +93,7 @@ public sealed class AdmissionPipeline
 
         if (command.Issuer.Origin == CommandOrigin.Agent)
         {
-            var decision = _catalog.AutonomyFor(command.Issuer.Id, AutonomyKey(command.Type));
+            var decision = _catalog.AutonomyFor(command.Issuer.Id, action);
             if (decision != AutonomyDecision.Allow)
             {
                 var (rule, message) = decision switch
@@ -112,7 +112,7 @@ public sealed class AdmissionPipeline
             trace.Add(new StageTrace(AdmissionStage.Autonomy, "not-agent-origin", StageOutcome.Passed));
         }
 
-        var policy = _catalog.PolicyFor(AutonomyKey(command.Type));
+        var policy = _catalog.PolicyFor(action);
         if (policy != PolicyDecision.Allow)
         {
             var (rule, message) = policy == PolicyDecision.Deny
@@ -703,18 +703,8 @@ public sealed class AdmissionPipeline
             _clock.GetUtcNow());
     }
 
-    private static string AutonomyKey(string type) => type switch
-    {
-        CommandTypes.PublishArtifact => "publish",
-        CommandTypes.BeginModelCall or CommandTypes.CompleteModelCall => "call",
-        CommandTypes.BeginStep or CommandTypes.CompleteStep => "step",
-        CommandTypes.StartExecution => "start",
-        CommandTypes.CancelExecution => "cancel",
-        CommandTypes.CompleteExecution => "complete",
-        CommandTypes.FailExecution => "fail",
-        _ => type,
-    };
-
+    // One key per command for permission, autonomy and policy alike (ADR-0037), so a grant and a
+    // rule about the same action can never disagree about which action they mean.
     private static string ActionFor(string type) => type switch
     {
         CommandTypes.StartExecution => AdmissionActions.StartExecution,

@@ -96,6 +96,37 @@ public class TraitTests
     }
 
     [Fact]
+    public void DenyingANamedCapability_DoesNotReplaceTheModelCallAllow()
+    {
+        // ADR-0037: a bare 'call' is a model call and 'call WebSearch' invokes a capability, so
+        // merging them by first word would turn "may call the model" into "may not".
+        var (module, _) = Parse("""
+            module m
+            agent A { role "x" autonomy { allow call deny call WebSearch } }
+            """);
+        var checker = new Checker(module, new DiagnosticBag());
+        checker.Check();
+        var agent = Assert.IsType<AgentDefinitionCsm>(Lowering.Lower(module, checker.Binder).FindById("m/agent:A"));
+
+        Assert.Contains(agent.EffectiveAutonomy, r => r.Action == "call" && r.Verdict == "Allow");
+        Assert.Contains(agent.EffectiveAutonomy, r => r.Action == "call WebSearch" && r.Verdict == "Deny");
+    }
+
+    [Fact]
+    public void ProfileWideningADeniedCapability_IsAnError()
+    {
+        var d = Check("""
+            module m
+            agent A {
+              role "x"
+              autonomy { deny call WebSearch }
+              profile reckless { autonomy { allow call WebSearch } }
+            }
+            """);
+        Assert.Contains(d.Diagnostics, x => x.Code == "AOL3027");
+    }
+
+    [Fact]
     public void ProfileWideningDeniedAction_IsAnError()
     {
         // The agent (via its trait) denies 'publish'; a profile that allows it is a widening violation.

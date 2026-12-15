@@ -262,16 +262,18 @@ Execution-scoped budgets live in the execution's state and are checked locally. 
 
 ### 4.4 Autonomy and policy action keys (RT-14) [PROPOSED — ADR-0037]
 
-Stages 6 and 7 decide against one action-key string per command, shared with stage 4's grant key. That key
-is **the same string AOL authors write** in `autonomy { allow <verb> … }` and `policy { allow <verb> … }` —
-not a separate internal name translated from it. `start`, `cancel`, `publish`, `step`, `complete` and `fail`
-are the kernel's own lifecycle actions and are enforced today. `call` is reserved for `model.call`
-specifically; a capability invoked by name (`call <Capability>`) or by effect class (`tools`) is a
-**different** key (`capability.invoke`) and is accepted by the compiler but not yet enforced, because no
-admitted command exists for it yet. `delegate`, `message` and `split` are likewise accepted but unenforced
-pending Coordination Broker and planner commands. `spend` is never an autonomy key: it resolves to the
-Budget stage (stage 8, ADR-0007). ADR-0037 is the authoritative mapping table and the place any new verb or
-admitted command is added.
+Stages 6 and 7 decide against **the same key as stage 4's grant**: one namespaced key per command
+(`execution.start`, `artifact.publish`, `model.call`, …), so a grant and a rule about the same action can
+never disagree about which action they mean. Each verb AOL authors write in `autonomy { allow <verb> … }`
+and `policy { allow <verb> … }` maps to exactly one such key through ADR-0037's table, applied when a
+deployment compiles its admission catalog. `start`, `cancel`, `publish`, `step`, `complete` and `fail` are the
+kernel's own lifecycle actions and are enforced today. A bare `call` means `model.call` only; a capability
+invoked by name (`call <Capability>`) or by effect class (`tools`) is a **different** key
+(`capability.invoke`) that no admitted command uses yet. `delegate`, `message`, `split` and `allocate` are
+likewise accepted but unenforced, pending Coordination Broker, planner and Resource Manager commands.
+`spend` is never an autonomy key: it belongs to the Budget stage (stage 8, ADR-0007). Every accepted but
+unenforced rule is reported as a deployment warning, never silently dropped. ADR-0037 is the authoritative
+mapping table and the place any new verb or admitted command is added.
 
 ---
 

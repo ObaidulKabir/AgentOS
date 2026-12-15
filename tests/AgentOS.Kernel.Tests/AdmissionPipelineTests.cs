@@ -359,21 +359,21 @@ public class AdmissionPipelineTests
             EventTypes.CommandRejected,
             (await deniedStore.ExecutionEventsAsync(new ExecutionId("exec-1"))).Select(e => e.Type));
 
-        var (allowed, _) = AgentPipeline(new AutonomyConstraint(agent.Id, "publish", AutonomyVerdict.Allow));
+        var (allowed, _) = AgentPipeline(new AutonomyConstraint(agent.Id, AdmissionActions.PublishArtifact, AutonomyVerdict.Allow));
         var open = await allowed.SubmitAsync(Start());
         var published = await allowed.SubmitAsync(AgentPublish(agent, "pub-allowed", open.State!.Revision));
         Assert.True(published.Accepted, published.Message);
         Assert.Single(published.State!.Artifacts);
 
         var (conflicted, _) = AgentPipeline(
-            new AutonomyConstraint(agent.Id, "publish", AutonomyVerdict.Allow),
-            new AutonomyConstraint(agent.Id, "publish", AutonomyVerdict.Deny));
+            new AutonomyConstraint(agent.Id, AdmissionActions.PublishArtifact, AutonomyVerdict.Allow),
+            new AutonomyConstraint(agent.Id, AdmissionActions.PublishArtifact, AutonomyVerdict.Deny));
         var running = await conflicted.SubmitAsync(Start());
         var deniedByRule = await conflicted.SubmitAsync(AgentPublish(agent, "pub-deny", running.State!.Revision));
         Assert.Equal("autonomy-deny", deniedByRule.Rule);
         Assert.Empty(deniedByRule.State!.Artifacts);
 
-        var (approval, _) = AgentPipeline(new AutonomyConstraint(agent.Id, "publish", AutonomyVerdict.RequireApproval));
+        var (approval, _) = AgentPipeline(new AutonomyConstraint(agent.Id, AdmissionActions.PublishArtifact, AutonomyVerdict.RequireApproval));
         var waiting = await approval.SubmitAsync(Start());
         var parked = await approval.SubmitAsync(AgentPublish(agent, "pub-approval", waiting.State!.Revision));
         Assert.Equal("require-approval", parked.Rule);
@@ -385,9 +385,9 @@ public class AdmissionPipelineTests
     {
         var agent = new Principal(new PrincipalId("Summarizer"), CommandOrigin.Agent);
         var (pipeline, store) = PolicyPipeline(
-            new AutonomyConstraint(agent.Id, "publish", AutonomyVerdict.Allow),
-            new PolicyConstraint("publish", AutonomyVerdict.Allow),
-            new PolicyConstraint("publish", AutonomyVerdict.Deny));
+            new AutonomyConstraint(agent.Id, AdmissionActions.PublishArtifact, AutonomyVerdict.Allow),
+            new PolicyConstraint(AdmissionActions.PublishArtifact, AutonomyVerdict.Allow),
+            new PolicyConstraint(AdmissionActions.PublishArtifact, AutonomyVerdict.Deny));
         var started = await pipeline.SubmitAsync(Start());
         var blocked = await pipeline.SubmitAsync(AgentPublish(agent, "pub-policy", started.State!.Revision));
 
@@ -396,10 +396,23 @@ public class AdmissionPipelineTests
         Assert.Empty(blocked.State!.Artifacts);
         Assert.Contains(EventTypes.CommandRejected, (await store.ExecutionEventsAsync(new ExecutionId("exec-1"))).Select(e => e.Type));
 
-        var (open, _) = PolicyPipeline(new AutonomyConstraint(agent.Id, "publish", AutonomyVerdict.Allow));
+        var (open, _) = PolicyPipeline(new AutonomyConstraint(agent.Id, AdmissionActions.PublishArtifact, AutonomyVerdict.Allow));
         var running = await open.SubmitAsync(Start());
         var published = await open.SubmitAsync(AgentPublish(agent, "pub-clear", running.State!.Revision));
         Assert.True(published.Accepted, published.Message);
+    }
+
+    [Fact]
+    public async Task AutonomyIsCheckedUnderThePermissionKeyNotAnAolWord()
+    {
+        var agent = new Principal(new PrincipalId("Summarizer"), CommandOrigin.Agent);
+        var (pipeline, _) = AgentPipeline(new AutonomyConstraint(agent.Id, "publish", AutonomyVerdict.Allow));
+        var started = await pipeline.SubmitAsync(Start());
+
+        var publish = await pipeline.SubmitAsync(AgentPublish(agent, "pub-word", started.State!.Revision));
+
+        Assert.False(publish.Accepted);
+        Assert.Equal("default-deny", publish.Rule);
     }
 
     [Fact]

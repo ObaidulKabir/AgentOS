@@ -35,8 +35,8 @@ public class AgentOsWorkExecutorTests
         };
         var autonomy = new List<AutonomyConstraint>
         {
-            new(summarizer, "call", AutonomyVerdict.Allow),
-            new(summarizer, "publish", AutonomyVerdict.Allow),
+            new(summarizer, AdmissionActions.ModelCall, AutonomyVerdict.Allow),
+            new(summarizer, AdmissionActions.PublishArtifact, AutonomyVerdict.Allow),
         };
         var catalog = new AdmissionCatalog([Issuer.Id, summarizer], grants, autonomy);
         var gateway = new RecordedInferenceGateway(responses);
