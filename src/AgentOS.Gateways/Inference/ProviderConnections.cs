@@ -1,0 +1,100 @@
+using System.Text.Json;
+
+namespace AgentOS.Gateways.Inference;
+
+public sealed class ProviderConfigurationException(string message) : Exception(message);
+
+/// <summary>
+/// Reads an environment's provider connections (ADR-0008: a provider is configured per
+/// environment): a JSON file mapping each offering id to the provider's API base URL, its model
+/// id and the name of the environment variable that holds the key. The file never holds a key,
+/// so it can be committed and shared.
+/// <code>
+/// { "offerings": { "brief": { "apiBaseUrl": "https://openrouter.ai/api/v1",
+///                             "modelId": "openai/gpt-4o-mini", "apiKeyEnv": "OPENROUTER_API_KEY" } } }
+/// </code>
+/// </summary>
+public static class ProviderConnections
+{
+    public static IReadOnlyDictionary<string, ProviderConnection> Parse(string json, Func<string, string?> environment)
+    {
+        ArgumentNullException.ThrowIfNull(json);
+        ArgumentNullException.ThrowIfNull(environment);
+
+        JsonDocument document;
+        try
+        {
+            document = JsonDocument.Parse(json);
+        }
+        catch (JsonException ex)
+        {
+            throw new ProviderConfigurationException($"provider connections are not valid JSON: {ex.Message}");
+        }
+
+        using (document)
+        {
+            if (document.RootElement.ValueKind != JsonValueKind.Object
+                || !document.RootElement.TryGetProperty("offerings", out var offerings)
+                || offerings.ValueKind != JsonValueKind.Object)
+            {
+                throw new ProviderConfigurationException("provider connections need an \"offerings\" object");
+            }
+
+            var connections = new Dictionary<string, ProviderConnection>(StringComparer.Ordinal);
+            foreach (var offering in offerings.EnumerateObject())
+            {
+                connections[offering.Name] = Connection(offering.Name, offering.Value, environment);
+            }
+
+            if (connections.Count == 0)
+            {
+                throw new ProviderConfigurationException("provider connections name no offering");
+            }
+
+            return connections;
+        }
+    }
+
+    private static ProviderConnection Connection(string offering, JsonElement entry, Func<string, string?> environment)
+    {
+        if (entry.ValueKind != JsonValueKind.Object)
+        {
+            throw new ProviderConfigurationException($"offering '{offering}' must be an object");
+        }
+
+        if (entry.TryGetProperty("apiKey", out _))
+        {
+            throw new ProviderConfigurationException(
+                $"offering '{offering}' holds an API key; put the key in an environment variable and name it in \"apiKeyEnv\" instead");
+        }
+
+        var baseUrl = Text(entry, "apiBaseUrl", offering);
+        var modelId = Text(entry, "modelId", offering);
+        var keyVariable = Text(entry, "apiKeyEnv", offering);
+        var key = environment(keyVariable);
+        if (string.IsNullOrWhiteSpace(key))
+        {
+            throw new ProviderConfigurationException($"offering '{offering}' needs the environment variable {keyVariable}, which is not set");
+        }
+
+        if (!Uri.TryCreate(baseUrl, UriKind.Absolute, out var uri))
+        {
+            throw new ProviderConfigurationException($"offering '{offering}' has an apiBaseUrl that is not an absolute URL");
+        }
+
+        try
+        {
+            return new ProviderConnection(uri, modelId, key);
+        }
+        catch (ArgumentException)
+        {
+            // Every other field was checked above; what remains is the scheme.
+            throw new ProviderConfigurationException($"offering '{offering}' has an apiBaseUrl that must use https, or http on this machine only");
+        }
+    }
+
+    private static string Text(JsonElement entry, string name, string offering) =>
+        entry.TryGetProperty(name, out var value) && value.ValueKind == JsonValueKind.String && !string.IsNullOrWhiteSpace(value.GetString())
+            ? value.GetString()!.Trim()
+            : throw new ProviderConfigurationException($"offering '{offering}' needs \"{name}\"");
+}

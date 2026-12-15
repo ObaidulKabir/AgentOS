@@ -1,0 +1,54 @@
+using AgentOS.Gateways.Inference;
+
+namespace AgentOS.Gateways.Tests;
+
+public class ProviderConnectionsTests
+{
+    private static readonly Func<string, string?> Environment = name => name == "OPENROUTER_API_KEY" ? "sk-or-secret" : null;
+
+    [Fact]
+    public void ReadsEachOfferingsConnectionAndTakesTheKeyFromTheEnvironment()
+    {
+        var connections = ProviderConnections.Parse("""
+            {
+              "offerings": {
+                "brief": { "apiBaseUrl": "https://openrouter.ai/api/v1", "modelId": "openai/gpt-4o-mini", "apiKeyEnv": "OPENROUTER_API_KEY" },
+                "local": { "apiBaseUrl": "http://localhost:11434/v1", "modelId": "llama3", "apiKeyEnv": "OPENROUTER_API_KEY" }
+              }
+            }
+            """, Environment);
+
+        Assert.Equal(["brief", "local"], connections.Keys.Order().ToArray());
+        Assert.Equal(new Uri("https://openrouter.ai/api/v1"), connections["brief"].ApiBaseUrl);
+        Assert.Equal("openai/gpt-4o-mini", connections["brief"].ModelId);
+    }
+
+    [Theory]
+    [InlineData("not json", "provider connections are not valid JSON")]
+    [InlineData("""{"offerings": {}}""", "provider connections name no offering")]
+    [InlineData("""{"models": {}}""", "provider connections need an \"offerings\" object")]
+    [InlineData("""{"offerings": {"brief": {"apiBaseUrl": "https://x.test/v1", "apiKeyEnv": "OPENROUTER_API_KEY"}}}""", "offering 'brief' needs \"modelId\"")]
+    [InlineData("""{"offerings": {"brief": {"apiBaseUrl": "https://x.test/v1", "modelId": "m", "apiKeyEnv": "MISSING_KEY"}}}""",
+        "offering 'brief' needs the environment variable MISSING_KEY, which is not set")]
+    [InlineData("""{"offerings": {"brief": {"apiBaseUrl": "x.test/v1", "modelId": "m", "apiKeyEnv": "OPENROUTER_API_KEY"}}}""",
+        "offering 'brief' has an apiBaseUrl that is not an absolute URL")]
+    [InlineData("""{"offerings": {"brief": {"apiBaseUrl": "http://x.test/v1", "modelId": "m", "apiKeyEnv": "OPENROUTER_API_KEY"}}}""",
+        "offering 'brief' has an apiBaseUrl that must use https, or http on this machine only")]
+    public void AProblemSaysWhichOfferingAndWhatToFix(string json, string expected)
+    {
+        var problem = Assert.Throws<ProviderConfigurationException>(() => ProviderConnections.Parse(json, Environment));
+
+        Assert.StartsWith(expected, problem.Message);
+    }
+
+    [Fact]
+    public void AKeyWrittenIntoTheFileIsRefusedAndNotRepeated()
+    {
+        var problem = Assert.Throws<ProviderConfigurationException>(() => ProviderConnections.Parse("""
+            {"offerings": {"brief": {"apiBaseUrl": "https://x.test/v1", "modelId": "m", "apiKey": "sk-pasted-by-mistake"}}}
+            """, Environment));
+
+        Assert.Contains("put the key in an environment variable", problem.Message);
+        Assert.DoesNotContain("sk-pasted-by-mistake", problem.Message);
+    }
+}

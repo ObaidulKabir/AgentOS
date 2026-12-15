@@ -176,7 +176,7 @@ The smaller cap wins when several `modelCalls` caps are written. A `modelCalls` 
 
 ## Run it
 
-Save that module as `summarize.aol`. A local run does not call a model. `--recording` is a text file whose whole contents are the response for the offering you pin. For `pinned-1`:
+Save that module as `summarize.aol`. With `--recording`, a local run does not call a model: the recording is a text file whose whole contents are the response for the offering you pin ([Call a real model](#call-a-real-model) uses a provider instead). For `pinned-1`:
 
 ```text
 a short summary
@@ -327,6 +327,30 @@ curl -N -H "X-AgentOS-Tenant: local" -H "X-AgentOS-Principal: aos-api" http://12
 ```
 
 The start is admitted, then a background worker runs the work items under the same autonomy, policy and budget rules as `aos run`, and the stream closes after `Execution.Completed` (or `Execution.Failed` when governance refuses a work item). A start naming any other application is refused with 404 before anything is written. Sending the same start again resumes an execution that stopped before finishing, for example because a model call failed; it does nothing to a finished one. The input is stored when the execution is created, so a resuming start needs no input, and an input it does send is ignored.
+
+### Call a real model
+
+`--providers` replaces `--recording` with a real OpenAI-compatible provider: OpenAI, OpenRouter, Azure OpenAI, or a local Ollama or vLLM. Write a connections file that maps the offering you pin to the provider's address and model, and names the environment variable that holds your key. The file never holds a key itself; one that does is refused, so the file is safe to commit.
+
+```json
+{
+  "offerings": {
+    "pinned-1": {
+      "apiBaseUrl": "https://openrouter.ai/api/v1",
+      "modelId": "openai/gpt-4o-mini",
+      "apiKeyEnv": "OPENROUTER_API_KEY"
+    }
+  }
+}
+```
+
+```text
+OPENROUTER_API_KEY=<your key> dotnet run --project src/AgentOS.Cli -- run --local summarize.aol --offering pinned-1 --input "hello world" --providers providers.json
+```
+
+The work item's instruction becomes the system message and its input the user message. The key travels only over https, or plain http to this machine. A missing key, or an offering the file does not name, stops the run before it starts. A call that fails, times out or cannot reach the provider leaves the execution running, and the same `--execution` resumes it; a response already journaled is never requested again. For the API, set `AGENTOS_PROVIDERS` to the file instead of `AGENTOS_RECORDING`.
+
+`apiBaseUrl` and `modelId` are the two fields ModelLattice reports as an offering's connection, so a connections file can be filled from ModelLattice's catalog. ModelLattice itself never calls the provider.
 
 ## Data
 
@@ -650,4 +674,4 @@ These words are reserved or described in the architecture, and the compiler reje
 - A language server, and the CLI commands `publish`, `deploy`, and `explain`.
 - The expression function `matches` (regular expressions).
 
-The local runtime is narrower than the language. [Run it](#run-it) executes the achievement work items of the first achievement objective, each as one step around the same recorded model call, running independent items concurrently, then completes the execution. A `modelCalls` cap is enforced. Reactions, contracts, and other budget dimensions are checked, and they are not executed by that command; a cap it does not enforce is reported as a warning. An autonomy or policy `allow` with a qualifier or a `where` condition is not enforceable yet, so it is left out, and the action stays denied.
+The local runtime is narrower than the language. [Run it](#run-it) executes the achievement work items of the first achievement objective, each as one step around a model call to the same pinned offering (recorded, or sent to an OpenAI-compatible provider), running independent items concurrently, then completes the execution. A `modelCalls` cap is enforced. Reactions, contracts, and other budget dimensions are checked, and they are not executed by that command; a cap it does not enforce is reported as a warning. An autonomy or policy `allow` with a qualifier or a `where` condition is not enforceable yet, so it is left out, and the action stays denied.

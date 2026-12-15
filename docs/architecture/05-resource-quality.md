@@ -535,7 +535,7 @@ The Market Brief Writer needs long context; its contract requires consistency �
 | Q8 | Optimization of competitive work (how many competitors, when to stop early) | Resource & Quality v0.2 |
 | Q9 | Evaluating open-ended creative outputs where gold labels are weak | Quality engineering research |
 | Q10 | Billing integration: mapping attributed cost to customer charges | Product / commercial design |
-| Q11 | First real provider adapter behind `IInferenceGateway` (hosts run `RecordedInferenceGateway` fixtures only today) | W4, milestone M5; DevWeave `AOS-ARCH-PROVIDER-ADAPTER`; see [03-runtime.md §16](03-runtime.md) |
+| Q11 | Real provider adapters behind `IInferenceGateway`. First one resolved 2026-12-16: OpenAI-compatible, covering OpenAI and OpenRouter (545 of ModelLattice's 581 offerings). Open: a second adapter (native Anthropic or Gemini), the fallback chain, and metering tokens and cost back to the Resource Manager and to ModelLattice's `feedback` endpoint | W4, milestone M5; DevWeave `AOS-ARCH-PROVIDER-ADAPTER`; see [03-runtime.md §9.2, §16](03-runtime.md) |
 
 ---
 
