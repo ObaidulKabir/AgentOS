@@ -51,6 +51,31 @@ public class AdmissionPipelineTests
     }
 
     [Fact]
+    public async Task StartStoresTheInputAndARepeatedStartCannotChangeIt()
+    {
+        var (pipeline, store) = Harness();
+
+        var started = await pipeline.SubmitAsync(Start(payload: new StartExecutionPayload("summarize", "EU payments")));
+        var repeated = await pipeline.SubmitAsync(Start(payload: new StartExecutionPayload("summarize", "something else")));
+
+        Assert.Equal("EU payments", started.State!.Input);
+        Assert.Contains("EU payments", (await store.ExecutionEventsAsync(new ExecutionId("exec-1")))[0].PayloadJson, StringComparison.Ordinal);
+        Assert.True(repeated.Duplicate);
+        Assert.Equal("EU payments", repeated.State!.Input);
+    }
+
+    [Fact]
+    public async Task StartNeedsAnInputEvenIfEmpty()
+    {
+        var (pipeline, _) = Harness();
+
+        var result = await pipeline.SubmitAsync(Start(payload: new StartExecutionPayload("summarize", null!)));
+
+        Assert.Equal(AdmissionStage.Envelope, result.DecidingStage);
+        Assert.Equal("input", result.Rule);
+    }
+
+    [Fact]
     public async Task DuplicateIdempotencyKeyReturnsTheEarlierDecisionAndWritesNothingNew()
     {
         var (pipeline, store) = Harness();
@@ -668,7 +693,7 @@ public class AdmissionPipelineTests
             "{}",
             When);
         var record = new IdempotencyRecord(Acme, key, true, AdmissionStage.Apply, "applied", null, "Admitted.");
-        return new CreateExecutionCommit(Acme, id, record, pending, "summarize");
+        return new CreateExecutionCommit(Acme, id, record, pending, "summarize", "");
     }
 
     private static (AdmissionPipeline Pipeline, InMemoryExecutionStore Store) Harness()

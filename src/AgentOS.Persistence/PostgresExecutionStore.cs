@@ -25,9 +25,9 @@ public sealed class PostgresExecutionStore : IExecutionStore, IDisposable, IAsyn
     }
 
     /// <summary>
-    /// Opens a store, applying <c>db/migrations/0002_execution_log.sql</c> when the lease table
-    /// is not there yet. Later migrations belong to the migration runner; this only bootstraps
-    /// the current log.
+    /// Opens a store, first bringing the kernel schema up to date: <c>0002</c> on an empty
+    /// database, then <c>0003</c> and <c>0004</c> when what they add is missing. A migration
+    /// runner replaces this bootstrap later (db/migrations/README.md).
     /// </summary>
     public static async Task<PostgresExecutionStore> OpenAsync(string connectionString, CancellationToken cancellationToken = default)
     {
@@ -39,30 +39,36 @@ public sealed class PostgresExecutionStore : IExecutionStore, IDisposable, IAsyn
     {
         await using var dataSource = NpgsqlDataSource.Create(connectionString);
         await using var connection = await dataSource.OpenConnectionAsync(cancellationToken).ConfigureAwait(false);
-        await using var probe = new NpgsqlCommand("select to_regclass('kernel.lease')::text", connection);
-        if (await probe.ExecuteScalarAsync(cancellationToken).ConfigureAwait(false) is not string)
-        {
-            await using var apply = new NpgsqlCommand(SchemaSql(), connection);
-            await apply.ExecuteNonQueryAsync(cancellationToken).ConfigureAwait(false);
-            return;
-        }
+        if (await ScalarAsync(connection, "select to_regclass('kernel.lease')::text", cancellationToken).ConfigureAwait(false) is not string)
+            await RunMigrationAsync(connection, "0002_execution_log.sql", cancellationToken).ConfigureAwait(false);
+        else if (await ScalarAsync(connection, "select to_regclass('kernel.step')::text", cancellationToken).ConfigureAwait(false) is not string)
+            await RunMigrationAsync(connection, "0003_step_journal.sql", cancellationToken).ConfigureAwait(false);
 
-        await using var stepProbe = new NpgsqlCommand("select to_regclass('kernel.step')::text", connection);
-        if (await stepProbe.ExecuteScalarAsync(cancellationToken).ConfigureAwait(false) is string)
-            return;
-
-        await using var steps = new NpgsqlCommand(StepSql(), connection);
-        await steps.ExecuteNonQueryAsync(cancellationToken).ConfigureAwait(false);
+        const string inputColumn =
+            "select 1 from information_schema.columns where table_schema = 'kernel' and table_name = 'execution' and column_name = 'input'";
+        if (await ScalarAsync(connection, inputColumn, cancellationToken).ConfigureAwait(false) is null)
+            await RunMigrationAsync(connection, "0004_execution_input.sql", cancellationToken).ConfigureAwait(false);
     }
 
     internal static async Task RecreateSchemaAsync(string connectionString)
     {
         await using var dataSource = NpgsqlDataSource.Create(connectionString);
-        await using var connection = await dataSource.OpenConnectionAsync().ConfigureAwait(false);
+        await using (var connection = await dataSource.OpenConnectionAsync().ConfigureAwait(false))
         await using (var drop = new NpgsqlCommand("drop schema if exists kernel cascade", connection))
             await drop.ExecuteNonQueryAsync().ConfigureAwait(false);
-        await using var apply = new NpgsqlCommand(SchemaSql(), connection);
-        await apply.ExecuteNonQueryAsync().ConfigureAwait(false);
+        await EnsureCurrentSchemaAsync(connectionString).ConfigureAwait(false);
+    }
+
+    private static async Task<object?> ScalarAsync(NpgsqlConnection connection, string sql, CancellationToken cancellationToken)
+    {
+        await using var command = new NpgsqlCommand(sql, connection);
+        return await command.ExecuteScalarAsync(cancellationToken).ConfigureAwait(false);
+    }
+
+    private static async Task RunMigrationAsync(NpgsqlConnection connection, string file, CancellationToken cancellationToken)
+    {
+        await using var command = new NpgsqlCommand(ReadMigration("AgentOS.Persistence." + file), connection);
+        await command.ExecuteNonQueryAsync(cancellationToken).ConfigureAwait(false);
     }
 
     public async Task<long> GetEpochAsync(CancellationToken cancellationToken = default)
@@ -174,10 +180,10 @@ public sealed class PostgresExecutionStore : IExecutionStore, IDisposable, IAsyn
 
                 await ExecuteAsync(connection, tx, ct,
                     """
-                    insert into kernel.execution (execution_id, tenant, application_name, phase, revision)
-                    values ($1, $2, $3, $4, 1)
+                    insert into kernel.execution (execution_id, tenant, application_name, phase, revision, input)
+                    values ($1, $2, $3, $4, 1, $5)
                     """,
-                    create.ExecutionId.Value, create.Tenant.Value, create.ApplicationName, nameof(ExecutionPhase.Running)).ConfigureAwait(false);
+                    create.ExecutionId.Value, create.Tenant.Value, create.ApplicationName, nameof(ExecutionPhase.Running), create.Input).ConfigureAwait(false);
                 await InsertEventAsync(connection, tx, "kernel.execution_event", create.Tenant, create.ExecutionId, 1, create.Event, ct).ConfigureAwait(false);
                 return await CommittedAsync(connection, tx, create, ct).ConfigureAwait(false);
 
@@ -346,8 +352,9 @@ public sealed class PostgresExecutionStore : IExecutionStore, IDisposable, IAsyn
         string application;
         ExecutionPhase phase;
         long revision;
+        string input;
         await using (var command = new NpgsqlCommand(
-            "select tenant, application_name, phase, revision from kernel.execution where execution_id = $1", connection, tx))
+            "select tenant, application_name, phase, revision, input from kernel.execution where execution_id = $1", connection, tx))
         {
             command.Parameters.AddWithValue(id.Value);
             await using var reader = await command.ExecuteReaderAsync(ct).ConfigureAwait(false);
@@ -358,13 +365,14 @@ public sealed class PostgresExecutionStore : IExecutionStore, IDisposable, IAsyn
             application = reader.GetString(1);
             phase = Enum.Parse<ExecutionPhase>(reader.GetString(2));
             revision = reader.GetInt64(3);
+            input = reader.GetString(4);
         }
 
         // One connection runs one command at a time, so the three journals load in turn.
         var artifacts = await LoadArtifactsAsync(connection, tx, id, ct).ConfigureAwait(false);
         var calls = await LoadModelCallsAsync(connection, tx, id, ct).ConfigureAwait(false);
         var steps = await LoadStepsAsync(connection, tx, id, ct).ConfigureAwait(false);
-        return new ExecutionState(id, tenant, application, phase, revision, artifacts, calls, steps);
+        return new ExecutionState(id, tenant, application, phase, revision, artifacts, calls, steps, input);
     }
 
     private static async Task<PublishedArtifact[]> LoadArtifactsAsync(NpgsqlConnection connection, NpgsqlTransaction? tx, ExecutionId id, CancellationToken ct)
@@ -477,10 +485,6 @@ public sealed class PostgresExecutionStore : IExecutionStore, IDisposable, IAsyn
             command.Parameters.AddWithValue(value ?? DBNull.Value);
         await command.ExecuteNonQueryAsync(ct).ConfigureAwait(false);
     }
-
-    private static string SchemaSql() => ReadMigration("AgentOS.Persistence.0002_execution_log.sql");
-
-    private static string StepSql() => ReadMigration("AgentOS.Persistence.0003_step_journal.sql");
 
     private static string ReadMigration(string name)
     {

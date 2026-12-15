@@ -136,7 +136,8 @@ public class PostgresExecutionStoreTests : IAsyncLifetime
                 "cmd-1",
                 """{"applicationName":"summarize"}""",
                 DateTimeOffset.UnixEpoch),
-            "summarize"));
+            "summarize",
+            ""));
 
         Assert.Equal(CommitOutcomeKind.StaleEpoch, outcome.Kind);
         Assert.Null(await store.FindExecutionAsync(execution));
@@ -212,7 +213,42 @@ public class PostgresExecutionStoreTests : IAsyncLifetime
             new AutonomyConstraint(new PrincipalId("Summarizer"), "publish", AutonomyVerdict.Allow),
         ]));
 
-    private static CommandEnvelope Start(ExecutionId execution, TenantId? tenant = null, string key = "start:once") => new(
+    [Fact]
+    public async Task TheInputIsStoredAndSurvivesReopening()
+    {
+        var execution = new ExecutionId("exec-input");
+        using (var store = new PostgresExecutionStore(ConnectionString))
+        {
+            Assert.True((await Pipeline(store).SubmitAsync(Start(execution, input: "EU payments"))).Accepted);
+        }
+
+        using var reopened = new PostgresExecutionStore(ConnectionString);
+        Assert.Equal("EU payments", (await reopened.FindExecutionAsync(execution))!.Input);
+    }
+
+    [Fact]
+    public async Task OpeningADatabaseFromBeforeTheInputColumnAddsIt()
+    {
+        var execution = new ExecutionId("exec-before-0004");
+        using (var store = new PostgresExecutionStore(ConnectionString))
+        {
+            Assert.True((await Pipeline(store).SubmitAsync(Start(execution, input: "kept?"))).Accepted);
+        }
+
+        await using (var dataSource = Npgsql.NpgsqlDataSource.Create(ConnectionString))
+        await using (var drop = dataSource.CreateCommand("alter table kernel.execution drop column input"))
+        {
+            await drop.ExecuteNonQueryAsync();
+        }
+
+        using var upgraded = await PostgresExecutionStore.OpenAsync(ConnectionString);
+
+        Assert.Equal("", (await upgraded.FindExecutionAsync(execution))!.Input);
+        Assert.True((await Pipeline(upgraded).SubmitAsync(Start(new ExecutionId("exec-after-0004"), key: "start:after", input: "new"))).Accepted);
+        Assert.Equal("new", (await upgraded.FindExecutionAsync(new ExecutionId("exec-after-0004")))!.Input);
+    }
+
+    private static CommandEnvelope Start(ExecutionId execution, TenantId? tenant = null, string key = "start:once", string input = "") => new(
         new CommandId("cmd-start"),
         key,
         CommandTypes.StartExecution,
@@ -224,5 +260,5 @@ public class PostgresExecutionStoreTests : IAsyncLifetime
         execution,
         new CorrelationId("corr-1"),
         null,
-        new StartExecutionPayload("summarize"));
+        new StartExecutionPayload("summarize", input));
 }

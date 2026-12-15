@@ -325,15 +325,16 @@ public class ExecutionApiTests
     {
         var gateway = new FirstCallFailsGateway("a short summary");
         await using var api = await RunningApi.Hosting(SummarizeApp, gateway);
-        Assert.Equal(HttpStatusCode.Created, (await api.Client.PostAsJsonAsync("/v1/executions", HostedBody(input: "x"), Json)).StatusCode);
+        Assert.Equal(HttpStatusCode.Created, (await api.Client.PostAsJsonAsync("/v1/executions", HostedBody(input: "hello"), Json)).StatusCode);
         await gateway.FirstCallFailed.Task.WaitAsync(TimeSpan.FromSeconds(5));
 
         // The failed run may still be finishing; a repeated start resumes the execution once it is free.
+        // It sends no input: the execution keeps the one it was started with.
         var deadline = DateTime.UtcNow.AddSeconds(10);
         ExecutionState? state = null;
         while (DateTime.UtcNow < deadline)
         {
-            Assert.Equal(HttpStatusCode.OK, (await api.Client.PostAsJsonAsync("/v1/executions", HostedBody(input: "x"), Json)).StatusCode);
+            Assert.Equal(HttpStatusCode.OK, (await api.Client.PostAsJsonAsync("/v1/executions", HostedBody(), Json)).StatusCode);
             state = await api.Store.FindExecutionAsync(new ExecutionId("exec-1"));
             if (state!.Phase == ExecutionPhase.Completed)
             {
@@ -345,6 +346,8 @@ public class ExecutionApiTests
 
         Assert.Equal(ExecutionPhase.Completed, state!.Phase);
         Assert.Equal(2, gateway.Calls);
+        Assert.Equal("hello", gateway.LastInput);
+        Assert.Equal("hello", state.Input);
         Assert.Equal("a short summary", Assert.Single(state.Artifacts).Content);
     }
 
@@ -370,8 +373,11 @@ public class ExecutionApiTests
 
         public int Calls => Volatile.Read(ref _calls);
 
+        public string? LastInput { get; private set; }
+
         public Task<InferenceResponse> CompleteAsync(InferenceRequest request, CancellationToken cancellationToken = default)
         {
+            LastInput = request.InputText;
             if (Interlocked.Increment(ref _calls) == 1)
             {
                 FirstCallFailed.SetResult();

@@ -101,7 +101,7 @@ public sealed class InMemoryExecutionStore : IExecutionStore
                     }
 
                     var created = new ExecutionState(
-                        create.ExecutionId, create.Tenant, create.ApplicationName, ExecutionPhase.Running, Revision: 1, Artifacts: [], ModelCalls: [], Steps: []);
+                        create.ExecutionId, create.Tenant, create.ApplicationName, ExecutionPhase.Running, Revision: 1, Artifacts: [], ModelCalls: [], Steps: [], create.Input);
                     AppendExecution(created, create.Event, sequence: 1);
                     _executions[created.Id] = created;
                     _idempotency[idemKey] = create.Idempotency;

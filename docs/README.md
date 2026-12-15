@@ -15,10 +15,10 @@ Agent OS is a declarative, event-driven, objective-oriented operating environmen
 | 00 | [Architecture & Vision Charter](architecture/00-charter.md) | v1.0 — Foundational direction established | — |
 | 01 | [Domain Model Specification](architecture/01-domain-model.md) | v0.2 — All 11 core decisions locked | Phase 1 |
 | 02 | [AOL Language Architecture](architecture/02-aol-language.md) | v0.4 — 8 of 12 decisions locked | Phases 2–3 |
-| 03 | [Runtime Architecture](architecture/03-runtime.md) (kernel, AEE, state & event infrastructure) | v0.4 — 11 of 13 decisions locked; build-vs-adopt resolved | Phases 4–5 |
+| 03 | [Runtime Architecture](architecture/03-runtime.md) (kernel, AEE, state & event infrastructure) | v0.4 — 11 of 14 decisions locked; build-vs-adopt resolved; RT-14 proposed ([ADR-0037](architecture/decisions/0037-autonomy-action-vocabulary-mapping.md)) | Phases 4–5 |
 | 04 | [Context OS Architecture](architecture/04-context-os.md) | v0.4 — 11 of 13 decisions locked | Phase 7 (MVP subset from Phase 4) |
 | 05 | [Intelligent Resource & Quality Architecture](architecture/05-resource-quality.md) (incl. ModelLattice integration) | v0.4 — All 13 core decisions locked | Phases 8–10 |
-| — | [Architecture Decision Records](architecture/decisions/README.md) | ADR-0001 to ADR-0036 accepted (0035, 0036 pending validation spikes) | — |
+| — | [Architecture Decision Records](architecture/decisions/README.md) | ADR-0001 to ADR-0036 accepted (0035, 0036 pending validation spikes); 0037 proposed | — |
 
 ## Delivery
 

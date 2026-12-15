@@ -524,6 +524,23 @@ public class LocalWorkRunnerTests
     }
 
     [Fact]
+    public async Task AResumeUsesTheStoredInputNotTheOneItWasGiven()
+    {
+        var plan = Plan(Source);
+        var (failing, store) = GovernedRunner(new FailingGateway("summarize"));
+        var executionId = new ExecutionId("exec-stored-input");
+        Assert.False((await failing.RunPlanAsync(Tenant, Issuer, executionId, new CorrelationId("corr"), Planned(plan), "first input")).Completed);
+
+        var gateway = new RecordingGateway();
+        var (healthy, _) = GovernedRunner(gateway, store: store);
+        var resumed = await healthy.RunPlanAsync(Tenant, Issuer, executionId, new CorrelationId("corr"), Planned(plan), "a different input");
+
+        Assert.True(resumed.Completed, resumed.Failure);
+        Assert.Equal("first input", Assert.Single(gateway.Requests).InputText);
+        Assert.Equal("first input", resumed.State!.Input);
+    }
+
+    [Fact]
     public async Task ARefusalFailsTheExecutionEvenWhenAnotherItemFailedFirst()
     {
         // 'left' fails for a reason a later run can fix; 'right' is refused, which no run can fix.

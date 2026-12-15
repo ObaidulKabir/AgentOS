@@ -84,7 +84,7 @@ public sealed class StandardLoop
             key: opening.IdempotencyKey,
             type: CommandTypes.StartExecution,
             revision: null,
-            payload: new StartExecutionPayload(step.ApplicationName),
+            payload: new StartExecutionPayload(step.ApplicationName, step.InputText),
             cancellationToken).ConfigureAwait(false);
 
         if (!start.Accepted || start.State is null)

@@ -177,8 +177,9 @@ public sealed class AdmissionPipeline
                 command.Tenant,
                 command.ExecutionId,
                 record,
-                EventFor(command, EventTypes.ExecutionStarted, JsonSerializer.Serialize(new { applicationName = start.ApplicationName })),
-                start.ApplicationName),
+                EventFor(command, EventTypes.ExecutionStarted, JsonSerializer.Serialize(new { applicationName = start.ApplicationName, input = start.Input })),
+                start.ApplicationName,
+                start.Input),
             CancelExecutionPayload cancel => new ApplyTransitionCommit(
                 command.Tenant,
                 command.ExecutionId,
@@ -354,6 +355,12 @@ public sealed class AdmissionPipeline
         switch (command.Type)
         {
             case CommandTypes.StartExecution when command.Payload is StartExecutionPayload start:
+                if (start.Input is null || start.Input.Length > MaxPayloadChars)
+                {
+                    problem = new CheckProblem("input", $"Input is required and must not exceed {MaxPayloadChars} characters; it may be empty.");
+                    return false;
+                }
+
                 return CheckText(start.ApplicationName, "application-name", "Application name", MaxNameLength, out problem);
             case CommandTypes.CancelExecution when command.Payload is CancelExecutionPayload cancel:
                 return CheckText(cancel.Reason, "reason", "Cancel reason", MaxReasonLength, out problem);

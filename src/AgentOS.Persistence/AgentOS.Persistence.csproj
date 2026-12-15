@@ -18,6 +18,9 @@
     <EmbeddedResource Include="..\..\db\migrations\0003_step_journal.sql">
       <LogicalName>AgentOS.Persistence.0003_step_journal.sql</LogicalName>
     </EmbeddedResource>
+    <EmbeddedResource Include="..\..\db\migrations\0004_execution_input.sql">
+      <LogicalName>AgentOS.Persistence.0004_execution_input.sql</LogicalName>
+    </EmbeddedResource>
   </ItemGroup>
 
 </Project>

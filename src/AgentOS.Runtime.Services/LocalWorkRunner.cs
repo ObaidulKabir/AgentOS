@@ -51,6 +51,8 @@ public sealed class LocalWorkRunner
     /// never finish, so it is failed; any other failure, such as a model call that did not
     /// return, leaves it running for a later run to resume. <paramref name="opening"/> joins an
     /// execution someone else started; by default the run starts it as <paramref name="issuer"/>.
+    /// <paramref name="applicationInput"/> is stored when this run starts the execution; a run
+    /// that resumes one uses the stored input instead, so an execution never mixes two inputs.
     /// </summary>
     public async Task<LocalRunResult> RunPlanAsync(
         TenantId tenant,
@@ -69,23 +71,46 @@ public sealed class LocalWorkRunner
         }
 
         var inPlan = plan.Select(item => item.WorkItemName).ToHashSet(StringComparer.Ordinal);
+        var listed = new HashSet<string>(StringComparer.Ordinal);
+        foreach (var item in plan)
+        {
+            var later = item.DependsOn.FirstOrDefault(name => inPlan.Contains(name) && !listed.Contains(name));
+            if (later is not null)
+            {
+                throw new ArgumentException($"'{item.WorkItemName}' depends on '{later}', which the plan lists later.", nameof(plan));
+            }
+
+            listed.Add(item.WorkItemName);
+        }
+
+        opening ??= ExecutionStart.By(issuer, executionId);
+        var start = await _sender.SendAsync(new CommandEnvelope(
+            new CommandId(opening.CommandId),
+            opening.IdempotencyKey,
+            CommandTypes.StartExecution,
+            TypeVersion: 1,
+            new SubjectRef(SubjectKinds.Execution, executionId.Value),
+            null,
+            opening.Issuer,
+            tenant,
+            executionId,
+            correlationId,
+            null,
+            new StartExecutionPayload(plan[0].ApplicationName, applicationInput)), cancellationToken).ConfigureAwait(false);
+        if (!start.Accepted || start.State is null)
+        {
+            return new LocalRunResult(false, start, null, null, start.Message, start.State, start);
+        }
+
+        var input = start.State.Input;
         var runs = new Dictionary<string, Task<LocalRunResult>>(StringComparer.Ordinal);
         foreach (var item in plan)
         {
-            var dependencies = new List<(string Name, Task<LocalRunResult> Run)>();
-            foreach (var name in item.DependsOn.Where(inPlan.Contains))
-            {
-                if (!runs.TryGetValue(name, out var run))
-                {
-                    throw new ArgumentException($"'{item.WorkItemName}' depends on '{name}', which the plan lists later.", nameof(plan));
-                }
-
-                dependencies.Add((name, run));
-            }
+            var dependencies = item.DependsOn.Where(inPlan.Contains).Select(name => (name, runs[name])).ToList();
 
             // Task.Run so a root item does not run to completion here before its siblings start.
             runs[item.WorkItemName] = Task.Run(
-                () => RunWhenReadyAsync(tenant, issuer, executionId, correlationId, item, dependencies, applicationInput, opening, cancellationToken),
+                () => RunWhenReadyAsync(tenant, issuer, executionId, correlationId, item, dependencies, input, opening, cancellationToken),
                 cancellationToken);
         }
 

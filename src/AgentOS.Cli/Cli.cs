@@ -37,8 +37,9 @@ public static class Cli
                                          pinned, recorded model response (independent items run
                                          concurrently), complete the execution, then print the
                                          admitted events. The same --execution resumes that
-                                         execution. Set AGENTOS_POSTGRES to keep the execution
-                                         after the process exits.
+                                         execution with the input it was started with. Set
+                                         AGENTOS_POSTGRES to keep the execution after the
+                                         process exits.
           aos --help                        Show this message.
 
         Not yet implemented: publish, deploy, explain.
