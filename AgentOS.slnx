@@ -25,6 +25,7 @@
     <Project Path="tests/AgentOS.ArchitectureTests/AgentOS.ArchitectureTests.csproj" />
     <Project Path="tests/AgentOS.Cli.Tests/AgentOS.Cli.Tests.csproj" />
     <Project Path="tests/AgentOS.DevWeave.Tests/AgentOS.DevWeave.Tests.csproj" />
+    <Project Path="tests/AgentOS.Gateways.Tests/AgentOS.Gateways.Tests.csproj" />
     <Project Path="tests/AgentOS.Kernel.Tests/AgentOS.Kernel.Tests.csproj" />
     <Project Path="tests/AgentOS.Language.Tests/AgentOS.Language.Tests.csproj" />
     <Project Path="tests/AgentOS.Persistence.Tests/AgentOS.Persistence.Tests.csproj" />

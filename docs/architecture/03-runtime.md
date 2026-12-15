@@ -463,6 +463,7 @@ Model and tool calls are where money is spent, where data leaves the system and 
 - Applies the `ModelBinding` fallback chain for transport failures and provider outages (retry, then fallback offering). Quality-driven escalation is not the gateway's job; it is a remediation decision made by the Quality Engine.
 - Meters tokens, calls, latency and cost and reports them to the Resource Manager; enforces the step's remaining budget and stops a streaming response that would exceed a hard limit.
 - Response caching is **off by default** and allowed only where policy permits it, because cached reasoning changes the cost and independence assumptions of gates.
+- **Implemented so far (2026-12-16):** one provider adapter, `OpenAiCompatibleInferenceGateway`, for the Chat Completions shape that OpenAI, OpenRouter, Azure OpenAI, Ollama and vLLM expose (545 of the 581 offerings in ModelLattice's catalog). Until the Resource Manager resolves connections, an environment's connections file stands in for its `Provider` objects. It maps each offering to `apiBaseUrl` and `modelId` (the two fields ModelLattice reports as an offering's connection) and to the **name** of the environment variable that holds the key. The file never holds a key, and the key goes only over https or to this machine. Every failure other than the caller's cancellation is a failed model call, so the execution stays resumable (§10). Not yet built: metering (the port returns text only, no token or cost counts), the fallback chain, allocation references, and adapters for the native Anthropic and Gemini APIs.
 
 ### 9.3 Tool Gateway [PROPOSED]
 
@@ -645,9 +646,9 @@ Aligned with the domain model and language MVP subsets (Domain Model §14.1, AOL
 - Quality Engine with deterministic and model evaluators.
 - Agent hosts with T0 (standard loop) and T1 (.NET extensions as sandboxed processes); ephemeral execution model only.
 - Inference Gateway with at least two provider adapters and fallback; Tool Gateway with MCP client and HTTP tools.
-  **Status (2026-12-01):** hosts currently run `RecordedInferenceGateway` only (fixture responses, no real
-  provider behind `IInferenceGateway`); a first real adapter is needed for MVP items 7–8 (DevWeave
-  `AOS-ARCH-PROVIDER-ADAPTER`, build plan §12, workstream W4, milestone M5 — see
+  **Status (2026-12-16):** one real adapter exists, OpenAI-compatible (§9.2), selected with
+  `aos run --local --providers` or the API's `AGENTOS_PROVIDERS` (DevWeave `AOS-W-PROVIDER-ADAPTER`).
+  Still missing for this item: a second adapter and the fallback chain between them (see
   [05-resource-quality.md §19 Q11](05-resource-quality.md)).
 - Step journal, instance recovery, kernel failover by lease, checkpoints, reconciliation via status query or suspension.
 - Tracing, cost attribution and a first Explain API.
