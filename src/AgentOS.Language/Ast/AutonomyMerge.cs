@@ -10,8 +10,19 @@ public static class AutonomyMerge
 {
     /// <summary>The action an autonomy rule governs, used to match rules about "the same thing"
     /// across an agent, its traits and its base - the first word of the free-text action
-    /// (<c>allow spend &lt;= 2 USD ...</c> -&gt; <c>spend</c>).</summary>
-    public static string ActionKey(AutonomyRule rule) => rule.Action.Split(' ', 2)[0];
+    /// (<c>allow spend &lt;= 2 USD ...</c> -&gt; <c>spend</c>). A bare <c>call</c> is a model call,
+    /// while <c>call WebSearch</c> invokes that capability: different actions (ADR-0037), so they
+    /// must not merge or one would silently replace the other.</summary>
+    public static string ActionKey(AutonomyRule rule)
+    {
+        var words = rule.Action.Split(' ', 3, StringSplitOptions.RemoveEmptyEntries);
+        if (words.Length == 0)
+        {
+            return "";
+        }
+
+        return words.Length > 1 && words[0] == "call" ? $"call {words[1]}" : words[0];
+    }
 
     private static int Restrictiveness(AutonomyVerdict v) => v switch
     {

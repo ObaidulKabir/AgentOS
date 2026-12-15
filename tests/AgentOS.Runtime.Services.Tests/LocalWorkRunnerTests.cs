@@ -259,6 +259,120 @@ public class LocalWorkRunnerTests
             (await store.ExecutionEventsAsync(executionId)).Select(happened => happened.Type).ToArray());
     }
 
+    [Fact]
+    public async Task DenyingANamedCapabilityDoesNotDenyModelCalls()
+    {
+        var deployment = Summarizer("allow call", "allow publish", "deny call WebSearch");
+        var gateway = new RecordingGateway();
+        var store = new InMemoryExecutionStore();
+        var runner = new LocalWorkRunner(new AdmissionPipeline(store, deployment.Catalog), gateway);
+
+        var result = await runner.RunPlanAsync(
+            deployment.Tenant, deployment.Host, new ExecutionId("exec-capability-deny"), new CorrelationId("corr"), deployment.PlanWith("pinned-1"), "x");
+
+        Assert.True(result.Completed, result.Failure);
+        Assert.Single(gateway.Requests);
+        Assert.Contains(
+            "autonomy rule 'deny call WebSearch' of agent 'Summarizer' is not enforced yet: no admitted command is checked as 'capability.invoke'",
+            deployment.Warnings);
+    }
+
+    [Fact]
+    public async Task ABareDenyCallStillDeniesModelCalls()
+    {
+        var deployment = Summarizer("allow call", "allow publish", "deny call");
+        var gateway = new RecordingGateway();
+        var store = new InMemoryExecutionStore();
+        var runner = new LocalWorkRunner(new AdmissionPipeline(store, deployment.Catalog), gateway);
+
+        var result = await runner.RunPlanAsync(
+            deployment.Tenant, deployment.Host, new ExecutionId("exec-call-deny"), new CorrelationId("corr"), deployment.PlanWith("pinned-1"), "x");
+
+        Assert.False(result.Completed);
+        Assert.Empty(gateway.Requests);
+        Assert.Equal(ExecutionPhase.Failed, result.State!.Phase);
+        Assert.Equal(AutonomyDecision.Deny, deployment.Catalog.AutonomyFor(new PrincipalId("Summarizer"), AdmissionActions.ModelCall));
+    }
+
+    [Fact]
+    public void RulesThatAdmissionCannotEnforceAreReportedNotInstalled()
+    {
+        var deployment = Summarizer(
+            ["allow call", "allow publish", "allow tools with effects read.*", "deny delegate", "deny message", "allow split depth <= 1",
+                "allow spend <= 2 USD per assignment", "deny teleport"],
+            policy: "deny allocate");
+
+        Assert.Equal(
+            [
+                "autonomy rule 'allow tools with effects read . *' of agent 'Summarizer' is not enforced yet: no admitted command is checked as 'capability.invoke'",
+                "autonomy rule 'deny delegate' of agent 'Summarizer' is not enforced yet: no admitted command is checked as 'coordination.delegate'",
+                "autonomy rule 'deny message' of agent 'Summarizer' is not enforced yet: no admitted command is checked as 'coordination.message'",
+                "autonomy rule 'allow split depth <= 1' of agent 'Summarizer' is not enforced yet: no admitted command is checked as 'work.split'",
+                "autonomy rule 'allow spend <= 2 USD per assignment' of agent 'Summarizer' is a spend limit, which only budgets enforce, and money budgets are not enforced yet",
+                "autonomy rule 'deny teleport' of agent 'Summarizer' names no known action and is ignored",
+                "policy rule 'deny allocate' of application 'SummarizeOnce' is not enforced yet: no admitted command is checked as 'resource.allocate'",
+            ],
+            deployment.Warnings);
+        var agent = new PrincipalId("Summarizer");
+        Assert.Equal(AutonomyDecision.Allow, deployment.Catalog.AutonomyFor(agent, AdmissionActions.ModelCall));
+        Assert.Equal(AutonomyDecision.Allow, deployment.Catalog.AutonomyFor(agent, AdmissionActions.PublishArtifact));
+    }
+
+    [Theory]
+    [InlineData("call", AdmissionActions.ModelCall, VerbEnforcement.Admission)]
+    [InlineData("call WebSearch", AutonomyActions.CapabilityInvoke, VerbEnforcement.NotYet)]
+    [InlineData("tools with effects read.*", AutonomyActions.CapabilityInvoke, VerbEnforcement.NotYet)]
+    [InlineData("publish", AdmissionActions.PublishArtifact, VerbEnforcement.Admission)]
+    [InlineData("step", AdmissionActions.RecordStep, VerbEnforcement.Admission)]
+    [InlineData("start", AdmissionActions.StartExecution, VerbEnforcement.Admission)]
+    [InlineData("cancel", AdmissionActions.CancelExecution, VerbEnforcement.Admission)]
+    [InlineData("complete", AdmissionActions.CompleteExecution, VerbEnforcement.Admission)]
+    [InlineData("fail", AdmissionActions.FailExecution, VerbEnforcement.Admission)]
+    [InlineData("delegate", "coordination.delegate", VerbEnforcement.NotYet)]
+    [InlineData("message Researcher", "coordination.message", VerbEnforcement.NotYet)]
+    [InlineData("split depth <= 1", "work.split", VerbEnforcement.NotYet)]
+    [InlineData("allocate", "resource.allocate", VerbEnforcement.NotYet)]
+    [InlineData("spend <= 2 USD per assignment", null, VerbEnforcement.Budget)]
+    [InlineData("teleport", null, VerbEnforcement.Unknown)]
+    public void EachAolVerbHasOneAdmissionKey(string action, string? key, VerbEnforcement enforcement)
+    {
+        var resolved = AutonomyActions.Resolve(action);
+
+        Assert.Equal(key, resolved.Key);
+        Assert.Equal(enforcement, resolved.Enforcement);
+    }
+
+    private static Deployment Summarizer(params string[] autonomy) => Summarizer(autonomy, policy: null);
+
+    private static Deployment Summarizer(string[] autonomy, string? policy)
+    {
+        var policyBlock = policy is null ? "" : $"policy Keep {{\n    {policy}\n  }}";
+        var source = $$"""
+            module demo.summarize
+
+            capability Summarize(text: Text) -> Text { effects none }
+
+            agent Summarizer {
+              role "You summarize the input."
+              provides Summarize
+              autonomy {
+                {{string.Join("\n    ", autonomy)}}
+              }
+            }
+
+            application SummarizeOnce {
+              input text: Text
+              {{policyBlock}}
+              objective Produce achievement {
+                work summarize = Summarize(text) by Summarizer
+              }
+            }
+            """;
+        var compiled = Deployment.Compile(source, Tenant, Issuer, callers: []);
+        Assert.True(compiled.Error is null, compiled.Error + ": " + string.Join("; ", compiled.Diagnostics.Diagnostics));
+        return compiled.Deployment!;
+    }
+
     private static string MarketBriefPath()
     {
         var dir = AppContext.BaseDirectory;
@@ -483,7 +597,7 @@ public class LocalWorkRunnerTests
     public async Task AGovernanceRefusalFailsTheExecution()
     {
         var plan = Plan(Source);
-        var (runner, store) = GovernedRunner(new RecordingGateway(), new PolicyConstraint("publish", AutonomyVerdict.Deny));
+        var (runner, store) = GovernedRunner(new RecordingGateway(), new PolicyConstraint(AdmissionActions.PublishArtifact, AutonomyVerdict.Deny));
         var executionId = new ExecutionId("exec-refused");
 
         var result = await runner.RunPlanAsync(Tenant, Issuer, executionId, new CorrelationId("corr"), Planned(plan), "x");
@@ -591,8 +705,8 @@ public class LocalWorkRunnerTests
         }));
         var autonomy = agents.Where(agent => agent.Value != "Denied").SelectMany(agent => new[]
         {
-            new AutonomyConstraint(agent, "call", AutonomyVerdict.Allow),
-            new AutonomyConstraint(agent, "publish", AutonomyVerdict.Allow),
+            new AutonomyConstraint(agent, AdmissionActions.ModelCall, AutonomyVerdict.Allow),
+            new AutonomyConstraint(agent, AdmissionActions.PublishArtifact, AutonomyVerdict.Allow),
         });
         var catalog = new AdmissionCatalog([Issuer.Id, .. agents], grants, autonomy, policy is null ? null : [policy]);
         return (new LocalWorkRunner(new AdmissionPipeline(store, catalog), gateway), store);
@@ -643,8 +757,8 @@ public class LocalWorkRunnerTests
             known.Add(agent);
             grants.Add(new Grant(Tenant, agent, AdmissionActions.ModelCall));
             grants.Add(new Grant(Tenant, agent, AdmissionActions.PublishArtifact));
-            autonomy.Add(new AutonomyConstraint(agent, "call", AutonomyVerdict.Allow));
-            autonomy.Add(new AutonomyConstraint(agent, "publish", AutonomyVerdict.Allow));
+            autonomy.Add(new AutonomyConstraint(agent, AdmissionActions.ModelCall, AutonomyVerdict.Allow));
+            autonomy.Add(new AutonomyConstraint(agent, AdmissionActions.PublishArtifact, AutonomyVerdict.Allow));
         }
 
         var catalog = new AdmissionCatalog(known, grants, autonomy);

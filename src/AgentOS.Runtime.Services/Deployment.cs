@@ -73,6 +73,7 @@ public sealed record Deployment(
             grants.Add(new Grant(tenant, caller, AdmissionActions.CancelExecution));
         }
 
+        var warnings = new List<string>();
         var autonomy = new List<AutonomyConstraint>();
         foreach (var name in plan.Select(item => item.Assignee).Distinct())
         {
@@ -83,7 +84,7 @@ public sealed record Deployment(
             var definition = compiled.Nodes.OfType<AgentDefinitionCsm>().FirstOrDefault(a => a.Name == name);
             foreach (var rule in definition?.EffectiveAutonomy ?? [])
             {
-                if (TryGovernedRule(rule.Verdict, rule.Action, rule.WhereSource, out var verdict, out var key))
+                if (TryGovernedRule(rule.Verdict, rule.Action, rule.WhereSource, quoted => $"autonomy rule {quoted} of agent '{name}'", warnings, out var verdict, out var key))
                 {
                     autonomy.Add(new AutonomyConstraint(agent, key, verdict));
                 }
@@ -94,13 +95,12 @@ public sealed record Deployment(
         var policies = new List<PolicyConstraint>();
         foreach (var rule in application.Policies.SelectMany(policy => policy.Rules))
         {
-            if (TryGovernedRule(rule.Verdict, rule.Action, rule.WhereSource, out var verdict, out var key))
+            if (TryGovernedRule(rule.Verdict, rule.Action, rule.WhereSource, quoted => $"policy rule {quoted} of application '{application.Name}'", warnings, out var verdict, out var key))
             {
                 policies.Add(new PolicyConstraint(key, verdict));
             }
         }
 
-        var warnings = new List<string>();
         var modelCalls = new List<ModelCallBudgetRule>();
         foreach (var limit in application.BudgetLimits.Where(limit => limit.IsUpperBound))
         {
@@ -135,7 +135,13 @@ public sealed record Deployment(
             item.DependsOn,
             item.ArgumentSources)).ToArray();
 
-    private static bool TryGovernedRule(string verdictName, string action, string? where, out AutonomyVerdict verdict, out string key)
+    /// <summary>
+    /// Installs a rule only when admission enforces its action (ADR-0037). A rule that is accepted
+    /// but not enforced is reported in <paramref name="warnings"/>, so its author is never led to
+    /// think it is checked. <paramref name="describe"/> names the quoted rule and its owner.
+    /// </summary>
+    private static bool TryGovernedRule(
+        string verdictName, string action, string? where, Func<string, string> describe, List<string> warnings, out AutonomyVerdict verdict, out string key)
     {
         key = "";
         if (!Enum.TryParse(verdictName, out verdict))
@@ -143,21 +149,38 @@ public sealed record Deployment(
             return false;
         }
 
-        var words = action.Split(' ', StringSplitOptions.RemoveEmptyEntries);
-        if (words.Length == 0)
+        var resolved = AutonomyActions.Resolve(action);
+        var rule = describe($"'{Spoken(verdict)} {action}{(where is null ? "" : " where " + where)}'");
+        switch (resolved.Enforcement)
         {
-            return false;
+            case VerbEnforcement.Budget:
+                warnings.Add($"{rule} is a spend limit, which only budgets enforce, and money budgets are not enforced yet");
+                return false;
+            case VerbEnforcement.NotYet:
+                warnings.Add($"{rule} is not enforced yet: no admitted command is checked as '{resolved.Key}'");
+                return false;
+            case VerbEnforcement.Unknown:
+                warnings.Add($"{rule} names no known action and is ignored");
+                return false;
         }
 
         // A qualified allow is narrower than its bare key, so installing it as the key would widen it (ADR-0005).
-        if (verdict == AutonomyVerdict.Allow && (where is not null || words.Length > 1))
+        var qualified = where is not null || action.Split(' ', StringSplitOptions.RemoveEmptyEntries).Length > 1;
+        if (verdict == AutonomyVerdict.Allow && qualified)
         {
             return false;
         }
 
-        key = words[0];
+        key = resolved.Key!;
         return true;
     }
+
+    private static string Spoken(AutonomyVerdict verdict) => verdict switch
+    {
+        AutonomyVerdict.Deny => "deny",
+        AutonomyVerdict.RequireApproval => "require approval",
+        _ => "allow",
+    };
 }
 
 /// <summary><see cref="Deployment"/> is null when <see cref="Error"/> says why; <see cref="Diagnostics"/> may hold warnings either way.</summary>

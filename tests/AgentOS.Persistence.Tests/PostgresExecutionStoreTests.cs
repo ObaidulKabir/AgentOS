@@ -209,8 +209,8 @@ public class PostgresExecutionStoreTests : IAsyncLifetime
             new Grant(Other, Operator.Id, AdmissionActions.StartExecution),
         ],
         [
-            new AutonomyConstraint(new PrincipalId("Summarizer"), "call", AutonomyVerdict.Allow),
-            new AutonomyConstraint(new PrincipalId("Summarizer"), "publish", AutonomyVerdict.Allow),
+            new AutonomyConstraint(new PrincipalId("Summarizer"), AdmissionActions.ModelCall, AutonomyVerdict.Allow),
+            new AutonomyConstraint(new PrincipalId("Summarizer"), AdmissionActions.PublishArtifact, AutonomyVerdict.Allow),
         ]));
 
     [Fact]
