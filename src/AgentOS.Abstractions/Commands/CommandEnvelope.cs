@@ -49,8 +49,11 @@ public static class EventTypes
 
 public abstract record CommandPayload;
 
-/// <summary>Opens an execution of a named application. The application body is not interpreted here.</summary>
-public sealed record StartExecutionPayload(string ApplicationName) : CommandPayload;
+/// <summary>
+/// Opens an execution of a named application. The application body is not interpreted here.
+/// <see cref="Input"/> is stored with the execution, so every later run uses the same one.
+/// </summary>
+public sealed record StartExecutionPayload(string ApplicationName, string Input = "") : CommandPayload;
 
 public sealed record CancelExecutionPayload(string Reason) : CommandPayload;
 

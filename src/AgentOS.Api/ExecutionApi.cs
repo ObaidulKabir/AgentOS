@@ -117,7 +117,7 @@ public static class ExecutionApi
             new ExecutionId(executionId),
             new CorrelationId(body.CorrelationId ?? ""),
             CausationId: null,
-            new StartExecutionPayload(body.ApplicationName ?? ""));
+            new StartExecutionPayload(body.ApplicationName ?? "", body.Input ?? ""));
 
         var result = await pipeline.SubmitAsync(command, cancellation).ConfigureAwait(false);
         var visible = Visible(result.State, tenant);
@@ -353,7 +353,8 @@ public static class ExecutionApi
         state.Tenant.Value,
         state.ApplicationName,
         state.Phase.ToString(),
-        state.Revision);
+        state.Revision,
+        state.Input);
 
     private static IResult Problem(int status, string message) =>
         Results.Json(new { message }, Json, statusCode: status);
@@ -361,7 +362,10 @@ public static class ExecutionApi
     private static string NewId(string prefix) => prefix + "-" + Guid.NewGuid().ToString("n");
 }
 
-/// <summary><see cref="Input"/> is the application's input text; it is not stored with the execution yet.</summary>
+/// <summary>
+/// <see cref="Input"/> is the application's input text. It is stored when the execution is
+/// created; a repeated start of the same execution does not need it, and cannot change it.
+/// </summary>
 public sealed record StartExecutionRequest(
     string? IdempotencyKey,
     string? ExecutionId,
@@ -380,7 +384,7 @@ public sealed record AdmissionResponse(
     ExecutionResponse? Execution,
     IReadOnlyList<StageResponse> Trace);
 
-public sealed record ExecutionResponse(string Id, string Tenant, string ApplicationName, string Phase, long Revision);
+public sealed record ExecutionResponse(string Id, string Tenant, string ApplicationName, string Phase, long Revision, string Input);
 
 public sealed record StageResponse(string Stage, string Rule, string Outcome);
 

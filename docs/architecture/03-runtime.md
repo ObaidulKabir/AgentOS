@@ -59,6 +59,7 @@ Context management internals (relevance, compression, memory stores) belong to t
 | RT-11 | Timers, deadlines and retries are durable kernel objects, never in-memory | §11 | LOCKED — [ADR-0014](decisions/0014-durable-steps-journal-and-reconciliation.md) |
 | RT-12 | Executions never change application version in place; upgrade means a new execution, optionally seeded from a checkpoint | §10.6 | LOCKED — [ADR-0002](decisions/0002-immutable-definitions-and-version-pinning.md) |
 | RT-13 | External effects whose outcome is unknown after a failure are **reconciled**, never blindly retried | §10.4 | LOCKED — [ADR-0014](decisions/0014-durable-steps-journal-and-reconciliation.md) |
+| RT-14 | Every AOL autonomy/policy verb maps to exactly one kernel admission action key; no two verbs share a key | §4.4 | Proposed — [ADR-0037](decisions/0037-autonomy-action-vocabulary-mapping.md) |
 
 ### 0.5 Revision history
 
@@ -258,6 +259,19 @@ Every command, from every origin, passes the same stages in the same order. The 
 ### 4.3 Cross-execution budgets [PROPOSED]
 
 Execution-scoped budgets live in the execution's state and are checked locally. Tenant or deployment budgets are shared across executions; for these the kernel holds a **leased allowance** from the Global Budget Service (a slice of the shared budget) and reserves against it locally. It requests a new slice when the allowance runs low. This keeps admission local while preventing overspend beyond one slice per kernel node.
+
+### 4.4 Autonomy and policy action keys (RT-14) [PROPOSED — ADR-0037]
+
+Stages 6 and 7 decide against one action-key string per command, shared with stage 4's grant key. That key
+is **the same string AOL authors write** in `autonomy { allow <verb> … }` and `policy { allow <verb> … }` —
+not a separate internal name translated from it. `start`, `cancel`, `publish`, `step`, `complete` and `fail`
+are the kernel's own lifecycle actions and are enforced today. `call` is reserved for `model.call`
+specifically; a capability invoked by name (`call <Capability>`) or by effect class (`tools`) is a
+**different** key (`capability.invoke`) and is accepted by the compiler but not yet enforced, because no
+admitted command exists for it yet. `delegate`, `message` and `split` are likewise accepted but unenforced
+pending Coordination Broker and planner commands. `spend` is never an autonomy key: it resolves to the
+Budget stage (stage 8, ADR-0007). ADR-0037 is the authoritative mapping table and the place any new verb or
+admitted command is added.
 
 ---
 
@@ -522,6 +536,14 @@ When a kernel node is lost, the new owner loads current state (already durable) 
 - Deadlines, retry back-off, approval timeouts, maintenance-objective checks (`check every 1 day`) and lease expiry are **durable timers** stored with the execution's state and created by commands.
 - A timer service fires due timers as `FireTimer` commands to the owning kernel node, which emits `Timer.Fired` and applies the timer's transition. Timers survive restarts and fire at least once; the receiving transition is idempotent.
 - Time is an explicit input: events carry `occurredAt`, and guards read time from events, never from an ambient clock (AOL §6.1). This keeps admission decisions reproducible during audit.
+- **Retry limit for a stalled step [OPEN — resolve by M3].** A model call that keeps failing today leaves its
+  execution `Running` with an open step forever (design review 2026-11-30, build plan §12; DevWeave
+  `AOS-REQ-RETRY-LIMIT`): nothing currently gives up after a limit. The fix is a durable **retry budget** per
+  step — a bounded count of attempts, backed by the same durable-timer mechanism as backoff — that fires
+  `FailExecution` once the budget is exhausted, so a permanently failing model call ends in the `Failed`
+  phase (Domain Model §12.1) instead of running indefinitely. The limit and its backoff schedule are an
+  admitted, policy-overridable setting (ADR-0004), not a hardcoded constant, so an application can tighten
+  or (within a tenant ceiling) loosen it. Scoped for M3 (Durability); not yet implemented.
 
 ---
 
@@ -623,6 +645,10 @@ Aligned with the domain model and language MVP subsets (Domain Model §14.1, AOL
 - Quality Engine with deterministic and model evaluators.
 - Agent hosts with T0 (standard loop) and T1 (.NET extensions as sandboxed processes); ephemeral execution model only.
 - Inference Gateway with at least two provider adapters and fallback; Tool Gateway with MCP client and HTTP tools.
+  **Status (2026-12-01):** hosts currently run `RecordedInferenceGateway` only (fixture responses, no real
+  provider behind `IInferenceGateway`); a first real adapter is needed for MVP items 7–8 (DevWeave
+  `AOS-ARCH-PROVIDER-ADAPTER`, build plan §12, workstream W4, milestone M5 — see
+  [05-resource-quality.md §19 Q11](05-resource-quality.md)).
 - Step journal, instance recovery, kernel failover by lease, checkpoints, reconciliation via status query or suspension.
 - Tracing, cost attribution and a first Explain API.
 
@@ -646,6 +672,7 @@ This set demonstrates every runtime item in the charter's MVP scope (Charter §1
 | Q10 | Exact supervisor RPC protocol and its versioning | Runtime Protocol Specification |
 | Q11 | Maximum cache age and behaviour of the execution plane during long control-plane outages | ADR with security review |
 | Q12 | Data retention defaults for events, journals, model responses and context snapshots, per jurisdiction | Security & Compliance design |
+| Q13 | Retry-budget size and backoff schedule for a stalled step before `FailExecution` fires (§11) | M3 implementation; DevWeave `AOS-REQ-RETRY-LIMIT` |
 
 ---
 

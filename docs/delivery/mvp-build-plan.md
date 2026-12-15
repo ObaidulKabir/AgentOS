@@ -264,6 +264,7 @@ A review of the M1/M2 runtime and its seam with the language, against the locked
 - **Execution completion.** `CompleteExecution` → `Execution.Completed` and a terminal `Completed` phase (Domain Model §12.1), admitted only when no step or model call is open. The SSE stream closes after a terminal event, so a caller can await an execution.
 - **Execution failure.** `FailExecution` → `Execution.Failed` and a terminal `Failed` phase (Domain Model §12.1, Active → Failed). The runner fails an execution when governance (authentication, permission, autonomy, policy or budget) refuses any of its work items: that decision is remembered under its key, so the execution could never finish and used to stay running forever. The event names the work item, stage and rule. A failed model call does not fail the execution, so a later run resumes it. A run against a finished execution sends no commands.
 - **REST executions run under the application's governance.** `Deployment` compiles an application's plan and its autonomy, policy and budget into the admission catalog, once, for every host: `aos run --local` and the API now share it instead of the CLI owning it. With `AGENTOS_APP` set, the API hosts that application: a started execution runs in a background worker (at most one run per execution, eight at a time, cancelled and awaited on shutdown), a start of any other application is refused before anything is written, and repeating the start of a stalled execution resumes it by re-sending the caller's own start command, which the kernel deduplicates. Toward MVP item 11.
+- **The execution keeps its input.** `StartExecution` carries the input, which is stored with the execution (Domain Model §12.1) and in `Execution.Started`; migration `0004` adds the column, applied on open. Every run, including a resume, uses the stored input rather than the one it was handed, so an execution never mixes two inputs, and a repeated start cannot change it.
 - **Async I/O end to end.** The store port, admission, the inference gateway, the agent loop, the REST API and the CLI are asynchronous and cancellable; the PostgreSQL store uses Npgsql's async API.
 - **Parallel work.** `RunPlanAsync` starts each work item as soon as the items it depends on have published, so independent items run concurrently. A command that loses a revision race is re-sent at the current revision by `CommandSender`; admission re-checks every work-item rule on each attempt, so retries cannot duplicate an effect, and tests show the model-call budget cannot be overspent under contention. `aos test` evaluates test declarations in parallel and reports them in declaration order.
 
@@ -272,11 +273,10 @@ A review of the M1/M2 runtime and its seam with the language, against the locked
 | Gap | Why it matters |
 |---|---|
 | A host serves one application, and the admission catalog is global per pipeline, not scoped per deployment | Two applications on one host would share policy |
-| The execution input is not stored with the execution | A resuming start must resend it; the M3 recovery manager needs it persisted |
-| Model calls in hosts use recorded responses only | MVP items 7 and 8 need the inference gateway's provider adapters (W4) |
-| The action vocabulary (`call`, `publish`, `step`) is the kernel's; AOL's own actions (`spend`, `delegate`, `message`, `split`, `tools`) have no mapping | Most declared autonomy is not enforceable yet; needs an ADR |
+| Model calls in hosts use recorded responses only | MVP items 7 and 8 need the inference gateway's provider adapters (W4). Tracked: [Runtime §16](../architecture/03-runtime.md), [Resource & Quality §19 Q11](../architecture/05-resource-quality.md); DevWeave `AOS-ARCH-PROVIDER-ADAPTER` |
+| The action vocabulary (`call`, `publish`, `step`) is the kernel's; AOL's own actions (`spend`, `delegate`, `message`, `split`, `tools`) have no mapping | Most declared autonomy is not enforceable yet; needs an ADR. Resolved: [ADR-0037](../architecture/decisions/0037-autonomy-action-vocabulary-mapping.md) (RT-14, Proposed); DevWeave `AOS-ADR-ACTION-VOCAB` |
 | Only the model-call count is budgeted; no money, tokens or time, and no reserve/commit | MVP item 8 |
-| A model call that keeps failing leaves the execution running with an open step; nothing gives up after a limit | Needs a retry budget and timers (M3) before such an execution is failed automatically |
+| A model call that keeps failing leaves the execution running with an open step; nothing gives up after a limit | Needs a retry budget and timers (M3) before such an execution is failed automatically. Tracked: [Runtime §11, §17 Q13](../architecture/03-runtime.md); DevWeave `AOS-REQ-RETRY-LIMIT` |
 | PostgreSQL commits serialize on the lease row | Correct for one node, and tenant-rejection sequencing relies on it; revisit with multi-node leases |
 | The SSE stream polls the store every 20 ms | Should be fed by the outbox and event fabric (W2) |
 | A work item gets one text input; a capability with several arguments sees only the first dependency's artifact | Data flow beyond chains is lossy |
@@ -295,3 +295,25 @@ A review of the M1/M2 runtime and its seam with the language, against the locked
 | Resource & Quality §17 MVP subset | W4, W6, M4–M5 |
 | ADR-0035 validation spike | M0 |
 | ADR-0036 validation spike | M0, M3 |
+
+## 14. Status and Next Plan — 6 December 2026
+
+**Verified status** (clean build, full test run, this date):
+
+| | |
+|---|---|
+| Build | Clean, 0 errors, 0 warnings |
+| Tests | 287 passing — 4 `AgentOS.ArchitectureTests`, 40 `AgentOS.Kernel.Tests`, 186 `AgentOS.Language.Tests`, 21 `AgentOS.Cli.Tests`, 19 `AgentOS.Runtime.Services.Tests`, 17 `AgentOS.Api.Tests`. 9 `AgentOS.Persistence.Tests` fail only for lack of a running local PostgreSQL (environmental — bring up `infra/`'s compose first; not a defect) |
+| Branch | `cursor/local-work-run` carries no commits of its own beyond `master` (already merged via PR #5) but is 6 commits behind it, missing PR #6's `AgentOS.DevWeave` worker adapter. It still holds uncommitted work: the execution-input-persistence change (22 files, migration `0004`) and this week's doc updates (ADR-0037 and its cross-references) — both pass the test run above |
+| §6 W1 row | The "94 total" language-test figure dated 2026-11-28 is stale against the 186 verified above; `git log` shows no W1 commits after the 2026-11-29 note, so the growth is real work not yet narrated here, not a miscount — needs the person who made each addition to write the catch-up note rather than a guess |
+
+**DevWeave plan status:** 4 Knowledge items Accepted (`AOS-ADR-ACTION-VOCAB`, `AOS-ARCH-PROVIDER-ADAPTER`, `AOS-REQ-RETRY-LIMIT`, `AOS-ARCH-STEP-JOURNAL`); work-item proposals for all four (`AOS-W-ACTION-VOCAB`, `AOS-W-PROVIDER-ADAPTER`, `AOS-W-RETRY-LIMIT`, `AOS-W-STEP-JOURNAL`) filed today, each waiting for a person to create it on the Work page before `claim_next_ready_work_item` can hand it out. 22 Knowledge items remain Proposed (M3–M6 deliverables and a W1 backfill); 5 Rejected. The 5 existing Work items are all M1/M2 and already reported Completed.
+
+**Next plan, in order:**
+
+1. Commit the uncommitted Phase 6 and doc changes — tests pass; nothing blocks this.
+2. Sync `cursor/local-work-run` with `master` (brings in the DevWeave worker adapter from PR #6).
+3. On DevWeave: accept the 4 pending work-item proposals so there is a real claimable backlog.
+4. Build `AOS-W-ACTION-VOCAB` first — ADR-0037's fix is small and fully specified, and it closes a real bug (the `call` key collision). Then `AOS-W-STEP-JOURNAL`, M3's first accepted deliverable.
+5. Reconcile the stale W1 test-count note above.
+6. Continue DevWeave review of the remaining 22 proposals; answer new reviewer questions as they appear (agent guide C4b).

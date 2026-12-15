@@ -71,7 +71,8 @@ public sealed record CreateExecutionCommit(
     ExecutionId ExecutionId,
     IdempotencyRecord Idempotency,
     PendingEvent Event,
-    string ApplicationName) : CommitRequest(Tenant, ExecutionId, Idempotency, Event);
+    string ApplicationName,
+    string Input) : CommitRequest(Tenant, ExecutionId, Idempotency, Event);
 
 public sealed record BeginModelCallCommit(
     TenantId Tenant,

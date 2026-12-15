@@ -80,6 +80,7 @@ What becomes easier, what becomes harder, and what follow-up work it creates.
 | [0034](0034-human-review-resource-pools.md) | Human reviewers and approvers are governed resource pools | RQ-11 | Accepted |
 | [0035](0035-expression-language-cel.md) | AOL expressions use CEL semantics and checked AST, with an Agent OS–owned .NET evaluator | AOL-05 (AOL Q1) | Accepted, validation spike pending |
 | [0036](0036-durable-execution-built-on-kernel.md) | Durable step execution built on the kernel, not an external workflow engine | Runtime Q1 | Accepted, validation spike pending |
+| [0037](0037-autonomy-action-vocabulary-mapping.md) | AOL autonomy and policy verbs map one-to-one onto kernel admission actions; fixes the `call` collision | RT-14 | Proposed |
 
 ### Deliberately not locked
 

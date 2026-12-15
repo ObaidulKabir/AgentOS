@@ -20,7 +20,8 @@ public sealed record StepJournal(string WorkItemName, int Number, string? Outcom
 /// <summary>
 /// Authoritative condition of one execution. <see cref="Revision"/> is the sequence number of
 /// the latest event in this execution's stream, so a command's expected revision and the event
-/// order cannot drift apart (ADR-0003).
+/// order cannot drift apart (ADR-0003). <see cref="Input"/> is what the execution was started
+/// with (Domain Model §12.1); it never changes.
 /// </summary>
 public sealed record ExecutionState(
     ExecutionId Id,
@@ -30,7 +31,8 @@ public sealed record ExecutionState(
     long Revision,
     IReadOnlyList<PublishedArtifact> Artifacts,
     IReadOnlyList<ModelCallJournal> ModelCalls,
-    IReadOnlyList<StepJournal> Steps);
+    IReadOnlyList<StepJournal> Steps,
+    string Input);
 
 /// <summary>
 /// Completed, Failed and Cancelled are terminal (Domain Model §12.1): no later command changes

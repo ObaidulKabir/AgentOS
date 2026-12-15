@@ -326,7 +326,7 @@ curl -X POST -H "Content-Type: application/json" -H "X-AgentOS-Tenant: local" -H
 curl -N -H "X-AgentOS-Tenant: local" -H "X-AgentOS-Principal: aos-api" http://127.0.0.1:5000/v1/executions/demo0002/events/stream
 ```
 
-The start is admitted, then a background worker runs the work items under the same autonomy, policy and budget rules as `aos run`, and the stream closes after `Execution.Completed` (or `Execution.Failed` when governance refuses a work item). A start naming any other application is refused with 404 before anything is written. Sending the same start again resumes an execution that stopped before finishing, for example because a model call failed; it does nothing to a finished one. The input is not stored with the execution yet, so a resuming start must send it again.
+The start is admitted, then a background worker runs the work items under the same autonomy, policy and budget rules as `aos run`, and the stream closes after `Execution.Completed` (or `Execution.Failed` when governance refuses a work item). A start naming any other application is refused with 404 before anything is written. Sending the same start again resumes an execution that stopped before finishing, for example because a model call failed; it does nothing to a finished one. The input is stored when the execution is created, so a resuming start needs no input, and an input it does send is ignored.
 
 ## Data
 

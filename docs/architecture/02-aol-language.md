@@ -348,6 +348,8 @@ Budgets, optimization profiles, SLOs, constraints and remediation policies are w
 
 Without `behavior`, the agent runs the OS's standard reasoning loop driven by its role, resolved context and capabilities. Most agents should not need `behavior`.
 
+Every `autonomy`/`policy` verb (`spend`, `delegate`, `message`, `split`, `tools`, `call`, plus the execution-lifecycle verbs) checks against the kernel's admission action keys one-to-one (Runtime RT-14, [ADR-0037](decisions/0037-autonomy-action-vocabulary-mapping.md)). `spend` resolves to the Budget stage, not autonomy. `tools`/`call <Capability>`, `delegate`, `message` and `split` compile and appear in effective-autonomy views today but are **not yet enforced at runtime** — the admitted commands they need (capability invocation outside a model's tool-use loop, Coordination Broker interactions, planner-driven splits) do not exist yet. The compiler must flag this as "accepted, not yet enforced" rather than staying silent about it.
+
 ### 4.3 Composition: `trait` and `extends` [PROPOSED]
 
 ```aol
