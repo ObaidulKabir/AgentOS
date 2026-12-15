@@ -9,6 +9,7 @@
     <Project Path="src/AgentOS.Compiler/AgentOS.Compiler.csproj" />
     <Project Path="src/AgentOS.Console/AgentOS.Console.csproj" />
     <Project Path="src/AgentOS.Context/AgentOS.Context.csproj" />
+    <Project Path="src/AgentOS.DevWeave/AgentOS.DevWeave.csproj" />
     <Project Path="src/AgentOS.EventFabric/AgentOS.EventFabric.csproj" />
     <Project Path="src/AgentOS.Gateways/AgentOS.Gateways.csproj" />
     <Project Path="src/AgentOS.Kernel/AgentOS.Kernel.csproj" />
@@ -23,6 +24,7 @@
     <Project Path="tests/AgentOS.Api.Tests/AgentOS.Api.Tests.csproj" />
     <Project Path="tests/AgentOS.ArchitectureTests/AgentOS.ArchitectureTests.csproj" />
     <Project Path="tests/AgentOS.Cli.Tests/AgentOS.Cli.Tests.csproj" />
+    <Project Path="tests/AgentOS.DevWeave.Tests/AgentOS.DevWeave.Tests.csproj" />
     <Project Path="tests/AgentOS.Kernel.Tests/AgentOS.Kernel.Tests.csproj" />
     <Project Path="tests/AgentOS.Language.Tests/AgentOS.Language.Tests.csproj" />
     <Project Path="tests/AgentOS.Persistence.Tests/AgentOS.Persistence.Tests.csproj" />
