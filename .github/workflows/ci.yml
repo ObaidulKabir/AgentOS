@@ -2,13 +2,16 @@ name: CI
 
 on:
   push:
-    branches: [main]
+    branches: [master]
   pull_request:
 
 env:
   DOTNET_NOLOGO: "true"
   DOTNET_CLI_TELEMETRY_OPTOUT: "true"
   CI: "true"
+  # src/AgentOS.DevWeave builds DevWeave.AgentClient from a DevWeave checkout beside this repository.
+  # Pinned so a DevWeave change cannot break this build unannounced: move it on purpose and let CI prove it.
+  DEVWEAVE_REF: c974459d578b150598ff91511aa086bdb4570851
 
 jobs:
   build-and-test:
@@ -30,12 +33,23 @@ jobs:
           --health-retries 20
     env:
       AGENTOS_POSTGRES: Host=localhost;Port=5432;Username=postgres;Password=agentos;Database=agentos_spike
+    defaults:
+      run:
+        working-directory: AgentOS
     steps:
       - uses: actions/checkout@v4
+        with:
+          path: AgentOS
+
+      - uses: actions/checkout@v4
+        with:
+          repository: ObaidulKabir/DevWeave
+          ref: ${{ env.DEVWEAVE_REF }}
+          path: DevWeave
 
       - uses: actions/setup-dotnet@v4
         with:
-          global-json-file: global.json
+          global-json-file: AgentOS/global.json
 
       - name: Restore
         run: dotnet restore AgentOS.slnx
@@ -51,4 +65,4 @@ jobs:
         uses: actions/upload-artifact@v4
         with:
           name: test-results
-          path: "**/*.trx"
+          path: "AgentOS/**/*.trx"

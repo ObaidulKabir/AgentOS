@@ -28,3 +28,5 @@ application, assignee and offering for every work item; the assignee must be a p
 
 `DevWeave.AgentClient` lives in the DevWeave repository. By default it is expected next to this one
 (`..\DevWeave`); set `-p:DevWeaveAgentClient=<path to DevWeave.AgentClient.csproj>` to build from elsewhere.
+CI checks DevWeave out beside this repository at the commit pinned as `DEVWEAVE_REF` in `.github/workflows/ci.yml`;
+to take a newer client, move that pin and let CI prove it.
