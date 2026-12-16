@@ -69,6 +69,9 @@ public class CitationGateTests
 
         Assert.True(result.Completed, result.Failure);
         Assert.Equal("EU payments are regulated [c1].", result.State!.Artifacts.Single(a => a.WorkItemName == "compose").Content);
+        // Each draft was judged once, and the verdicts name the drafts they describe.
+        Assert.False(result.State.VerdictOf("compose", 1, "citation")!.Passed);
+        Assert.True(result.State.VerdictOf("compose", 2, "citation")!.Passed);
         // The revision request named the failed sentence, quoted as untrusted data.
         var revision = gateway.Requests[0].Messages.Last();
         Assert.Equal("user", revision.Role);
@@ -96,6 +99,8 @@ public class CitationGateTests
         Assert.Contains("after 2 revisions", result.Failure, StringComparison.Ordinal);
         Assert.Equal(2, gateway.Requests.Count);
         Assert.Equal(ExecutionPhase.Failed, result.State!.Phase);
+        // The third draft was judged before the step failed, so the failure has its evidence.
+        Assert.Equal(3, result.State.Verdicts!.Count(verdict => verdict.WorkItemName == "compose" && !verdict.Passed));
         Assert.DoesNotContain(result.State.Artifacts, a => a.WorkItemName == "compose");
     }
 

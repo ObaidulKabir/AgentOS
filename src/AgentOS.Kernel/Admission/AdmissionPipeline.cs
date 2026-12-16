@@ -296,6 +296,22 @@ public sealed class AdmissionPipeline
                 answer.IdempotencyKey,
                 answer.Status,
                 answer.Body),
+            RecordQualityVerdictPayload verdict => new RecordQualityVerdictCommit(
+                command.Tenant,
+                command.ExecutionId,
+                record,
+                EventFor(command, EventTypes.QualityVerdictRecorded, JsonSerializer.Serialize(new
+                {
+                    workItemName = verdict.WorkItemName,
+                    draft = verdict.Draft,
+                    criterion = verdict.Criterion,
+                    passed = verdict.Passed,
+                    factual = verdict.Factual,
+                    uncited = verdict.Uncited,
+                    validIds = verdict.ValidIds,
+                })),
+                command.ExpectedRevision ?? throw new InvalidOperationException("State stage requires a revision."),
+                new QualityVerdict(verdict.WorkItemName, verdict.Draft, verdict.Criterion, verdict.Passed, verdict.Factual, verdict.Uncited, verdict.ValidIds)),
             DefineSpacePayload define => new DefineSpaceCommit(
                 command.Tenant,
                 command.ExecutionId,
@@ -548,6 +564,15 @@ public sealed class AdmissionPipeline
                 return CheckText(failed.WorkItemName, "work-item-name", "Work item name", MaxNameLength, out problem)
                     && CheckText(failed.OfferingId, "offering-id", "Offering id", MaxNameLength, out problem)
                     && CheckText(failed.Reason, "reason", "Failure reason", MaxReasonLength, out problem);
+            case CommandTypes.RecordQualityVerdict when command.Payload is RecordQualityVerdictPayload verdict:
+                if (verdict.Draft < 1)
+                {
+                    problem = new CheckProblem("draft", "A draft is counted from 1.");
+                    return false;
+                }
+
+                return CheckText(verdict.WorkItemName, "work-item-name", "Work item name", MaxNameLength, out problem)
+                    && CheckText(verdict.Criterion, "criterion", "Criterion", MaxNameLength, out problem);
             case CommandTypes.DefineSpace when command.Payload is DefineSpacePayload define:
                 if (define.Pattern != "directed")
                 {
@@ -659,6 +684,7 @@ public sealed class AdmissionPipeline
             case CommandTypes.FailExecution:
             case CommandTypes.RecordBudgetThreshold:
             case CommandTypes.SwitchAgentProfile:
+            case CommandTypes.RecordQualityVerdict:
             case CommandTypes.DefineSpace:
             case CommandTypes.PostInteraction:
             case CommandTypes.InvokeCapability:
@@ -934,6 +960,49 @@ public sealed class AdmissionPipeline
     }
 
     /// <summary>State rules for the two commands reactions rest on; they need the catalog as well as the execution.</summary>
+    /// <summary>State rules for a verdict (ADR-0031): the execution runs, the draft exists, and no verdict for it under this criterion yet.</summary>
+    private static bool TryCheckVerdict(CommandEnvelope command, ExecutionState? visible, RecordQualityVerdictPayload verdict, out CheckProblem problem)
+    {
+        problem = default;
+        if (visible is null)
+        {
+            problem = new CheckProblem("execution-missing", "Execution does not exist.");
+            return false;
+        }
+
+        if (visible.Phase != ExecutionPhase.Running)
+        {
+            problem = new CheckProblem("phase-disallows", "Execution is not running.");
+            return false;
+        }
+
+        if (command.ExpectedRevision is null)
+        {
+            problem = new CheckProblem("revision-required", "This command requires the expected revision.");
+            return false;
+        }
+
+        if (command.ExpectedRevision != visible.Revision)
+        {
+            problem = new CheckProblem("revision-mismatch", "Expected revision does not match the execution.");
+            return false;
+        }
+
+        if (!visible.ModelCalls.Any(call => call.WorkItemName == verdict.WorkItemName && call.Turn == verdict.Draft && call.Content is not null))
+        {
+            problem = new CheckProblem("draft-missing", "A verdict names a draft that has been recorded.");
+            return false;
+        }
+
+        if (visible.VerdictOf(verdict.WorkItemName, verdict.Draft, verdict.Criterion) is not null)
+        {
+            problem = new CheckProblem("verdict-exists", "This draft already has a verdict under this criterion.");
+            return false;
+        }
+
+        return true;
+    }
+
     private const int MaxInteractionChars = 4_000;
 
     /// <summary>State rules for spaces and interactions (ADR-0042): the execution runs, the space exists, and both agents are members.</summary>
@@ -1004,6 +1073,11 @@ public sealed class AdmissionPipeline
     private bool TryCheckReaction(CommandEnvelope command, ExecutionState? visible, out CheckProblem problem)
     {
         problem = default;
+        if (command.Payload is RecordQualityVerdictPayload verdict)
+        {
+            return TryCheckVerdict(command, visible, verdict, out problem);
+        }
+
         if (command.Payload is DefineSpacePayload or PostInteractionPayload)
         {
             return TryCheckSpace(command, visible, out problem);
@@ -1210,6 +1284,7 @@ public sealed class AdmissionPipeline
         CommandTypes.CompleteCapabilityInvocation => AdmissionActions.CapabilityInvoke,
         CommandTypes.DefineSpace => AdmissionActions.DefineSpace,
         CommandTypes.PostInteraction => AdmissionActions.Message,
+        CommandTypes.RecordQualityVerdict => AdmissionActions.PublishArtifact,
         _ => type,
     };
 

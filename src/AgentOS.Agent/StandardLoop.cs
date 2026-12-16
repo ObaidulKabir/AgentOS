@@ -160,11 +160,19 @@ public sealed partial class StandardLoop
             var (called, response, failed) = step.Tools is { Count: > 0 } || step.Space is not null
                 ? await CallTurnsAsync(start, tenant, agent, issuer, executionId, correlationId, step, state, cancellationToken).ConfigureAwait(false)
                 : await CallModelAsync(start, tenant, agent, executionId, correlationId, step, state, cancellationToken).ConfigureAwait(false);
-            // A gated draft that fails the citation check is revised on the turn path, which reads the journal (ADR-0032).
-            if (failed is null && called is not null && response is not null && step.Gated && step.Tools is not { Count: > 0 }
-                && !CitationCheck.Evaluate(response.Content, step.InputText).Passed)
+            // A gated plain draft is judged here: a pass is recorded, and a failure goes to the turn path, which reads the journal (ADR-0032).
+            if (failed is null && called is not null && response is not null && step.Gated && step.Tools is not { Count: > 0 })
             {
-                (called, response, failed) = await CallTurnsAsync(start, tenant, agent, issuer, executionId, correlationId, step, called!, cancellationToken).ConfigureAwait(false);
+                if (CitationCheck.Evaluate(response.Content, step.InputText).Passed)
+                {
+                    var judged = await RecordVerdictAsync(start, tenant, agent, executionId, correlationId, step, called, called.ModelCallOf(step.WorkItemName)!, cancellationToken).ConfigureAwait(false);
+                    failed = judged.Failed;
+                    called = judged.State ?? called;
+                }
+                else
+                {
+                    (called, response, failed) = await CallTurnsAsync(start, tenant, agent, issuer, executionId, correlationId, step, called!, cancellationToken).ConfigureAwait(false);
+                }
             }
 
             if (failed is not null || called is null || response is null)

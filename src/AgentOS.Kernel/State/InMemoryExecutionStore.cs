@@ -233,6 +233,26 @@ public sealed class InMemoryExecutionStore : IExecutionStore
                     _idempotency[idemKey] = answer.Idempotency;
                     return new CommitOutcome(CommitOutcomeKind.Committed, answer.Idempotency, answered);
 
+                case RecordQualityVerdictCommit verdictCommit:
+                    if (!_executions.TryGetValue(verdictCommit.ExecutionId, out var judged)
+                        || judged.Tenant != verdictCommit.Tenant
+                        || judged.Revision != verdictCommit.ExpectedRevision
+                        || judged.Phase != ExecutionPhase.Running
+                        || judged.VerdictOf(verdictCommit.Verdict.WorkItemName, verdictCommit.Verdict.Draft, verdictCommit.Verdict.Criterion) is not null)
+                    {
+                        return new CommitOutcome(CommitOutcomeKind.Conflict, null, null);
+                    }
+
+                    var judgedState = judged with
+                    {
+                        Verdicts = (judged.Verdicts ?? []).Append(verdictCommit.Verdict).ToArray(),
+                        Revision = judged.Revision + 1,
+                    };
+                    AppendExecution(judgedState, verdictCommit.Event, judgedState.Revision);
+                    _executions[judgedState.Id] = judgedState;
+                    _idempotency[idemKey] = verdictCommit.Idempotency;
+                    return new CommitOutcome(CommitOutcomeKind.Committed, verdictCommit.Idempotency, judgedState);
+
                 case DefineSpaceCommit define:
                     if (!_executions.TryGetValue(define.ExecutionId, out var defining)
                         || defining.Tenant != define.Tenant

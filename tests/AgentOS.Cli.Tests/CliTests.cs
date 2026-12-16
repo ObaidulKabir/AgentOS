@@ -491,8 +491,9 @@ public class CliTests
             // With no model price both reservations count as spend, so the 80% warning is reached after the last call.
             Assert.Contains("Budget.ThresholdReached", stdout);
             Assert.Contains("Agent.ProfileSwitched", stdout);
-            Assert.Contains("event 15 Execution.Completed", stdout);
-            Assert.DoesNotContain("event 16", stdout);
+            // The passing compose draft is judged once, which adds a verdict event before completion.
+            Assert.Contains("event 16 Execution.Completed", stdout);
+            Assert.DoesNotContain("event 17", stdout);
             Assert.Contains("quality gate 'BriefAcceptance(gather.output)' of work item 'compose' runs only its citation criterion; its other criteria are not run yet", stderr);
             Assert.Contains("has no --profile-offering", stderr);
             Assert.Equal(ExecutionPhase.Completed, (await store.FindExecutionAsync(new ExecutionId("market-brief")))!.Phase);
