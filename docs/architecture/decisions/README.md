@@ -83,6 +83,7 @@ What becomes easier, what becomes harder, and what follow-up work it creates.
 | [0037](0037-autonomy-action-vocabulary-mapping.md) | AOL autonomy and policy verbs map one-to-one onto kernel admission actions; fixes the `call` collision | RT-14 | Proposed |
 | [0038](0038-pluggable-offering-sources.md) | Model offerings come from pluggable sources (ModelLattice, file, later providers) through one local projection; amends ADR-0008 | DM-09 | Accepted |
 | [0039](0039-tool-gateway-and-capability-invocation.md) | Tool calls go through an admitted `InvokeCapability` command and the Tool Gateway, journaled before sending; HTTP first, then MCP | RT-06, RT-07, §9.3 | Accepted; kernel, journal, gateways and tool loop built; CLI wiring pending |
+| [0040](0040-mcp-tool-transport.md) | MCP tools are called through the Tool Gateway over Streamable HTTP, with the same address rules; stdio waits for its own decision | RT-07, §9.3 | Accepted, built |
 
 ### Deliberately not locked
 

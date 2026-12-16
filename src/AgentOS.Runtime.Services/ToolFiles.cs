@@ -24,9 +24,11 @@ public static class ToolFiles
         ArgumentNullException.ThrowIfNull(json);
         ArgumentNullException.ThrowIfNull(environment);
         var tools = Members(json, "tools", "the tools file needs a \"tools\" object");
+        var client = http ?? OpenAiCompatibleInferenceGateway.CreateHttpClient();
 
         var routes = new Dictionary<string, ToolRoute>(StringComparer.Ordinal);
-        var bindings = new Dictionary<string, HttpToolBinding>(StringComparer.Ordinal);
+        var httpBindings = new Dictionary<string, HttpToolBinding>(StringComparer.Ordinal);
+        var mcpBindings = new Dictionary<string, McpToolBinding>(StringComparer.Ordinal);
         var keys = new Dictionary<string, string>(StringComparer.Ordinal);
         foreach (var (name, node) in tools)
         {
@@ -36,12 +38,23 @@ public static class ToolFiles
             }
 
             var effect = Text(entry, "effect") ?? throw new ToolFileException($"tool '{name}' needs \"effect\"");
-            var path = Text(entry, "path") ?? throw new ToolFileException($"tool '{name}' needs \"path\"");
-            var baseUrl = Text(entry, "baseUrl") ?? throw new ToolFileException($"tool '{name}' needs \"baseUrl\"");
             try
             {
-                bindings[name] = new HttpToolBinding(
-                    name, effect, Text(entry, "method") ?? "GET", new Uri(baseUrl), path, Text(entry, "idempotencyHeader"));
+                if (entry["mcp"] is JsonObject server)
+                {
+                    // An MCP tool (ADR-0040): the server's endpoint and the tool's name on that server.
+                    var endpoint = Text(server, "endpoint") ?? throw new ToolFileException($"tool '{name}' needs \"mcp.endpoint\"");
+                    var serverTool = Text(server, "tool") ?? name;
+                    mcpBindings[name] = new McpToolBinding(name, effect, new Uri(endpoint), serverTool);
+                }
+                else
+                {
+                    // An HTTP tool (ADR-0039).
+                    var path = Text(entry, "path") ?? throw new ToolFileException($"tool '{name}' needs \"path\"");
+                    var baseUrl = Text(entry, "baseUrl") ?? throw new ToolFileException($"tool '{name}' needs \"baseUrl\"");
+                    httpBindings[name] = new HttpToolBinding(
+                        name, effect, Text(entry, "method") ?? "GET", new Uri(baseUrl), path, Text(entry, "idempotencyHeader"));
+                }
             }
             catch (Exception ex) when (ex is ArgumentException or UriFormatException)
             {
@@ -68,7 +81,21 @@ public static class ToolFiles
             throw new ToolFileException("the tools file names no tool");
         }
 
-        return new ToolCatalog(routes, new HttpToolGateway(bindings, http ?? OpenAiCompatibleInferenceGateway.CreateHttpClient(), keys));
+        // Each tool goes to the gateway for its kind; a run may mix HTTP and MCP tools.
+        var owners = new Dictionary<string, IToolGateway>(StringComparer.Ordinal);
+        var httpGateway = new HttpToolGateway(httpBindings, client, keys);
+        var mcpGateway = new McpToolGateway(mcpBindings, client, keys);
+        foreach (var name in httpBindings.Keys)
+        {
+            owners[name] = httpGateway;
+        }
+
+        foreach (var name in mcpBindings.Keys)
+        {
+            owners[name] = mcpGateway;
+        }
+
+        return new ToolCatalog(routes, new RoutedToolGateway(owners));
     }
 
     /// <summary>
