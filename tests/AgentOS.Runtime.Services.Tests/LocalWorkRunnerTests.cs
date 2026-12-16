@@ -1150,4 +1150,61 @@ public class LocalWorkRunnerTests
         Assert.NotNull(work);
         return work;
     }
+    [Fact]
+    public async Task MarketBriefFailsWhenAStoredVersionNoLongerMatchesItsHash()
+    {
+        var host = new Principal(new PrincipalId("aos-local"), CommandOrigin.System);
+        var compiled = Deployment.Compile(File.ReadAllText(MarketBriefPath()), new TenantId("local"), host, callers: []);
+        Assert.Null(compiled.Error);
+        var deployment = compiled.Deployment!;
+
+        var gateway = new RecordingGateway();
+        var store = new InMemoryExecutionStore();
+        var runner = new LocalWorkRunner(new AdmissionPipeline(new AlteredStore(store, "gather", "altered afterwards"), deployment.Catalog), gateway);
+        var executionId = new ExecutionId("exec-altered");
+        var result = await runner.RunPlanAsync(
+            deployment.Tenant,
+            deployment.Host,
+            executionId,
+            new CorrelationId("corr"),
+            deployment.PlanWith("pinned-1"),
+            "EU payments");
+
+        Assert.False(result.Completed);
+        Assert.Contains("fails its content hash", result.Failure);
+        Assert.Equal(ExecutionPhase.Failed, result.State!.Phase);
+        // compose's read of gather fails before it makes a model call, so only gather is called.
+        Assert.Equal(["gather"], gateway.Requests.Select(request => request.WorkItemName).ToArray());
+        var events = (await store.ExecutionEventsAsync(executionId)).Select(happened => happened.Type).ToArray();
+        Assert.Contains(EventTypes.ArtifactIntegrityFailed, events);
+        Assert.Equal(EventTypes.ExecutionFailed, events[^1]);
+    }
+
+    /// <summary>Shows one work item's stored content as altered in every state the store returns, leaving its hash as it was (ADR-0041).</summary>
+    private sealed class AlteredStore(IExecutionStore inner, string workItemName, string content) : IExecutionStore
+    {
+        public Task<long> GetEpochAsync(CancellationToken cancellationToken = default) => inner.GetEpochAsync(cancellationToken);
+
+        public async Task<ExecutionState?> FindExecutionAsync(ExecutionId id, CancellationToken cancellationToken = default) =>
+            Altered(await inner.FindExecutionAsync(id, cancellationToken).ConfigureAwait(false));
+
+        public Task<IdempotencyRecord?> FindIdempotencyAsync(TenantId tenant, string idempotencyKey, CancellationToken cancellationToken = default) =>
+            inner.FindIdempotencyAsync(tenant, idempotencyKey, cancellationToken);
+
+        public Task<IReadOnlyList<EventEnvelope>> ExecutionEventsAsync(ExecutionId id, long afterSequence = 0, CancellationToken cancellationToken = default) =>
+            inner.ExecutionEventsAsync(id, afterSequence, cancellationToken);
+
+        public Task<IReadOnlyList<EventEnvelope>> TenantRejectionsAsync(TenantId tenant, CancellationToken cancellationToken = default) =>
+            inner.TenantRejectionsAsync(tenant, cancellationToken);
+
+        public async Task<CommitOutcome> CommitAsync(long expectedEpoch, CommitRequest request, CancellationToken cancellationToken = default)
+        {
+            var outcome = await inner.CommitAsync(expectedEpoch, request, cancellationToken).ConfigureAwait(false);
+            return outcome with { State = Altered(outcome.State) };
+        }
+
+        private ExecutionState? Altered(ExecutionState? state) => state is null
+            ? null
+            : state with { Artifacts = state.Artifacts.Select(artifact => artifact.WorkItemName == workItemName ? artifact with { Content = content } : artifact).ToArray() };
+    }
 }

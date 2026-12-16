@@ -312,6 +312,18 @@ public sealed class AdmissionPipeline
                 })),
                 command.ExpectedRevision ?? throw new InvalidOperationException("State stage requires a revision."),
                 new QualityVerdict(verdict.WorkItemName, verdict.Draft, verdict.Criterion, verdict.Passed, verdict.Factual, verdict.Uncited, verdict.ValidIds)),
+            RecordArtifactIntegrityFailurePayload integrity => new RecordArtifactIntegrityFailureCommit(
+                command.Tenant,
+                command.ExecutionId,
+                record,
+                EventFor(command, EventTypes.ArtifactIntegrityFailed, JsonSerializer.Serialize(new
+                {
+                    workItemName = integrity.WorkItemName,
+                    version = integrity.Version,
+                    expectedHash = integrity.ExpectedHash,
+                    observedHash = integrity.ObservedHash,
+                })),
+                command.ExpectedRevision ?? throw new InvalidOperationException("State stage requires a revision.")),
             DefineSpacePayload define => new DefineSpaceCommit(
                 command.Tenant,
                 command.ExecutionId,
@@ -564,6 +576,14 @@ public sealed class AdmissionPipeline
                 return CheckText(failed.WorkItemName, "work-item-name", "Work item name", MaxNameLength, out problem)
                     && CheckText(failed.OfferingId, "offering-id", "Offering id", MaxNameLength, out problem)
                     && CheckText(failed.Reason, "reason", "Failure reason", MaxReasonLength, out problem);
+            case CommandTypes.RecordArtifactIntegrityFailure when command.Payload is RecordArtifactIntegrityFailurePayload integrity:
+                if (integrity.Version < 1)
+                {
+                    problem = new CheckProblem("version", "A version is counted from 1.");
+                    return false;
+                }
+
+                return CheckText(integrity.WorkItemName, "work-item-name", "Work item name", MaxNameLength, out problem);
             case CommandTypes.RecordQualityVerdict when command.Payload is RecordQualityVerdictPayload verdict:
                 if (verdict.Draft < 1)
                 {
@@ -960,6 +980,66 @@ public sealed class AdmissionPipeline
     }
 
     /// <summary>State rules for the two commands reactions rest on; they need the catalog as well as the execution.</summary>
+    /// <summary>
+    /// State rules for an integrity failure (ADR-0041): the execution runs, the named version is stored, and the claim holds. The
+    /// stored content must hash to the observed hash, and that must differ from the hash the version carries.
+    /// </summary>
+    private static bool TryCheckIntegrity(CommandEnvelope command, ExecutionState? visible, RecordArtifactIntegrityFailurePayload integrity, out CheckProblem problem)
+    {
+        problem = default;
+        if (visible is null)
+        {
+            problem = new CheckProblem("execution-missing", "Execution does not exist.");
+            return false;
+        }
+
+        if (visible.Phase != ExecutionPhase.Running)
+        {
+            problem = new CheckProblem("phase-disallows", "Execution is not running.");
+            return false;
+        }
+
+        if (command.ExpectedRevision is null)
+        {
+            problem = new CheckProblem("revision-required", "This command requires the expected revision.");
+            return false;
+        }
+
+        if (command.ExpectedRevision != visible.Revision)
+        {
+            problem = new CheckProblem("revision-mismatch", "Expected revision does not match the execution.");
+            return false;
+        }
+
+        var stored = visible.Artifacts.FirstOrDefault(artifact => artifact.WorkItemName == integrity.WorkItemName && artifact.Version == integrity.Version);
+        if (stored is null)
+        {
+            problem = new CheckProblem("artifact-missing", "The named version is not published.");
+            return false;
+        }
+
+        if (stored.ContentHash != integrity.ExpectedHash)
+        {
+            problem = new CheckProblem("reference-mismatch", "The expected hash is not the hash the version carries.");
+            return false;
+        }
+
+        var observed = ArtifactHash.Of(stored.Content);
+        if (observed != integrity.ObservedHash)
+        {
+            problem = new CheckProblem("observed-mismatch", "The stored content does not hash to the observed hash.");
+            return false;
+        }
+
+        if (observed == stored.ContentHash)
+        {
+            problem = new CheckProblem("integrity-not-failed", "The stored content hashes to the version's hash, so there is no failure to record.");
+            return false;
+        }
+
+        return true;
+    }
+
     /// <summary>State rules for a verdict (ADR-0031): the execution runs, the draft exists, and no verdict for it under this criterion yet.</summary>
     private static bool TryCheckVerdict(CommandEnvelope command, ExecutionState? visible, RecordQualityVerdictPayload verdict, out CheckProblem problem)
     {
@@ -1073,6 +1153,11 @@ public sealed class AdmissionPipeline
     private bool TryCheckReaction(CommandEnvelope command, ExecutionState? visible, out CheckProblem problem)
     {
         problem = default;
+        if (command.Payload is RecordArtifactIntegrityFailurePayload integrity)
+        {
+            return TryCheckIntegrity(command, visible, integrity, out problem);
+        }
+
         if (command.Payload is RecordQualityVerdictPayload verdict)
         {
             return TryCheckVerdict(command, visible, verdict, out problem);
@@ -1285,6 +1370,7 @@ public sealed class AdmissionPipeline
         CommandTypes.DefineSpace => AdmissionActions.DefineSpace,
         CommandTypes.PostInteraction => AdmissionActions.Message,
         CommandTypes.RecordQualityVerdict => AdmissionActions.PublishArtifact,
+        CommandTypes.RecordArtifactIntegrityFailure => AdmissionActions.FailExecution,
         _ => type,
     };
 

@@ -791,7 +791,7 @@ public class AdmissionPipelineTests
     {
         var changed = new PublishedArtifact("gather", "Brief", "pinned-1", "edited", 1, ArtifactHash.Of("original"));
 
-        Assert.Throws<InvalidOperationException>(() => ArtifactHash.Verify(changed));
+        Assert.Throws<ArtifactIntegrityException>(() => ArtifactHash.Verify(changed));
     }
 
     private static CommandEnvelope Publish(string workItem, string key, int version, string content, long revision) =>

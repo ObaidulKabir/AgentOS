@@ -529,6 +529,58 @@ public class PostgresExecutionStoreTests : IAsyncLifetime
         Assert.Equal(["c1"], verdict.ValidIds);
     }
 
+    [Fact]
+    public async Task AnIntegrityFailureOnAStoredVersionIsRecordedAfterReopening()
+    {
+        var execution = new ExecutionId("exec-integrity");
+        var catalog = new AdmissionCatalog(
+            [Operator.Id],
+            [
+                new Grant(Acme, Operator.Id, AdmissionActions.StartExecution),
+                new Grant(Acme, Operator.Id, AdmissionActions.ModelCall),
+                new Grant(Acme, Operator.Id, AdmissionActions.PublishArtifact),
+                new Grant(Acme, Operator.Id, AdmissionActions.FailExecution),
+            ]);
+        using (var store = new PostgresExecutionStore(ConnectionString))
+        {
+            var pipeline = new AdmissionPipeline(store, catalog);
+            var started = await pipeline.SubmitAsync(Start(execution));
+            var begun = await pipeline.SubmitAsync(ModelCall(execution, "begin", CommandTypes.BeginModelCall, started.State!.Revision,
+                new BeginModelCallPayload("gather", "pinned-1", "model:gather", Turn: 1)));
+            var answered = await pipeline.SubmitAsync(ModelCall(execution, "answer", CommandTypes.CompleteModelCall, begun.State!.Revision,
+                new CompleteModelCallPayload("gather", "pinned-1", "findings [c1].")));
+            var published = await pipeline.SubmitAsync(ModelCall(execution, "publish", CommandTypes.PublishArtifact, answered.State!.Revision,
+                new PublishArtifactPayload("gather", "Findings", "pinned-1", "findings [c1].")));
+            Assert.True(published.Accepted, published.Message);
+        }
+
+        // The stored content is altered behind the store's back, so it no longer hashes to the version's hash.
+        await using (var connection = new Npgsql.NpgsqlConnection(ConnectionString))
+        {
+            await connection.OpenAsync();
+            await using var alter = new Npgsql.NpgsqlCommand(
+                "update kernel.artifact set content = $1 where execution_id = $2 and work_item_name = $3", connection);
+            alter.Parameters.AddWithValue("altered afterwards");
+            alter.Parameters.AddWithValue(execution.Value);
+            alter.Parameters.AddWithValue("gather");
+            Assert.Equal(1, await alter.ExecuteNonQueryAsync());
+        }
+
+        using (var store = new PostgresExecutionStore(ConnectionString))
+        {
+            var pipeline = new AdmissionPipeline(store, catalog);
+            var state = (await store.FindExecutionAsync(execution))!;
+            var recorded = await pipeline.SubmitAsync(ModelCall(execution, "integrity", CommandTypes.RecordArtifactIntegrityFailure, state.Revision,
+                new RecordArtifactIntegrityFailurePayload("gather", 1, ArtifactHash.Of("findings [c1]."), ArtifactHash.Of("altered afterwards"))));
+            Assert.True(recorded.Accepted, recorded.Message);
+        }
+
+        using var reopened = new PostgresExecutionStore(ConnectionString);
+        var events = await reopened.ExecutionEventsAsync(execution);
+        Assert.Single(events, happened => happened.Type == EventTypes.ArtifactIntegrityFailed);
+        Assert.Equal(ExecutionPhase.Running, (await reopened.FindExecutionAsync(execution))!.Phase);
+    }
+
     private static CommandEnvelope ModelCall(ExecutionId execution, string key, string type, long revision, CommandPayload payload) => new(
         new CommandId("cmd-" + key),
         key,

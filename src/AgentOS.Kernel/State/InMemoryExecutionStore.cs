@@ -233,6 +233,21 @@ public sealed class InMemoryExecutionStore : IExecutionStore
                     _idempotency[idemKey] = answer.Idempotency;
                     return new CommitOutcome(CommitOutcomeKind.Committed, answer.Idempotency, answered);
 
+                case RecordArtifactIntegrityFailureCommit integrityCommit:
+                    if (!_executions.TryGetValue(integrityCommit.ExecutionId, out var failingState)
+                        || failingState.Tenant != integrityCommit.Tenant
+                        || failingState.Revision != integrityCommit.ExpectedRevision
+                        || failingState.Phase != ExecutionPhase.Running)
+                    {
+                        return new CommitOutcome(CommitOutcomeKind.Conflict, null, null);
+                    }
+
+                    var recordedState = failingState with { Revision = failingState.Revision + 1 };
+                    AppendExecution(recordedState, integrityCommit.Event, recordedState.Revision);
+                    _executions[recordedState.Id] = recordedState;
+                    _idempotency[idemKey] = integrityCommit.Idempotency;
+                    return new CommitOutcome(CommitOutcomeKind.Committed, integrityCommit.Idempotency, recordedState);
+
                 case RecordQualityVerdictCommit verdictCommit:
                     if (!_executions.TryGetValue(verdictCommit.ExecutionId, out var judged)
                         || judged.Tenant != verdictCommit.Tenant

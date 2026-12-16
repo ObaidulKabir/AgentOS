@@ -141,6 +141,14 @@ public sealed record PostInteractionCommit(
     long ExpectedRevision,
     Interaction Interaction) : CommitRequest(Tenant, ExecutionId, Idempotency, Event);
 
+/// <summary>Records a failed integrity read (ADR-0041). Only the event is appended; the revision advances and nothing else changes.</summary>
+public sealed record RecordArtifactIntegrityFailureCommit(
+    TenantId Tenant,
+    ExecutionId ExecutionId,
+    IdempotencyRecord Idempotency,
+    PendingEvent Event,
+    long ExpectedRevision) : CommitRequest(Tenant, ExecutionId, Idempotency, Event);
+
 public sealed record RecordQualityVerdictCommit(
     TenantId Tenant,
     ExecutionId ExecutionId,
