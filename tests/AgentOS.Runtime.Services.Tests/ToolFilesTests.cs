@@ -56,6 +56,26 @@ public class ToolFilesTests
     }
 
     [Fact]
+    public void AnMcpToolParsesFromTheToolsFileWithItsEffectAndServerName()
+    {
+        const string mcp = """{"tools":{"Index":{"effect":"read.external","mcp":{"endpoint":"https://mcp.example.test/mcp","tool":"search_index"}}}}""";
+
+        var catalog = ToolFiles.ParseTools(mcp, _ => null);
+
+        Assert.Equal("read.external", catalog.Routes["Index"].EffectClass);
+    }
+
+    [Fact]
+    public void AnMcpServerOnAnInsecureAddressIsRefused()
+    {
+        const string mcp = """{"tools":{"Index":{"effect":"read.external","mcp":{"endpoint":"http://mcp.example.test/mcp"}}}}""";
+
+        var problem = Assert.Throws<ToolFileException>(() => ToolFiles.ParseTools(mcp, _ => null));
+
+        Assert.Contains("https", problem.Message, StringComparison.Ordinal);
+    }
+
+    [Fact]
     public void ATurnsFileScriptsEachWorkItemInOrder()
     {
         var scripts = ToolFiles.ParseTurns(Turns);
