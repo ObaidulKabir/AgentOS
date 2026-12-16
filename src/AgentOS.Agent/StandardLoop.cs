@@ -31,6 +31,10 @@ public sealed record ExecutionStart(Principal Issuer, string IdempotencyKey, str
 /// <see cref="Rejection"/> is the admission decision that stopped the run, when a command was
 /// refused; it is null when the run stopped for another reason, such as a failed model call.
 /// </summary>
+/// <summary>
+/// <see cref="ModelCallGaveUp"/> is true when the work item's model call has used up its failed
+/// attempts: it will never answer, so the execution cannot finish.
+/// </summary>
 public sealed record LocalRunResult(
     bool Completed,
     AdmissionResult Start,
@@ -38,7 +42,8 @@ public sealed record LocalRunResult(
     InferenceResponse? Inference,
     string? Failure,
     ExecutionState? State = null,
-    AdmissionResult? Rejection = null);
+    AdmissionResult? Rejection = null,
+    bool ModelCallGaveUp = false);
 
 /// <summary>
 /// The T0 reasoning loop for one work item. It admits a step, journals the model call before
@@ -49,13 +54,19 @@ public sealed record LocalRunResult(
 /// </summary>
 public sealed class StandardLoop
 {
+    /// <summary>How many failed attempts a model call gets before the loop stops trying it.</summary>
+    public const int DefaultMaxFailedAttempts = 3;
+
     private readonly CommandSender _sender;
     private readonly IInferenceGateway _gateway;
+    private readonly int _maxFailedAttempts;
 
-    public StandardLoop(AdmissionPipeline pipeline, IInferenceGateway gateway)
+    public StandardLoop(AdmissionPipeline pipeline, IInferenceGateway gateway, int maxFailedAttempts = DefaultMaxFailedAttempts)
     {
         _sender = new CommandSender(pipeline ?? throw new ArgumentNullException(nameof(pipeline)));
         _gateway = gateway ?? throw new ArgumentNullException(nameof(gateway));
+        ArgumentOutOfRangeException.ThrowIfLessThan(maxFailedAttempts, 1);
+        _maxFailedAttempts = maxFailedAttempts;
     }
 
     /// <summary>Test seam. Runs after the response is journaled and before the artifact is published.</summary>
@@ -215,6 +226,12 @@ public sealed class StandardLoop
             return (state, new InferenceResponse(journal.OfferingId, journal.Content), null);
         }
 
+        // Also after a crash between recording the last failed attempt and failing the execution.
+        if (journal.FailedAttempts >= _maxFailedAttempts)
+        {
+            return (null, null, GaveUp(start, journal, state));
+        }
+
         InferenceResponse inference;
         try
         {
@@ -223,7 +240,23 @@ public sealed class StandardLoop
         }
         catch (InferenceException ex)
         {
-            return (null, null, new LocalRunResult(false, start, null, null, ex.Message));
+            var attempt = journal.FailedAttempts + 1;
+            var recorded = await SubmitAsync(tenant, issuer, executionId, correlationId,
+                commandId: CommandIdFor("model-call-failure-" + attempt, executionId, step.WorkItemName),
+                key: "fail:" + callKey + ":" + attempt,
+                type: CommandTypes.RecordModelCallFailure,
+                revision: state.Revision,
+                payload: new RecordModelCallFailurePayload(step.WorkItemName, step.PinnedOfferingId, attempt, Shorten(ex.Message)),
+                cancellationToken).ConfigureAwait(false);
+            if (!recorded.Accepted || recorded.State is null)
+            {
+                return (null, null, new LocalRunResult(false, start, null, null, ex.Message, Rejection: recorded));
+            }
+
+            var counted = recorded.State.ModelCalls.First(c => c.WorkItemName == step.WorkItemName);
+            return (null, null, counted.FailedAttempts >= _maxFailedAttempts
+                ? GaveUp(start, counted, recorded.State)
+                : new LocalRunResult(false, start, null, null, ex.Message, recorded.State));
         }
 
         if (inference.OfferingId != step.PinnedOfferingId)
@@ -245,6 +278,16 @@ public sealed class StandardLoop
 
         return (completed.State, inference, null);
     }
+
+    private static LocalRunResult GaveUp(AdmissionResult start, ModelCallJournal call, ExecutionState state) =>
+        new(false, start, null, null,
+            Shorten($"The model call for '{call.WorkItemName}' failed {call.FailedAttempts} times on offering '{call.OfferingId}'; the last failure: {call.LastFailure}"),
+            state,
+            ModelCallGaveUp: true);
+
+    /// <summary>Fits a failure into a reason admission accepts.</summary>
+    public static string Shorten(string text) =>
+        text.Length <= AdmissionPipeline.MaxReasonLength ? text : text[..(AdmissionPipeline.MaxReasonLength - 1)] + "…";
 
     private static string CommandIdFor(string action, ExecutionId executionId, string workItemName) =>
         action + "-" + executionId.Value + "-" + workItemName;

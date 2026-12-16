@@ -92,6 +92,16 @@ public sealed record CompleteModelCallCommit(
     string OfferingId,
     string Content) : CommitRequest(Tenant, ExecutionId, Idempotency, Event);
 
+public sealed record RecordModelCallFailureCommit(
+    TenantId Tenant,
+    ExecutionId ExecutionId,
+    IdempotencyRecord Idempotency,
+    PendingEvent Event,
+    long ExpectedRevision,
+    string WorkItemName,
+    int FailedAttempts,
+    string LastFailure) : CommitRequest(Tenant, ExecutionId, Idempotency, Event);
+
 public sealed record BeginStepCommit(
     TenantId Tenant,
     ExecutionId ExecutionId,

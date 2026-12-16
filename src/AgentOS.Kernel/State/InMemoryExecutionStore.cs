@@ -169,6 +169,35 @@ public sealed class InMemoryExecutionStore : IExecutionStore
                     _idempotency[idemKey] = complete.Idempotency;
                     return new CommitOutcome(CommitOutcomeKind.Committed, complete.Idempotency, finished);
 
+                case RecordModelCallFailureCommit failure:
+                    var failingCall = _executions.TryGetValue(failure.ExecutionId, out var failing)
+                        ? failing.ModelCalls.FirstOrDefault(c => c.WorkItemName == failure.WorkItemName)
+                        : null;
+                    if (failing is null
+                        || failing.Tenant != failure.Tenant
+                        || failing.Revision != failure.ExpectedRevision
+                        || failing.Phase != ExecutionPhase.Running
+                        || failingCall is null
+                        || failingCall.Content is not null
+                        || failingCall.FailedAttempts + 1 != failure.FailedAttempts)
+                    {
+                        return new CommitOutcome(CommitOutcomeKind.Conflict, null, null);
+                    }
+
+                    var counted = failing with
+                    {
+                        ModelCalls = failing.ModelCalls
+                            .Select(c => c.WorkItemName == failure.WorkItemName
+                                ? c with { FailedAttempts = failure.FailedAttempts, LastFailure = failure.LastFailure }
+                                : c)
+                            .ToArray(),
+                        Revision = failing.Revision + 1,
+                    };
+                    AppendExecution(counted, failure.Event, counted.Revision);
+                    _executions[counted.Id] = counted;
+                    _idempotency[idemKey] = failure.Idempotency;
+                    return new CommitOutcome(CommitOutcomeKind.Committed, failure.Idempotency, counted);
+
                 case BeginStepCommit beginStep:
                     if (!_executions.TryGetValue(beginStep.ExecutionId, out var stepping)
                         || stepping.Tenant != beginStep.Tenant

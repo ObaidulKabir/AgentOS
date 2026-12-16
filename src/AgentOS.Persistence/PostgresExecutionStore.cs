@@ -26,7 +26,7 @@ public sealed class PostgresExecutionStore : IExecutionStore, IDisposable, IAsyn
 
     /// <summary>
     /// Opens a store, first bringing the kernel schema up to date: <c>0002</c> on an empty
-    /// database, then <c>0003</c> and <c>0004</c> when what they add is missing. A migration
+    /// database, then <c>0003</c>, <c>0004</c> and <c>0005</c> when what they add is missing. A migration
     /// runner replaces this bootstrap later (db/migrations/README.md).
     /// </summary>
     public static async Task<PostgresExecutionStore> OpenAsync(string connectionString, CancellationToken cancellationToken = default)
@@ -48,6 +48,11 @@ public sealed class PostgresExecutionStore : IExecutionStore, IDisposable, IAsyn
             "select 1 from information_schema.columns where table_schema = 'kernel' and table_name = 'execution' and column_name = 'input'";
         if (await ScalarAsync(connection, inputColumn, cancellationToken).ConfigureAwait(false) is null)
             await RunMigrationAsync(connection, "0004_execution_input.sql", cancellationToken).ConfigureAwait(false);
+
+        const string failureColumn =
+            "select 1 from information_schema.columns where table_schema = 'kernel' and table_name = 'model_call' and column_name = 'failed_attempts'";
+        if (await ScalarAsync(connection, failureColumn, cancellationToken).ConfigureAwait(false) is null)
+            await RunMigrationAsync(connection, "0005_model_call_failures.sql", cancellationToken).ConfigureAwait(false);
     }
 
     internal static async Task RecreateSchemaAsync(string connectionString)
@@ -223,6 +228,20 @@ public sealed class PostgresExecutionStore : IExecutionStore, IDisposable, IAsyn
                     complete.Content, complete.ExecutionId.Value, complete.WorkItemName).ConfigureAwait(false);
                 await AdvanceAsync(connection, tx, complete, completing.Phase, completing.Revision + 1, ct).ConfigureAwait(false);
                 return await CommittedAsync(connection, tx, complete, ct).ConfigureAwait(false);
+
+            case RecordModelCallFailureCommit failure:
+                var failing = await LockExecutionAsync(connection, tx, failure.ExecutionId, ct).ConfigureAwait(false);
+                var failingCall = failing?.ModelCalls.FirstOrDefault(c => c.WorkItemName == failure.WorkItemName);
+                if (failing is null || failing.Tenant != failure.Tenant || failing.Revision != failure.ExpectedRevision
+                    || failing.Phase != ExecutionPhase.Running || failingCall is null || failingCall.Content is not null
+                    || failingCall.FailedAttempts + 1 != failure.FailedAttempts)
+                    return new CommitOutcome(CommitOutcomeKind.Conflict, null, null);
+
+                await ExecuteAsync(connection, tx, ct,
+                    "update kernel.model_call set failed_attempts = $1, last_failure = $2 where execution_id = $3 and work_item_name = $4",
+                    failure.FailedAttempts, failure.LastFailure, failure.ExecutionId.Value, failure.WorkItemName).ConfigureAwait(false);
+                await AdvanceAsync(connection, tx, failure, failing.Phase, failing.Revision + 1, ct).ConfigureAwait(false);
+                return await CommittedAsync(connection, tx, failure, ct).ConfigureAwait(false);
 
             case BeginStepCommit beginStep:
                 var stepping = await LockExecutionAsync(connection, tx, beginStep.ExecutionId, ct).ConfigureAwait(false);
@@ -415,7 +434,7 @@ public sealed class PostgresExecutionStore : IExecutionStore, IDisposable, IAsyn
     {
         await using var command = new NpgsqlCommand(
             """
-            select work_item_name, offering_id, idempotency_key, content
+            select work_item_name, offering_id, idempotency_key, content, failed_attempts, last_failure
             from kernel.model_call where execution_id = $1 order by ordinal
             """,
             connection, tx);
@@ -426,7 +445,9 @@ public sealed class PostgresExecutionStore : IExecutionStore, IDisposable, IAsyn
         {
             items.Add(new ModelCallJournal(
                 reader.GetString(0), reader.GetString(1), reader.GetString(2),
-                await reader.IsDBNullAsync(3, ct).ConfigureAwait(false) ? null : reader.GetString(3)));
+                await reader.IsDBNullAsync(3, ct).ConfigureAwait(false) ? null : reader.GetString(3),
+                reader.GetInt32(4),
+                await reader.IsDBNullAsync(5, ct).ConfigureAwait(false) ? null : reader.GetString(5)));
         }
         return items.ToArray();
     }
