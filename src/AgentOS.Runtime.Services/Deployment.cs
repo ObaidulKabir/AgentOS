@@ -148,7 +148,7 @@ public sealed record Deployment(
         var switches = ReactionsOf(application, profiles, warnAt, warnings);
         foreach (var item in plan.Where(item => item.AcceptContract is not null))
         {
-            warnings.Add($"quality gate '{item.AcceptContract}' of work item '{item.WorkItemName}' is not run yet");
+            warnings.Add($"quality gate '{item.AcceptContract}' of work item '{item.WorkItemName}' runs only its citation criterion; its other criteria are not run yet");
         }
 
         return new Deployment(
@@ -230,7 +230,7 @@ public sealed record Deployment(
             item.ArgumentSources,
             reserve,
             profileOfferings?.Where(entry => entry.Key.Agent == item.Assignee)
-                .ToDictionary(entry => entry.Key.Profile, entry => entry.Value, StringComparer.Ordinal), item.AgentUses)).ToArray();
+                .ToDictionary(entry => entry.Key.Profile, entry => entry.Value, StringComparer.Ordinal), item.AgentUses, item.AcceptContract is not null)).ToArray();
     }
 
     private decimal? ShareOfMoneyLimit()

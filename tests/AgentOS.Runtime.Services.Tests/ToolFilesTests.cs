@@ -22,8 +22,8 @@ public class ToolFilesTests
         {"workItems":{
           "gather":[
             {"toolCalls":[{"id":"call-1","name":"Search","arguments":"{\"q\":\"EU payments\"}"}]},
-            {"content":"Findings: two sources."}],
-          "compose":[{"content":"A short brief on EU payments."}]}}
+            {"content":"Two sources report the rules [c1]."}],
+          "compose":[{"content":"EU payments are regulated [c1]."}]}}
         """;
 
     [Fact]
@@ -63,7 +63,7 @@ public class ToolFilesTests
         Assert.Equal(["gather", "compose"], scripts.Keys.ToArray());
         var gather = scripts["gather"].ToArray();
         Assert.Equal("Search", Assert.Single(gather[0].ToolCalls).Name);
-        Assert.Equal("Findings: two sources.", gather[1].Content);
+        Assert.Equal("Two sources report the rules [c1].", gather[1].Content);
     }
 
     [Fact]
@@ -111,7 +111,7 @@ public class ToolFilesTests
 
         Assert.True(result.Completed, result.Failure);
         Assert.Equal(1, searches.Calls);
-        Assert.Equal("A short brief on EU payments.", result.State!.Artifacts.Single(a => a.WorkItemName == "compose").Content);
+        Assert.Equal("EU payments are regulated [c1].", result.State!.Artifacts.Single(a => a.WorkItemName == "compose").Content);
         var call = Assert.Single(result.State.CapabilityCalls!);
         Assert.Equal("Search", call.Capability);
         Assert.Equal(200, call.Status);

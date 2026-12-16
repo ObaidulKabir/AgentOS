@@ -15,7 +15,8 @@ public sealed record WorkStep(
     string ArtifactType,
     string PinnedOfferingId,
     decimal? ReserveUsd = null,
-    IReadOnlyList<string>? Tools = null);
+    IReadOnlyList<string>? Tools = null,
+    bool Gated = false);
 
 /// <summary>
 /// The command that opens the execution. Every run re-sends it with the same key, which the
@@ -155,8 +156,15 @@ public sealed partial class StandardLoop
         {
             var agent = new Principal(new PrincipalId(step.Assignee), CommandOrigin.Agent);
             var (called, response, failed) = step.Tools is { Count: > 0 }
-                ? await CallTurnsAsync(start, tenant, agent, executionId, correlationId, step, state, cancellationToken).ConfigureAwait(false)
+                ? await CallTurnsAsync(start, tenant, agent, issuer, executionId, correlationId, step, state, cancellationToken).ConfigureAwait(false)
                 : await CallModelAsync(start, tenant, agent, executionId, correlationId, step, state, cancellationToken).ConfigureAwait(false);
+            // A gated draft that fails the citation check is revised on the turn path, which reads the journal (ADR-0032).
+            if (failed is null && called is not null && response is not null && step.Gated && step.Tools is not { Count: > 0 }
+                && !CitationCheck.Evaluate(response.Content, step.InputText).Passed)
+            {
+                (called, response, failed) = await CallTurnsAsync(start, tenant, agent, issuer, executionId, correlationId, step, called!, cancellationToken).ConfigureAwait(false);
+            }
+
             if (failed is not null || called is null || response is null)
             {
                 return failed ?? new LocalRunResult(false, start, null, null, "The model call did not finish.");

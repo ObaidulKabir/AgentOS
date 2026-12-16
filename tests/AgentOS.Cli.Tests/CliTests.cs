@@ -464,10 +464,10 @@ public class CliTests
     }
 
     [Fact]
-    public async Task RunLocal_MarketBriefRunsWithoutAQualityGate()
+    public async Task RunLocal_MarketBriefRunsItsCitationGate()
     {
         var recording = Path.Combine(Path.GetTempPath(), $"aos-cli-test-rec-{Guid.NewGuid():N}.txt");
-        File.WriteAllText(recording, "cited findings");
+        File.WriteAllText(recording, "cited findings [c1].");
         var store = new InMemoryExecutionStore();
         try
         {
@@ -493,7 +493,7 @@ public class CliTests
             Assert.Contains("Agent.ProfileSwitched", stdout);
             Assert.Contains("event 14 Execution.Completed", stdout);
             Assert.DoesNotContain("event 15", stdout);
-            Assert.Contains("quality gate 'BriefAcceptance(gather.output)' of work item 'compose' is not run yet", stderr);
+            Assert.Contains("quality gate 'BriefAcceptance(gather.output)' of work item 'compose' runs only its citation criterion; its other criteria are not run yet", stderr);
             Assert.Contains("has no --profile-offering", stderr);
             Assert.Equal(ExecutionPhase.Completed, (await store.FindExecutionAsync(new ExecutionId("market-brief")))!.Phase);
         }

@@ -275,10 +275,10 @@ public class LocalWorkRunnerTests
         Assert.Equal(["gather", "compose"], gateway.Requests.Select(r => r.WorkItemName).ToArray());
         Assert.Equal("a topic", gateway.Requests[0].InputText);
         Assert.Equal("You gather findings.", gateway.Requests[0].Instruction);
-        Assert.Equal("out:gather", gateway.Requests[1].InputText);
+        Assert.Equal("out:gather [c1].", gateway.Requests[1].InputText);
         Assert.Equal("You write the brief.", gateway.Requests[1].Instruction);
-        Assert.Equal("out:gather", (await store.FindExecutionAsync(executionId))!.Artifacts.Single(a => a.WorkItemName == "gather").Content);
-        Assert.Equal("out:compose", (await store.FindExecutionAsync(executionId))!.Artifacts.Single(a => a.WorkItemName == "compose").Content);
+        Assert.Equal("out:gather [c1].", (await store.FindExecutionAsync(executionId))!.Artifacts.Single(a => a.WorkItemName == "gather").Content);
+        Assert.Equal("out:compose [c1].", (await store.FindExecutionAsync(executionId))!.Artifacts.Single(a => a.WorkItemName == "compose").Content);
         var events = await store.ExecutionEventsAsync(executionId);
         Assert.Equal(12, events.Count);
         Assert.Equal(EventTypes.ExecutionCompleted, events[^1].Type);
@@ -314,7 +314,7 @@ public class LocalWorkRunnerTests
         Assert.Equal(["gather", "compose"], gateway.Requests.Select(request => request.WorkItemName).ToArray());
         Assert.Equal("EU payments", gateway.Requests[0].InputText);
         Assert.Contains("You research a market topic", gateway.Requests[0].Instruction);
-        Assert.Equal("out:gather", gateway.Requests[1].InputText);
+        Assert.Equal("out:gather [c1].", gateway.Requests[1].InputText);
         Assert.Contains("You write a concise market brief", gateway.Requests[1].Instruction);
         Assert.Equal(
             [
@@ -499,7 +499,7 @@ public class LocalWorkRunnerTests
         {
             var cost = _offerings.Count == 0 ? firstCost : 0.10m;
             _offerings.Add(request.OfferingId);
-            return Task.FromResult(new InferenceResponse(request.OfferingId, "out:" + request.WorkItemName, cost));
+            return Task.FromResult(new InferenceResponse(request.OfferingId, "out:" + request.WorkItemName + (request.WorkItemName is "gather" or "compose" ? " [c1]." : ""), cost));
         }
     }
 
@@ -962,7 +962,7 @@ public class LocalWorkRunnerTests
         public Task<InferenceResponse> CompleteAsync(InferenceRequest request, CancellationToken cancellationToken = default) =>
             request.WorkItemName == failFor
                 ? Task.FromException<InferenceResponse>(new InferenceException("The provider did not answer."))
-                : Task.FromResult(new InferenceResponse(request.OfferingId, "out:" + request.WorkItemName));
+                : Task.FromResult(new InferenceResponse(request.OfferingId, "out:" + request.WorkItemName + (request.WorkItemName is "gather" or "compose" ? " [c1]." : "")));
     }
 
     private static CommandEnvelope Command(ExecutionId executionId, string key, string type, long? revision, CommandPayload payload) => new(
@@ -1049,7 +1049,7 @@ public class LocalWorkRunnerTests
         public Task<InferenceResponse> CompleteAsync(InferenceRequest request, CancellationToken cancellationToken = default) =>
             Interlocked.Increment(ref _calls) <= failures
                 ? Task.FromException<InferenceResponse>(new InferenceException("provider is down"))
-                : Task.FromResult(new InferenceResponse(request.OfferingId, "out:" + request.WorkItemName));
+                : Task.FromResult(new InferenceResponse(request.OfferingId, "out:" + request.WorkItemName + (request.WorkItemName is "gather" or "compose" ? " [c1]." : "")));
     }
 
     private sealed class RecordingGateway : IInferenceGateway
@@ -1075,7 +1075,7 @@ public class LocalWorkRunnerTests
                 _requests.Add(request);
             }
 
-            return Task.FromResult(new InferenceResponse(request.OfferingId, "out:" + request.WorkItemName));
+            return Task.FromResult(new InferenceResponse(request.OfferingId, "out:" + request.WorkItemName + (request.WorkItemName is "gather" or "compose" ? " [c1]." : "")));
         }
     }
 
@@ -1126,7 +1126,7 @@ public class LocalWorkRunnerTests
                 _inFlight--;
             }
 
-            return new InferenceResponse(request.OfferingId, "out:" + request.WorkItemName);
+            return new InferenceResponse(request.OfferingId, "out:" + request.WorkItemName + (request.WorkItemName is "gather" or "compose" ? " [c1]." : ""));
         }
     }
 
