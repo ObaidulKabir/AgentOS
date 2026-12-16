@@ -248,7 +248,7 @@ public sealed class AdmissionPipeline
                     idempotencyKey = begin.IdempotencyKey,
                 })),
                 command.ExpectedRevision ?? throw new InvalidOperationException("State stage requires a revision."),
-                new ModelCallJournal(begin.WorkItemName, begin.OfferingId, begin.IdempotencyKey, Content: null, ReservedUsd: begin.ReserveUsd, Turn: begin.Turn, Inputs: begin.Inputs)),
+                new ModelCallJournal(begin.WorkItemName, begin.OfferingId, begin.IdempotencyKey, Content: null, ReservedUsd: begin.ReserveUsd, Turn: begin.Turn, Inputs: begin.Inputs, Reads: begin.Reads)),
             CompleteModelCallPayload done => new CompleteModelCallCommit(
                 command.Tenant,
                 command.ExecutionId,
@@ -750,6 +750,10 @@ public sealed class AdmissionPipeline
                 return false;
             case BeginModelCallPayload begin when visible.ModelCallOf(begin.WorkItemName) is { Content: null }:
                 problem = new CheckProblem("model-call-open", "The previous model call has no recorded response yet.");
+                return false;
+            case BeginModelCallPayload begin when begin.Reads?.Any(read => visible.Interactions?.Any(interaction =>
+                interaction.Space == read.Space && interaction.Sequence == read.Sequence && interaction.Recipient == command.Issuer.Id.Value) != true) == true:
+                problem = new CheckProblem("read-mismatch", "A model call may read only messages addressed to its agent that exist in the space.");
                 return false;
             case BeginModelCallPayload begin when begin.Inputs?.Any(input => !visible.Artifacts.Any(a => a.WorkItemName == input.WorkItemName
                 && a.Version == input.Version && a.ContentHash == input.ContentHash)) == true:

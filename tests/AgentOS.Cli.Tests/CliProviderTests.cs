@@ -26,7 +26,7 @@ public class CliProviderTests
 
             Assert.True(exitCode == 0, stderr);
             Assert.Equal(2, stdout.Split("answer from local-model").Length - 1);
-            Assert.Contains("event 14 Execution.Completed", stdout);
+            Assert.Contains("event 15 Execution.Completed", stdout);
             Assert.Equal(ExecutionPhase.Completed, (await store.FindExecutionAsync(new ExecutionId("via-provider")))!.Phase);
             Assert.Equal(2, provider.Requests.Count);
             Assert.All(provider.Requests, request => Assert.Equal("Bearer sk-local-test", request.Authorization));

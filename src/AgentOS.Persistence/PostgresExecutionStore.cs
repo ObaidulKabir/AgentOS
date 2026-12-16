@@ -82,6 +82,11 @@ public sealed class PostgresExecutionStore : IExecutionStore, IDisposable, IAsyn
         if (await ScalarAsync(connection, "select to_regclass('kernel.interaction')::text", cancellationToken).ConfigureAwait(false) is not string)
             await RunMigrationAsync(connection, "0013_directed_space.sql", cancellationToken).ConfigureAwait(false);
 
+        const string readsColumn =
+            "select 1 from information_schema.columns where table_schema = 'kernel' and table_name = 'model_call' and column_name = 'reads'";
+        if (await ScalarAsync(connection, readsColumn, cancellationToken).ConfigureAwait(false) is null)
+            await RunMigrationAsync(connection, "0014_model_call_reads.sql", cancellationToken).ConfigureAwait(false);
+
         const string failureColumn =
             "select 1 from information_schema.columns where table_schema = 'kernel' and table_name = 'model_call' and column_name = 'failed_attempts'";
         if (await ScalarAsync(connection, failureColumn, cancellationToken).ConfigureAwait(false) is null)
@@ -349,11 +354,12 @@ public sealed class PostgresExecutionStore : IExecutionStore, IDisposable, IAsyn
 
                 await ExecuteAsync(connection, tx, ct,
                     """
-                    insert into kernel.model_call (execution_id, ordinal, work_item_name, offering_id, idempotency_key, content, reserved_usd, turn, inputs)
-                    values ($1, $2, $3, $4, $5, $6, $7, $8, $9)
+                    insert into kernel.model_call (execution_id, ordinal, work_item_name, offering_id, idempotency_key, content, reserved_usd, turn, inputs, reads)
+                    values ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10)
                     """,
                     begin.ExecutionId.Value, beginning.ModelCalls.Count + 1, begin.Call.WorkItemName, begin.Call.OfferingId, begin.Call.IdempotencyKey, begin.Call.Content, begin.Call.ReservedUsd, begin.Call.Turn,
-                    begin.Call.Inputs is { Count: > 0 } inputs ? JsonSerializer.Serialize(inputs) : null).ConfigureAwait(false);
+                    begin.Call.Inputs is { Count: > 0 } inputs ? JsonSerializer.Serialize(inputs) : null,
+                    begin.Call.Reads is { Count: > 0 } reads ? JsonSerializer.Serialize(reads) : null).ConfigureAwait(false);
                 await AdvanceAsync(connection, tx, begin, beginning.Phase, beginning.Revision + 1, ct).ConfigureAwait(false);
                 return await CommittedAsync(connection, tx, begin, ct).ConfigureAwait(false);
 
@@ -673,7 +679,7 @@ public sealed class PostgresExecutionStore : IExecutionStore, IDisposable, IAsyn
     {
         await using var command = new NpgsqlCommand(
             """
-            select work_item_name, offering_id, idempotency_key, content, failed_attempts, last_failure, reserved_usd, actual_usd, turn, tool_requests, inputs
+            select work_item_name, offering_id, idempotency_key, content, failed_attempts, last_failure, reserved_usd, actual_usd, turn, tool_requests, inputs, reads
             from kernel.model_call where execution_id = $1 order by ordinal
             """,
             connection, tx);
@@ -691,7 +697,8 @@ public sealed class PostgresExecutionStore : IExecutionStore, IDisposable, IAsyn
                 await reader.IsDBNullAsync(7, ct).ConfigureAwait(false) ? null : reader.GetDecimal(7),
                 reader.GetInt32(8),
                 await reader.IsDBNullAsync(9, ct).ConfigureAwait(false) ? null : ToolRequestsOf(reader.GetString(9)),
-                await reader.IsDBNullAsync(10, ct).ConfigureAwait(false) ? null : JsonSerializer.Deserialize<ArtifactReference[]>(reader.GetString(10))));
+                await reader.IsDBNullAsync(10, ct).ConfigureAwait(false) ? null : JsonSerializer.Deserialize<ArtifactReference[]>(reader.GetString(10)),
+                await reader.IsDBNullAsync(11, ct).ConfigureAwait(false) ? null : JsonSerializer.Deserialize<InteractionReference[]>(reader.GetString(11))));
         }
         return items.ToArray();
     }

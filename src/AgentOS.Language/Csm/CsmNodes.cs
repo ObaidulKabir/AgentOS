@@ -88,10 +88,13 @@ public sealed record CsmInput(string Name, CsmTypeRef Type, string? DefaultValue
 public sealed record CsmBudgetLimit(string Dimension, string LimitSource, bool IsUpperBound);
 public sealed record CsmRequires(string Kind, string Name, CsmTypeRef? Type);
 
+/// <summary>A collaboration space declared by the application: its pattern and the agents that are its members (ADR-0042).</summary>
+public sealed record CsmSpace(string Name, string Pattern, IReadOnlyList<string> Members);
+
 public sealed record ApplicationVersionCsm(
     string Id, string Name, IReadOnlyList<CsmInput> Inputs, IReadOnlyList<CsmBudgetLimit> BudgetLimits,
     IReadOnlyList<CsmObjective> Objectives, IReadOnlyList<CsmReaction> Reactions, IReadOnlyList<CsmPolicy> Policies,
-    IReadOnlyList<CsmRequires> Requires, string? BudgetWarnAtSource = null)
+    IReadOnlyList<CsmRequires> Requires, string? BudgetWarnAtSource = null, IReadOnlyList<CsmSpace>? Spaces = null)
     : CsmNode(Id, "application", Name);
 
 /// <summary>The compiled result of one module: every CSM node it declares, keyed by stable id.</summary>

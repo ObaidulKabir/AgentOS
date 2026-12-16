@@ -49,6 +49,7 @@ agent Researcher {
     allow call
     allow publish
     allow tools
+    allow message Writer
     allow spend <= 2 USD per assignment
     deny delegate
   }

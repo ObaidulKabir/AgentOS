@@ -17,7 +17,8 @@ public sealed record WorkStep(
     decimal? ReserveUsd = null,
     IReadOnlyList<string>? Tools = null,
     bool Gated = false,
-    IReadOnlyList<ArtifactReference>? Inputs = null);
+    IReadOnlyList<ArtifactReference>? Inputs = null,
+    string? Space = null);
 
 /// <summary>
 /// The command that opens the execution. Every run re-sends it with the same key, which the
@@ -156,7 +157,7 @@ public sealed partial class StandardLoop
         else
         {
             var agent = new Principal(new PrincipalId(step.Assignee), CommandOrigin.Agent);
-            var (called, response, failed) = step.Tools is { Count: > 0 }
+            var (called, response, failed) = step.Tools is { Count: > 0 } || step.Space is not null
                 ? await CallTurnsAsync(start, tenant, agent, issuer, executionId, correlationId, step, state, cancellationToken).ConfigureAwait(false)
                 : await CallModelAsync(start, tenant, agent, executionId, correlationId, step, state, cancellationToken).ConfigureAwait(false);
             // A gated draft that fails the citation check is revised on the turn path, which reads the journal (ADR-0032).
@@ -221,7 +222,7 @@ public sealed partial class StandardLoop
                 key: "begin:" + callKey,
                 type: CommandTypes.BeginModelCall,
                 revision: state.Revision,
-                payload: new BeginModelCallPayload(step.WorkItemName, step.PinnedOfferingId, callKey, step.ReserveUsd, Inputs: step.Inputs),
+                payload: new BeginModelCallPayload(step.WorkItemName, step.PinnedOfferingId, callKey, step.ReserveUsd, Inputs: step.Inputs, Reads: ReadsOf(step, state)),
                 cancellationToken).ConfigureAwait(false);
             if (!begun.Accepted || begun.State is null)
             {
@@ -252,7 +253,7 @@ public sealed partial class StandardLoop
         try
         {
             inference = await _gateway.CompleteAsync(new InferenceRequest(
-                step.PinnedOfferingId, step.WorkItemName, step.Instruction, step.InputText, journal.IdempotencyKey), cancellationToken).ConfigureAwait(false);
+                step.PinnedOfferingId, step.WorkItemName, step.Instruction, InputOf(step, state), journal.IdempotencyKey), cancellationToken).ConfigureAwait(false);
         }
         catch (InferenceException ex)
         {

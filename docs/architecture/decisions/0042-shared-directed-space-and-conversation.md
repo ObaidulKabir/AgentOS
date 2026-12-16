@@ -57,11 +57,19 @@ This record decides the first runtime slice: how a space exists, how an interact
 - The autonomy verb `message <Recipient>` is enforced. The runtime's rules for other recipients are unchanged.
 - Tests: 8 kernel tests and 1 PostgreSQL test. The kernel suite passes 70 of 70, the database suite 19 of 19, and the runtime suite 79 of 79.
 
+### Also built (runtime)
+
+- **The language.** A `space` declaration is lowered into the compiled model. The deployment exposes the application's spaces, and a run defines each one once, after it starts.
+- **Posting from model output.** A step in a space is offered a built-in `post` tool with `to` and `content` arguments. The model's request is journaled as a tool call, and the message is admitted as a `PostInteraction`. A refusal goes back to the model as an answer, not as a failure of the step.
+- **Delivery and reads.** A step's input carries the messages addressed to its agent that no earlier call has read, quoted as data. The first model call pins them, and each call records the messages it read (migration `0014_model_call_reads.sql`).
+- **The sample.** Market Brief's Researcher may message the Writer.
+- **Tests.** Runtime: an end-to-end run in which the researcher posts and the writer reads the message. CLI: the Market Brief run now also defines its space, so the completion event is event 15.
+
 ### Not built
 
-- **The language.** An AOL `space` declaration is not compiled into the model, so an application cannot define a space yet.
-- **Posting from model output.** An agent cannot post a message from its own steps.
-- **Delivery.** Unread messages are not placed in a step's input, and the reads are not recorded on model calls.
+- **Live model posting.** The posting path is tested with scripted turns, not with a real model choosing to post.
+- **Other interaction kinds.** Requests, proposals, votes, decisions and handoffs are not supported.
+- **Interleaved conversation order.** The log is ordered within each space, not across spaces.
 
 ## Open questions for review
 

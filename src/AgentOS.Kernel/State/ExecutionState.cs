@@ -37,7 +37,7 @@ public static class ArtifactHash
 public sealed record ModelCallJournal(
     string WorkItemName, string OfferingId, string IdempotencyKey, string? Content, int FailedAttempts = 0, string? LastFailure = null,
     decimal? ReservedUsd = null, decimal? ActualUsd = null, int Turn = 1, IReadOnlyList<ModelToolRequest>? ToolRequests = null,
-    IReadOnlyList<ArtifactReference>? Inputs = null);
+    IReadOnlyList<ArtifactReference>? Inputs = null, IReadOnlyList<InteractionReference>? Reads = null);
 
 /// <summary>
 /// A capability (tool) call for one work item. <see cref="Status"/> and <see cref="Body"/> are null until the

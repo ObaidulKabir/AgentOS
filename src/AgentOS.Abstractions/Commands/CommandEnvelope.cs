@@ -86,10 +86,13 @@ public sealed record PublishArtifactPayload(string WorkItemName, string Artifact
 /// </summary>
 public sealed record BeginModelCallPayload(
     string WorkItemName, string OfferingId, string IdempotencyKey, decimal? ReserveUsd = null, int Turn = 1,
-    IReadOnlyList<ArtifactReference>? Inputs = null) : CommandPayload;
+    IReadOnlyList<ArtifactReference>? Inputs = null, IReadOnlyList<InteractionReference>? Reads = null) : CommandPayload;
 
 /// <summary>A reference to one artifact version a model call reads (ADR-0041). The hash must match the published version.</summary>
 public sealed record ArtifactReference(string WorkItemName, int Version, string ContentHash);
+
+/// <summary>One interaction a model call read: its space and its sequence number within that space (ADR-0042).</summary>
+public sealed record InteractionReference(string Space, int Sequence);
 
 /// <summary>
 /// Records that an attempt at a journaled model call failed, so the count of failed attempts
