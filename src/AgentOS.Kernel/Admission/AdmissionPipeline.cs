@@ -31,6 +31,9 @@ public sealed class AdmissionPipeline
         _ids = ids ?? new GuidEventIdGenerator();
     }
 
+    /// <summary>Lets a runtime ask before sending <see cref="CommandTypes.RecordBudgetThreshold"/>; admission still checks.</summary>
+    public bool ThresholdCrossed(ExecutionState state) => _catalog.ThresholdCrossed(state);
+
     public async Task<AdmissionResult> SubmitAsync(CommandEnvelope command, CancellationToken cancellationToken = default)
     {
         ArgumentNullException.ThrowIfNull(command);
@@ -77,7 +80,7 @@ public sealed class AdmissionPipeline
         // Start still fails later as "already exists", and the message does not name the owner.
         var row = await _store.FindExecutionAsync(command.ExecutionId, cancellationToken).ConfigureAwait(false);
         var visible = row is not null && row.Tenant == command.Tenant ? row : null;
-        if (!TryCheckState(command, row, visible, out var stateProblem))
+        if (!TryCheckState(command, row, visible, out var stateProblem) || !TryCheckReaction(command, visible, out stateProblem))
         {
             if (stateProblem.Rule == "revision-mismatch")
             {
@@ -317,6 +320,23 @@ public sealed class AdmissionPipeline
                 EventFor(command, EventTypes.ExecutionCompleted, "{}"),
                 ExecutionPhase.Completed,
                 command.ExpectedRevision ?? throw new InvalidOperationException("State stage requires a revision.")),
+            RecordBudgetThresholdPayload => new BudgetThresholdCommit(
+                command.Tenant,
+                command.ExecutionId,
+                record,
+                EventFor(command, EventTypes.BudgetThresholdReached, JsonSerializer.Serialize(new { scope = "execution" })),
+                command.ExpectedRevision ?? throw new InvalidOperationException("State stage requires a revision.")),
+            SwitchAgentProfilePayload switched => new SwitchAgentProfileCommit(
+                command.Tenant,
+                command.ExecutionId,
+                record,
+                EventFor(command, EventTypes.AgentProfileSwitched, JsonSerializer.Serialize(new
+                {
+                    agentName = switched.AgentName,
+                    profile = switched.Profile,
+                })),
+                command.ExpectedRevision ?? throw new InvalidOperationException("State stage requires a revision."),
+                new AgentProfileSelection(switched.AgentName, switched.Profile)),
             FailExecutionPayload fail => new ApplyTransitionCommit(
                 command.Tenant,
                 command.ExecutionId,
@@ -470,6 +490,12 @@ public sealed class AdmissionPipeline
                 return true;
             case CommandTypes.FailExecution when command.Payload is FailExecutionPayload fail:
                 return CheckText(fail.Reason, "reason", "Failure reason", MaxReasonLength, out problem);
+            case CommandTypes.RecordBudgetThreshold when command.Payload is RecordBudgetThresholdPayload:
+                problem = default;
+                return true;
+            case CommandTypes.SwitchAgentProfile when command.Payload is SwitchAgentProfilePayload switched:
+                return CheckText(switched.AgentName, "agent-name", "Agent name", MaxNameLength, out problem)
+                    && CheckText(switched.Profile, "profile", "Profile", MaxNameLength, out problem);
             case CommandTypes.PublishArtifact when command.Payload is PublishArtifactPayload publish:
                 return CheckText(publish.WorkItemName, "work-item-name", "Work item name", MaxNameLength, out problem)
                     && CheckText(publish.ArtifactType, "artifact-type", "Artifact type", MaxNameLength, out problem)
@@ -485,6 +511,8 @@ public sealed class AdmissionPipeline
             case CommandTypes.PublishArtifact:
             case CommandTypes.CompleteExecution:
             case CommandTypes.FailExecution:
+            case CommandTypes.RecordBudgetThreshold:
+            case CommandTypes.SwitchAgentProfile:
                 problem = new CheckProblem("payload-type-mismatch", "Payload does not match the command type.");
                 return false;
             default:
@@ -686,6 +714,53 @@ public sealed class AdmissionPipeline
         }
     }
 
+    /// <summary>State rules for the two commands reactions rest on; they need the catalog as well as the execution.</summary>
+    private bool TryCheckReaction(CommandEnvelope command, ExecutionState? visible, out CheckProblem problem)
+    {
+        problem = default;
+        if (command.Payload is not (RecordBudgetThresholdPayload or SwitchAgentProfilePayload))
+        {
+            return true;
+        }
+
+        if (visible is null)
+        {
+            problem = new CheckProblem("execution-missing", "Execution does not exist.");
+        }
+        else if (visible.Phase != ExecutionPhase.Running)
+        {
+            problem = new CheckProblem("phase-disallows", "Execution is not running.");
+        }
+        else if (command.ExpectedRevision != visible.Revision)
+        {
+            problem = new CheckProblem("revision-mismatch", "Expected revision does not match the execution.");
+        }
+        else if (command.Payload is RecordBudgetThresholdPayload)
+        {
+            if (visible.BudgetThresholdReached)
+            {
+                problem = new CheckProblem("threshold-recorded", "The budget threshold is already recorded.");
+            }
+            else if (!_catalog.ThresholdCrossed(visible))
+            {
+                problem = new CheckProblem("threshold-not-reached", "Spend has not reached the budget threshold.");
+            }
+        }
+        else if (command.Payload is SwitchAgentProfilePayload switched)
+        {
+            if (!_catalog.Declares(switched.AgentName, switched.Profile))
+            {
+                problem = new CheckProblem("profile-unknown", "The agent declares no profile with that name.");
+            }
+            else if (visible.ProfileOf(switched.AgentName) == switched.Profile)
+            {
+                problem = new CheckProblem("profile-unchanged", "The agent already uses that profile.");
+            }
+        }
+
+        return problem.Rule is null;
+    }
+
     private async Task<AdmissionResult> RejectAsync(
         long epoch,
         CommandEnvelope command,
@@ -825,6 +900,8 @@ public sealed class AdmissionPipeline
         CommandTypes.CompleteStep => AdmissionActions.RecordStep,
         CommandTypes.CompleteExecution => AdmissionActions.CompleteExecution,
         CommandTypes.FailExecution => AdmissionActions.FailExecution,
+        CommandTypes.RecordBudgetThreshold => AdmissionActions.RecordBudget,
+        CommandTypes.SwitchAgentProfile => AdmissionActions.SwitchProfile,
         _ => type,
     };
 

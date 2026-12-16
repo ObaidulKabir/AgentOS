@@ -251,6 +251,43 @@ public class PostgresExecutionStoreTests : IAsyncLifetime
         Assert.Equal(0.25m, Assert.Single((await upgraded.FindExecutionAsync(execution))!.ModelCalls).ReservedUsd);
     }
 
+    [Fact]
+    public async Task TheThresholdAndProfileSwitchSurviveReopening()
+    {
+        var execution = new ExecutionId("exec-reaction");
+        using (var store = new PostgresExecutionStore(ConnectionString))
+        {
+            var pipeline = new AdmissionPipeline(store, new AdmissionCatalog(
+                [Operator.Id],
+                [
+                    new Grant(Acme, Operator.Id, AdmissionActions.StartExecution),
+                    new Grant(Acme, Operator.Id, AdmissionActions.ModelCall),
+                    new Grant(Acme, Operator.Id, AdmissionActions.RecordBudget),
+                    new Grant(Acme, Operator.Id, AdmissionActions.SwitchProfile),
+                ],
+                money: [new MoneyBudgetRule(1m)],
+                warnAt: 0.8m,
+                profiles: [new DeclaredProfile("Writer", "fast")]));
+            var started = await pipeline.SubmitAsync(Start(execution));
+            var early = await pipeline.SubmitAsync(ModelCall(
+                execution, "early", CommandTypes.RecordBudgetThreshold, started.State!.Revision, new RecordBudgetThresholdPayload()));
+            Assert.Equal("threshold-not-reached", early.Rule);
+            var begun = await pipeline.SubmitAsync(ModelCall(
+                execution, "begin", CommandTypes.BeginModelCall, early.State!.Revision, new BeginModelCallPayload("compose", "pinned-1", "model:compose", 0.90m)));
+            var warned = await pipeline.SubmitAsync(ModelCall(
+                execution, "warn", CommandTypes.RecordBudgetThreshold, begun.State!.Revision, new RecordBudgetThresholdPayload()));
+            Assert.True(warned.Accepted, warned.Message);
+            var switched = await pipeline.SubmitAsync(ModelCall(
+                execution, "switch", CommandTypes.SwitchAgentProfile, warned.State!.Revision, new SwitchAgentProfilePayload("Writer", "fast")));
+            Assert.True(switched.Accepted, switched.Message);
+        }
+
+        using var reopened = new PostgresExecutionStore(ConnectionString);
+        var state = (await reopened.FindExecutionAsync(execution))!;
+        Assert.True(state.BudgetThresholdReached);
+        Assert.Equal("fast", state.ProfileOf("Writer"));
+    }
+
     private static CommandEnvelope ModelCall(ExecutionId execution, string key, string type, long revision, CommandPayload payload) => new(
         new CommandId("cmd-" + key),
         key,

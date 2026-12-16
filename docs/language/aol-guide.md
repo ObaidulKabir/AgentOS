@@ -246,19 +246,21 @@ application MarketOnce {
 
 `gather` runs, then `compose`. Both calls use the one pinned recording, so both artifacts are that recorded text. The second call's input is the first artifact. Each item adds its own step, model call, and artifact to the trace.
 
-The reference application is [`samples/MarketBrief/MarketBrief.aol`](../../samples/MarketBrief/MarketBrief.aol). Researcher and Writer allow `call` and `publish`, the two commands this run issues for an agent. `allow spend <= 2 USD per assignment` and `allow message Researcher` name a narrower action, so each stays out of the catalog. `accept BriefAcceptance` and `on Budget.ThresholdReached` remain declarations. With the same `pinned.txt`, the command is:
+The reference application is [`samples/MarketBrief/MarketBrief.aol`](../../samples/MarketBrief/MarketBrief.aol). Researcher and Writer allow `call` and `publish`, the two commands this run issues for an agent. `allow spend <= 2 USD per assignment` and `allow message Researcher` name a narrower action, so each stays out of the catalog. `accept BriefAcceptance` remains a declaration. `on Budget.ThresholdReached` runs, as described below. With the same `pinned.txt`, the command is:
 
 ```text
 dotnet run --project src/AgentOS.Cli -- run --local samples/MarketBrief/MarketBrief.aol --offering pinned-1 --input "EU payments" --recording pinned.txt --execution market-brief
 ```
 
-The wall-time limit is reported on the error stream. The money limit is enforced: each planned call reserves an equal share of it before the call is sent, and a call is refused when its share no longer fits. After the call, its real cost replaces the reservation when the provider connection gives a price (see [Call a real model](#call-a-real-model)); otherwise the reservation counts as the cost. A call that costs more than was left keeps its response, and the next call is refused. The per-agent `spend` rules are not enforced yet.
+The wall-time limit and the quality gate that is not run are reported on the error stream. The money limit is enforced: each planned call reserves an equal share of it before the call is sent, and a call is refused when its share no longer fits. After the call, its real cost replaces the reservation when the provider connection gives a price (see [Call a real model](#call-a-real-model)); otherwise the reservation counts as the cost. A call that costs more than was left keeps its response, and the next call is refused. The per-agent `spend` rules are not enforced yet.
+
+`warn at 80%` raises `Budget.ThresholdReached` once, after the work item during which money (spent plus reserved) or model calls reached that share of the limit. A reaction on it may `switch` an agent to one of its profiles, which affects work not yet started. There is no model selection yet, so say which offering a profile uses with `--profile-offering Writer.fast=<offering id>`; without it the switch is recorded and the offering stays the same. The REST API records the switch but cannot map a profile to an offering yet. Other reactions, other reaction commands and quality gates are reported as not run.
 
 ```text
 aos: warning: budget limit 'wallTime <= deadline' is not enforced yet
 ```
 
-The standard stream is the two artifacts and the twelve events. `compose` starts after `gather` has published, and both artifacts are the recording:
+The standard stream is the two artifacts and the fourteen events. A recording reports no cost, so both reservations count as spend and the 80% warning is reached after the second call. `compose` starts after `gather` has published, and both artifacts are the recording:
 
 ```text
 execution market-brief
@@ -279,7 +281,9 @@ event 8 ModelCall.IntentRecorded
 event 9 ModelCall.Completed
 event 10 Artifact.Published
 event 11 Step.Completed
-event 12 Execution.Completed
+event 12 Budget.ThresholdReached
+event 13 Agent.ProfileSwitched
+event 14 Execution.Completed
 ```
 
 Change `pinned.txt` to `a different summary` and run the first program again, with the same execution id:

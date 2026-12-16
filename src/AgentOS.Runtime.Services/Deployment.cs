@@ -22,6 +22,13 @@ public sealed record Deployment(
     AdmissionCatalog Catalog,
     IReadOnlyList<string> Warnings)
 {
+    /// <summary>The profile switches the application makes when spend crosses its soft threshold.</summary>
+    public IReadOnlyList<ProfileSwitch> ThresholdSwitches { get; init; } = [];
+
+    /// <summary>Who the application's reactions act as. They pass admission like any other command (AOL-07).</summary>
+    public static Principal Reactor(string applicationName) =>
+        new(new PrincipalId("application:" + applicationName), CommandOrigin.Application);
+
     /// <summary>Parses, checks and lowers <paramref name="source"/>, then compiles its first application.</summary>
     public static DeploymentCompilation Compile(string source, TenantId tenant, Principal host, IEnumerable<PrincipalId> callers)
     {
@@ -121,18 +128,90 @@ public sealed record Deployment(
             modelCalls.Add(new ModelCallBudgetRule(readable && hard >= 0 ? hard : null));
         }
 
+        var reactor = Reactor(application.Name);
+        known.Add(reactor.Id);
+        grants.Add(new Grant(tenant, reactor.Id, AdmissionActions.SwitchProfile));
+        grants.Add(new Grant(tenant, host.Id, AdmissionActions.RecordBudget));
+        var profiles = compiled.Nodes.OfType<AgentDefinitionCsm>()
+            .SelectMany(agent => agent.Profiles.Select(profile => new DeclaredProfile(agent.Name, profile.Name)))
+            .ToList();
+        var warnAt = ParseShare(application.BudgetWarnAtSource);
+        if (application.BudgetWarnAtSource is not null && warnAt is null)
+        {
+            warnings.Add($"'warn at {application.BudgetWarnAtSource}' is not a percentage, so no threshold is raised");
+        }
+
+        var switches = ReactionsOf(application, profiles, warnAt, warnings);
+        foreach (var item in plan.Where(item => item.AcceptContract is not null))
+        {
+            warnings.Add($"quality gate '{item.AcceptContract}' of work item '{item.WorkItemName}' is not run yet");
+        }
+
         return new Deployment(
             application.Name,
             tenant,
             host,
             plan,
-            new AdmissionCatalog(known.Distinct(), grants, autonomy, policies, modelCalls, money),
-            warnings);
+            new AdmissionCatalog(known.Distinct(), grants, autonomy, policies, modelCalls, money, warnAt, profiles),
+            warnings)
+        {
+            ThresholdSwitches = switches,
+        };
+    }
+
+    /// <summary>
+    /// The profile switches to make on <c>Budget.ThresholdReached</c>. Everything else a reaction says is
+    /// reported in <paramref name="warnings"/>, so its author is never led to think it runs.
+    /// </summary>
+    private static List<ProfileSwitch> ReactionsOf(
+        ApplicationVersionCsm application, List<DeclaredProfile> profiles, decimal? warnAt, List<string> warnings)
+    {
+        var switches = new List<ProfileSwitch>();
+        foreach (var reaction in application.Reactions)
+        {
+            var guard = reaction.WhereSource?.Replace(" ", "", StringComparison.Ordinal);
+            if (reaction.EventType != EventTypes.BudgetThresholdReached || guard is not (null or "event.scope==execution"))
+            {
+                var condition = reaction.WhereSource is null ? "" : " where " + reaction.WhereSource;
+                warnings.Add($"reaction 'on {reaction.EventType}{condition}' is not run yet");
+                continue;
+            }
+
+            foreach (var command in reaction.Commands)
+            {
+                if (command.Kind != "switch" || command.Args.Count != 2 || !profiles.Contains(new DeclaredProfile(command.Args[0], command.Args[1])))
+                {
+                    warnings.Add($"reaction command '{command.Kind} {string.Join(' ', command.Args)}' is not run yet");
+                }
+                else if (warnAt is null)
+                {
+                    warnings.Add($"reaction 'on {reaction.EventType}' never fires: the budget declares no 'warn at' percentage");
+                }
+                else
+                {
+                    switches.Add(new ProfileSwitch(command.Args[0], command.Args[1]));
+                }
+            }
+        }
+
+        return switches;
+    }
+
+    /// <summary>Reads "80%" as 0.8; anything outside 0% to 100% is null.</summary>
+    private static decimal? ParseShare(string? source)
+    {
+        var text = source?.Trim();
+        return text is not null && text.EndsWith('%')
+            && decimal.TryParse(text[..^1].Trim(), NumberStyles.AllowDecimalPoint, CultureInfo.InvariantCulture, out var percent)
+            && percent is > 0 and <= 100
+            ? percent / 100m
+            : null;
     }
 
     /// <summary>The plan with one pinned offering for every model call (M1/M2: no model selection yet).</summary>
     /// <param name="reserveUsd">The most each model call may cost, reserved before it is sent. When omitted and the application has a readable money limit, each call reserves an equal share of that limit.</param>
-    public IReadOnlyList<PlannedWork> PlanWith(string pinnedOfferingId, decimal? reserveUsd = null)
+    public IReadOnlyList<PlannedWork> PlanWith(
+        string pinnedOfferingId, decimal? reserveUsd = null, IReadOnlyDictionary<(string Agent, string Profile), string>? profileOfferings = null)
     {
         var reserve = reserveUsd ?? ShareOfMoneyLimit();
         return Plan.Select(item => new PlannedWork(
@@ -144,7 +223,9 @@ public sealed record Deployment(
             pinnedOfferingId,
             item.DependsOn,
             item.ArgumentSources,
-            reserve)).ToArray();
+            reserve,
+            profileOfferings?.Where(entry => entry.Key.Agent == item.Assignee)
+                .ToDictionary(entry => entry.Key.Profile, entry => entry.Value, StringComparer.Ordinal))).ToArray();
     }
 
     private decimal? ShareOfMoneyLimit()

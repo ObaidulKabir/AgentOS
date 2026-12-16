@@ -32,6 +32,8 @@ public static class CommandTypes
     public const string CompleteStep = "CompleteStep";
     public const string CompleteExecution = "CompleteExecution";
     public const string FailExecution = "FailExecution";
+    public const string RecordBudgetThreshold = "RecordBudgetThreshold";
+    public const string SwitchAgentProfile = "SwitchAgentProfile";
 }
 
 public static class EventTypes
@@ -47,6 +49,8 @@ public static class EventTypes
     public const string StepStarted = "Step.Started";
     public const string StepCompleted = "Step.Completed";
     public const string CommandRejected = "CommandRejected";
+    public const string BudgetThresholdReached = "Budget.ThresholdReached";
+    public const string AgentProfileSwitched = "Agent.ProfileSwitched";
 }
 
 public abstract record CommandPayload;
@@ -100,6 +104,15 @@ public sealed record CompleteExecutionPayload : CommandPayload;
 /// its work items (Domain Model §12.1, Active → Failed). Open steps stay open in the journal.
 /// </summary>
 public sealed record FailExecutionPayload(string Reason) : CommandPayload;
+
+/// <summary>
+/// Records that spend crossed the application's soft budget threshold. Admission checks the claim against
+/// its own journal, and records it at most once per execution.
+/// </summary>
+public sealed record RecordBudgetThresholdPayload : CommandPayload;
+
+/// <summary>Changes the profile an agent uses for work it has not started yet.</summary>
+public sealed record SwitchAgentProfilePayload(string AgentName, string Profile) : CommandPayload;
 
 /// <summary>
 /// A request to change authoritative state (Domain Model §12.4). Carrying one of these does not

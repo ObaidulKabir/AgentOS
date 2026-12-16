@@ -91,7 +91,7 @@ public sealed record CsmRequires(string Kind, string Name, CsmTypeRef? Type);
 public sealed record ApplicationVersionCsm(
     string Id, string Name, IReadOnlyList<CsmInput> Inputs, IReadOnlyList<CsmBudgetLimit> BudgetLimits,
     IReadOnlyList<CsmObjective> Objectives, IReadOnlyList<CsmReaction> Reactions, IReadOnlyList<CsmPolicy> Policies,
-    IReadOnlyList<CsmRequires> Requires)
+    IReadOnlyList<CsmRequires> Requires, string? BudgetWarnAtSource = null)
     : CsmNode(Id, "application", Name);
 
 /// <summary>The compiled result of one module: every CSM node it declares, keyed by stable id.</summary>

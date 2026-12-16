@@ -488,8 +488,13 @@ public class CliTests
             Assert.Contains("work compose by Writer", stdout);
             Assert.Equal(2, stdout.Split("cited findings").Length - 1);
             Assert.Contains("event 1 Execution.Started", stdout);
-            Assert.Contains("event 12 Execution.Completed", stdout);
-            Assert.DoesNotContain("event 13", stdout);
+            // With no model price both reservations count as spend, so the 80% warning is reached after the last call.
+            Assert.Contains("Budget.ThresholdReached", stdout);
+            Assert.Contains("Agent.ProfileSwitched", stdout);
+            Assert.Contains("event 14 Execution.Completed", stdout);
+            Assert.DoesNotContain("event 15", stdout);
+            Assert.Contains("quality gate 'BriefAcceptance(gather.output)' of work item 'compose' is not run yet", stderr);
+            Assert.Contains("has no --profile-offering", stderr);
             Assert.Equal(ExecutionPhase.Completed, (await store.FindExecutionAsync(new ExecutionId("market-brief")))!.Phase);
         }
         finally

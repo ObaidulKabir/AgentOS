@@ -2,6 +2,7 @@ using AgentOS.Abstractions;
 using AgentOS.Agent;
 using AgentOS.Gateways.Inference;
 using AgentOS.Kernel.Admission;
+using AgentOS.Kernel.State;
 using AgentOS.Language.Diagnostics;
 using AgentOS.Language.Syntax;
 
@@ -15,12 +16,14 @@ public sealed class LocalWorkRunner
 {
     private readonly StandardLoop _loop;
     private readonly CommandSender _sender;
+    private readonly AdmissionPipeline _pipeline;
 
     /// <param name="maxFailedAttempts">Failed attempts a model call gets, counted across runs, before the execution fails.</param>
     public LocalWorkRunner(AdmissionPipeline pipeline, IInferenceGateway gateway, int maxFailedAttempts = StandardLoop.DefaultMaxFailedAttempts)
     {
         _loop = new StandardLoop(pipeline, gateway, maxFailedAttempts);
         _sender = new CommandSender(pipeline);
+        _pipeline = pipeline;
     }
 
     /// <summary>Test seam. Runs after the response is journaled and before the artifact is published.</summary>
@@ -64,7 +67,8 @@ public sealed class LocalWorkRunner
         IReadOnlyList<PlannedWork> plan,
         string applicationInput,
         ExecutionStart? opening = null,
-        CancellationToken cancellationToken = default)
+        CancellationToken cancellationToken = default,
+        IReadOnlyList<ProfileSwitch>? thresholdSwitches = null)
     {
         ArgumentNullException.ThrowIfNull(plan);
         if (plan.Count == 0)
@@ -104,7 +108,6 @@ public sealed class LocalWorkRunner
             return new LocalRunResult(false, start, null, null, start.Message, start.State, start);
         }
 
-        var input = start.State.Input;
         var runs = new Dictionary<string, Task<LocalRunResult>>(StringComparer.Ordinal);
         foreach (var item in plan)
         {
@@ -112,7 +115,7 @@ public sealed class LocalWorkRunner
 
             // Task.Run so a root item does not run to completion here before its siblings start.
             runs[item.WorkItemName] = Task.Run(
-                () => RunWhenReadyAsync(tenant, issuer, executionId, correlationId, item, dependencies, input, opening, cancellationToken),
+                () => RunWhenReadyAsync(tenant, issuer, executionId, correlationId, item, dependencies, start.State, opening, thresholdSwitches ?? [], cancellationToken),
                 cancellationToken);
         }
 
@@ -180,10 +183,12 @@ public sealed class LocalWorkRunner
         CorrelationId correlationId,
         PlannedWork item,
         IReadOnlyList<(string Name, Task<LocalRunResult> Run)> dependencies,
-        string applicationInput,
+        ExecutionState started,
         ExecutionStart? opening,
+        IReadOnlyList<ProfileSwitch> thresholdSwitches,
         CancellationToken cancellationToken)
     {
+        var latest = started;
         var published = new Dictionary<string, string>(StringComparer.Ordinal);
         foreach (var (name, run) in dependencies)
         {
@@ -194,9 +199,19 @@ public sealed class LocalWorkRunner
             }
 
             published[name] = result.Inference.Content;
+            if (result.State is not null && result.State.Revision > latest.Revision)
+            {
+                latest = result.State;
+            }
         }
 
-        return await _loop.RunAsync(
+        // A journaled call keeps the offering it was sent to; a profile changes only work not started yet (ADR-0029).
+        var offering = latest.ModelCalls.FirstOrDefault(call => call.WorkItemName == item.WorkItemName)?.OfferingId
+            ?? (latest.ProfileOf(item.Assignee) is { } profile && item.ProfileOfferings?.GetValueOrDefault(profile) is { } mapped
+                ? mapped
+                : item.PinnedOfferingId);
+
+        var ran = await _loop.RunAsync(
             tenant,
             issuer,
             executionId,
@@ -206,12 +221,59 @@ public sealed class LocalWorkRunner
                 item.WorkItemName,
                 item.Assignee,
                 item.Instruction,
-                WorkInputs.For(item.ArgumentSources, item.DependsOn, applicationInput, published),
+                WorkInputs.For(item.ArgumentSources, item.DependsOn, started.Input, published),
                 item.ArtifactType,
-                item.PinnedOfferingId,
+                offering,
                 item.ReserveUsd),
             opening,
             cancellationToken).ConfigureAwait(false);
+        return await ReactAsync(tenant, issuer, executionId, correlationId, item.ApplicationName, ran, thresholdSwitches, cancellationToken).ConfigureAwait(false);
+    }
+
+    /// <summary>
+    /// Records a newly crossed budget threshold, then makes the application's profile switches. Both use a key
+    /// fixed per execution, so a resumed run finishes a reaction that was cut short and never repeats one.
+    /// A refused switch is recorded by admission and leaves the work as it is.
+    /// </summary>
+    private async Task<LocalRunResult> ReactAsync(
+        TenantId tenant, Principal issuer, ExecutionId executionId, CorrelationId correlationId, string applicationName,
+        LocalRunResult ran, IReadOnlyList<ProfileSwitch> switches, CancellationToken cancellationToken)
+    {
+        var state = ran.State;
+        if (switches.Count == 0 || state is null || state.Phase != ExecutionPhase.Running)
+        {
+            return ran;
+        }
+
+        if (!state.BudgetThresholdReached)
+        {
+            // Sent only once crossed: a refusal would be remembered under the key and block the real one.
+            if (!_pipeline.ThresholdCrossed(state))
+            {
+                return ran;
+            }
+
+            var recorded = await _sender.SendAsync(ExecutionCommand(
+                tenant, issuer, executionId, correlationId, "threshold", CommandTypes.RecordBudgetThreshold, state.Revision,
+                new RecordBudgetThresholdPayload()), cancellationToken).ConfigureAwait(false);
+            if (recorded.State is null || !recorded.State.BudgetThresholdReached)
+            {
+                return ran;
+            }
+
+            state = recorded.State;
+        }
+
+        var reactor = Deployment.Reactor(applicationName);
+        foreach (var change in switches.Where(change => state.ProfileOf(change.Agent) != change.Profile).ToList())
+        {
+            var sent = await _sender.SendAsync(ExecutionCommand(
+                tenant, reactor, executionId, correlationId, "switch-" + change.Agent + "-" + change.Profile, CommandTypes.SwitchAgentProfile,
+                state.Revision, new SwitchAgentProfilePayload(change.Agent, change.Profile)), cancellationToken).ConfigureAwait(false);
+            state = sent.State ?? state;
+        }
+
+        return ran with { State = state };
     }
 }
 
@@ -225,7 +287,11 @@ public sealed record PlannedWork(
     string PinnedOfferingId,
     IReadOnlyList<string> DependsOn,
     IReadOnlyList<string> ArgumentSources,
-    decimal? ReserveUsd = null);
+    decimal? ReserveUsd = null,
+    IReadOnlyDictionary<string, string>? ProfileOfferings = null);
+
+/// <summary>A reaction's <c>switch Agent to profile Name</c>.</summary>
+public sealed record ProfileSwitch(string Agent, string Profile);
 
 public static class WorkInputs
 {

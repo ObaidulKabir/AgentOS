@@ -333,6 +333,87 @@ public class LocalWorkRunnerTests
             (await store.ExecutionEventsAsync(executionId)).Select(happened => happened.Type).ToArray());
     }
 
+    [Theory]
+    [InlineData("4.50", true)]
+    [InlineData("1.00", false)]
+    public async Task CrossingTheWarningShareSwitchesTheProfileBeforeTheNextCall(string firstCallCost, bool crossed)
+    {
+        var deployment = CompileMarketBrief();
+        var cost = decimal.Parse(firstCallCost, System.Globalization.CultureInfo.InvariantCulture);
+        // Gather costs firstCallCost; with compose's 5 USD reservation still to come, only 4.50 is under 80% of 10.
+        var gateway = new PricedGateway(cost == 4.50m ? 8.50m : cost);
+        var store = new InMemoryExecutionStore();
+        var runner = new LocalWorkRunner(new AdmissionPipeline(store, deployment.Catalog), gateway);
+        var executionId = new ExecutionId("exec-threshold");
+        var plan = deployment.PlanWith("pinned-1", reserveUsd: 0.5m, profileOfferings: new Dictionary<(string, string), string> { [("Writer", "fast")] = "fast-1" });
+
+        var result = await runner.RunPlanAsync(
+            deployment.Tenant, deployment.Host, executionId, new CorrelationId("corr"), plan, "EU payments",
+            thresholdSwitches: deployment.ThresholdSwitches);
+
+        Assert.True(result.Completed, result.Failure);
+        Assert.Equal(["pinned-1", crossed ? "fast-1" : "pinned-1"], gateway.Offerings.ToArray());
+        Assert.Equal(crossed, result.State!.BudgetThresholdReached);
+        Assert.Equal(crossed ? "fast" : null, result.State.ProfileOf("Writer"));
+        var events = (await store.ExecutionEventsAsync(executionId)).Select(e => e.Type).ToList();
+        Assert.Equal(crossed ? 1 : 0, events.Count(type => type == EventTypes.BudgetThresholdReached));
+        Assert.Equal(crossed ? 1 : 0, events.Count(type => type == EventTypes.AgentProfileSwitched));
+    }
+
+    [Fact]
+    public async Task APolicyThatDeniesTheSwitchLeavesTheWorkOnItsOffering()
+    {
+        var deployment = CompileMarketBrief();
+        var catalog = new AdmissionCatalog(
+            [deployment.Host.Id, new PrincipalId("Researcher"), new PrincipalId("Writer"), Deployment.Reactor("MarketBrief").Id],
+            [
+                .. new[] { AdmissionActions.StartExecution, AdmissionActions.RecordStep, AdmissionActions.CompleteExecution, AdmissionActions.RecordBudget }
+                    .Select(action => new Grant(deployment.Tenant, deployment.Host.Id, action)),
+                .. new[] { "Researcher", "Writer" }.SelectMany(agent => new[] { AdmissionActions.ModelCall, AdmissionActions.PublishArtifact }
+                    .Select(action => new Grant(deployment.Tenant, new PrincipalId(agent), action))),
+                new Grant(deployment.Tenant, Deployment.Reactor("MarketBrief").Id, AdmissionActions.SwitchProfile),
+            ],
+            [.. new[] { "Researcher", "Writer" }.SelectMany(agent => new[] { AdmissionActions.ModelCall, AdmissionActions.PublishArtifact }
+                .Select(action => new AutonomyConstraint(new PrincipalId(agent), action, AutonomyVerdict.Allow)))],
+            [new PolicyConstraint(AdmissionActions.SwitchProfile, AutonomyVerdict.Deny)],
+            money: [new MoneyBudgetRule(10m)],
+            warnAt: 0.8m,
+            profiles: [new DeclaredProfile("Writer", "fast")]);
+        var gateway = new PricedGateway(8.50m);
+        var runner = new LocalWorkRunner(new AdmissionPipeline(new InMemoryExecutionStore(), catalog), gateway);
+        var plan = deployment.PlanWith("pinned-1", reserveUsd: 0.5m, profileOfferings: new Dictionary<(string, string), string> { [("Writer", "fast")] = "fast-1" });
+
+        var result = await runner.RunPlanAsync(
+            deployment.Tenant, deployment.Host, new ExecutionId("exec-deny-switch"), new CorrelationId("corr"), plan, "x",
+            thresholdSwitches: deployment.ThresholdSwitches);
+
+        Assert.True(result.Completed, result.Failure);
+        Assert.Equal(["pinned-1", "pinned-1"], gateway.Offerings.ToArray());
+        Assert.Null(result.State!.ProfileOf("Writer"));
+    }
+
+    private static Deployment CompileMarketBrief()
+    {
+        var host = new Principal(new PrincipalId("aos-local"), CommandOrigin.System);
+        var compiled = Deployment.Compile(File.ReadAllText(MarketBriefPath()), new TenantId("local"), host, callers: []);
+        Assert.Null(compiled.Error);
+        return compiled.Deployment!;
+    }
+
+    private sealed class PricedGateway(decimal firstCost) : IInferenceGateway
+    {
+        private readonly List<string> _offerings = [];
+
+        public IReadOnlyList<string> Offerings => _offerings;
+
+        public Task<InferenceResponse> CompleteAsync(InferenceRequest request, CancellationToken cancellationToken = default)
+        {
+            var cost = _offerings.Count == 0 ? firstCost : 0.10m;
+            _offerings.Add(request.OfferingId);
+            return Task.FromResult(new InferenceResponse(request.OfferingId, "out:" + request.WorkItemName, cost));
+        }
+    }
+
     [Fact]
     public async Task DenyingANamedCapabilityDoesNotDenyModelCalls()
     {

@@ -122,6 +122,44 @@ public sealed class InMemoryExecutionStore : IExecutionStore
                     _idempotency[idemKey] = apply.Idempotency;
                     return new CommitOutcome(CommitOutcomeKind.Committed, apply.Idempotency, next);
 
+                case BudgetThresholdCommit threshold:
+                    if (!_executions.TryGetValue(threshold.ExecutionId, out var spending)
+                        || spending.Tenant != threshold.Tenant
+                        || spending.Revision != threshold.ExpectedRevision
+                        || spending.Phase != ExecutionPhase.Running
+                        || spending.BudgetThresholdReached)
+                    {
+                        return new CommitOutcome(CommitOutcomeKind.Conflict, null, null);
+                    }
+
+                    var warned = spending with { BudgetThresholdReached = true, Revision = spending.Revision + 1 };
+                    AppendExecution(warned, threshold.Event, warned.Revision);
+                    _executions[warned.Id] = warned;
+                    _idempotency[idemKey] = threshold.Idempotency;
+                    return new CommitOutcome(CommitOutcomeKind.Committed, threshold.Idempotency, warned);
+
+                case SwitchAgentProfileCommit switching:
+                    if (!_executions.TryGetValue(switching.ExecutionId, out var current)
+                        || current.Tenant != switching.Tenant
+                        || current.Revision != switching.ExpectedRevision
+                        || current.Phase != ExecutionPhase.Running)
+                    {
+                        return new CommitOutcome(CommitOutcomeKind.Conflict, null, null);
+                    }
+
+                    var reassigned = current with
+                    {
+                        Profiles = (current.Profiles ?? [])
+                            .Where(p => p.Agent != switching.Selection.Agent)
+                            .Append(switching.Selection)
+                            .ToArray(),
+                        Revision = current.Revision + 1,
+                    };
+                    AppendExecution(reassigned, switching.Event, reassigned.Revision);
+                    _executions[reassigned.Id] = reassigned;
+                    _idempotency[idemKey] = switching.Idempotency;
+                    return new CommitOutcome(CommitOutcomeKind.Committed, switching.Idempotency, reassigned);
+
                 case BeginModelCallCommit begin:
                     if (!_executions.TryGetValue(begin.ExecutionId, out var beginning)
                         || beginning.Tenant != begin.Tenant

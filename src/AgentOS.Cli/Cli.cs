@@ -32,7 +32,7 @@ public static class Cli
                                              canonical JSON (to <path> if given, else stdout).
           aos fmt <file.aol> [-o <path>]     Print the canonical form of a module (parse-only).
           aos test <file.aol>                Check, then run the module's 'test' declarations.
-          aos run --local <file.aol> --offering <id> --input <text> (--recording <file> | --providers <file>) [--execution <id>]
+          aos run --local <file.aol> --offering <id> --input <text> (--recording <file> | --providers <file>) [--execution <id>] [--profile-offering Agent.profile=<id>]
                                          Run the first achievement objective's work items with one
                                          pinned offering (independent items run concurrently),
                                          complete the execution, then print the admitted events.
@@ -171,6 +171,7 @@ public static class Cli
         string? providersPath = null;
         string? execution = null;
         var local = false;
+        var profileOfferings = new Dictionary<(string Agent, string Profile), string>();
 
         for (int i = 0; i < args.Length; i++)
         {
@@ -206,6 +207,15 @@ public static class Cli
                         stderr.WriteLine("aos: --providers needs a path");
                         return 2;
                     }
+                    break;
+                case "--profile-offering":
+                    if (!TakeValue(args, ref i, out var mapping) || mapping?.Split('.', '=') is not [var agent, var profile, var mapped]
+                        || agent.Length == 0 || profile.Length == 0 || mapped.Length == 0)
+                    {
+                        stderr.WriteLine("aos: --profile-offering needs Agent.profile=<offering id>");
+                        return 2;
+                    }
+                    profileOfferings[(agent, profile)] = mapped;
                     break;
                 case "--execution":
                     if (!TakeValue(args, ref i, out execution) || string.IsNullOrWhiteSpace(execution))
@@ -266,10 +276,13 @@ public static class Cli
                 return 2;
             }
 
-            if (!connections.ContainsKey(offering))
+            foreach (var id in profileOfferings.Values.Prepend(offering))
             {
-                stderr.WriteLine($"aos: {providersPath} has no connection for offering '{offering}'");
-                return 2;
+                if (!connections.ContainsKey(id))
+                {
+                    stderr.WriteLine($"aos: {providersPath} has no connection for offering '{id}'");
+                    return 2;
+                }
             }
         }
 
@@ -290,12 +303,14 @@ public static class Cli
             stderr.WriteLine($"aos: warning: {warning}");
         }
 
+        foreach (var change in deployment.ThresholdSwitches.Where(change => !profileOfferings.ContainsKey((change.Agent, change.Profile))))
+        {
+            stderr.WriteLine($"aos: warning: profile '{change.Profile}' of agent '{change.Agent}' has no --profile-offering, so a switch to it keeps offering '{offering}'");
+        }
+
         using var http = connections is null ? null : OpenAiCompatibleInferenceGateway.CreateHttpClient();
         IInferenceGateway gateway = connections is null
-            ? new RecordedInferenceGateway(new Dictionary<string, string>
-            {
-                [offering] = await File.ReadAllTextAsync(recordingPath!, cancellationToken).ConfigureAwait(false),
-            })
+            ? new RecordedInferenceGateway(await RecordingsAsync(recordingPath!, profileOfferings.Values.Prepend(offering), cancellationToken).ConfigureAwait(false))
             : new OpenAiCompatibleInferenceGateway(connections, http!);
 
         var ownsStore = store is null;
@@ -307,7 +322,7 @@ public static class Cli
 
         try
         {
-            return await RunAgainstStoreAsync(store, deployment, offering, input, gateway, execution, stdout, stderr, cancellationToken).ConfigureAwait(false);
+            return await RunAgainstStoreAsync(store, deployment, offering, profileOfferings, input, gateway, execution, stdout, stderr, cancellationToken).ConfigureAwait(false);
         }
         finally
         {
@@ -318,10 +333,18 @@ public static class Cli
         }
     }
 
+    /// <summary>Every offering a recorded run may use answers with the same recording.</summary>
+    private static async Task<Dictionary<string, string>> RecordingsAsync(string path, IEnumerable<string> offerings, CancellationToken cancellationToken)
+    {
+        var recording = await File.ReadAllTextAsync(path, cancellationToken).ConfigureAwait(false);
+        return offerings.Distinct(StringComparer.Ordinal).ToDictionary(id => id, _ => recording, StringComparer.Ordinal);
+    }
+
     private static async Task<int> RunAgainstStoreAsync(
         IExecutionStore store,
         Deployment deployment,
         string offering,
+        IReadOnlyDictionary<(string Agent, string Profile), string> profileOfferings,
         string input,
         IInferenceGateway gateway,
         string? execution,
@@ -336,9 +359,10 @@ public static class Cli
             deployment.Host,
             executionId,
             new CorrelationId(executionId.Value),
-            deployment.PlanWith(offering),
+            deployment.PlanWith(offering, profileOfferings: profileOfferings),
             input,
-            cancellationToken: cancellationToken).ConfigureAwait(false);
+            cancellationToken: cancellationToken,
+            thresholdSwitches: deployment.ThresholdSwitches).ConfigureAwait(false);
 
         var state = result.State;
         if (!result.Completed || state is null)

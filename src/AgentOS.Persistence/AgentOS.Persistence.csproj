@@ -27,6 +27,9 @@
     <EmbeddedResource Include="..\..\db\migrations\0006_model_call_money.sql">
       <LogicalName>AgentOS.Persistence.0006_model_call_money.sql</LogicalName>
     </EmbeddedResource>
+    <EmbeddedResource Include="..\..\db\migrations\0007_reactions.sql">
+      <LogicalName>AgentOS.Persistence.0007_reactions.sql</LogicalName>
+    </EmbeddedResource>
   </ItemGroup>
 
 </Project>

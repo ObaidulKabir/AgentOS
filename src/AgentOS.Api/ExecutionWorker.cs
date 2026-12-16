@@ -93,7 +93,8 @@ public sealed class ExecutionWorker : BackgroundService
                 deployment.PlanWith(_application.PinnedOfferingId, _application.ReserveUsd),
                 run.Input,
                 run.Opening,
-                stoppingToken).ConfigureAwait(false);
+                stoppingToken,
+                deployment.ThresholdSwitches).ConfigureAwait(false);
             if (!result.Completed)
             {
                 _logger.LogWarning("Execution {ExecutionId} stopped: {Failure}", run.ExecutionId.Value, result.Failure);

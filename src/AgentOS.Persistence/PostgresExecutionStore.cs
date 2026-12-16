@@ -26,7 +26,7 @@ public sealed class PostgresExecutionStore : IExecutionStore, IDisposable, IAsyn
 
     /// <summary>
     /// Opens a store, first bringing the kernel schema up to date: <c>0002</c> on an empty
-    /// database, then <c>0003</c> through <c>0006</c> when what they add is missing. A migration
+    /// database, then <c>0003</c> through <c>0007</c> when what they add is missing. A migration
     /// runner replaces this bootstrap later (db/migrations/README.md).
     /// </summary>
     public static async Task<PostgresExecutionStore> OpenAsync(string connectionString, CancellationToken cancellationToken = default)
@@ -53,6 +53,9 @@ public sealed class PostgresExecutionStore : IExecutionStore, IDisposable, IAsyn
             "select 1 from information_schema.columns where table_schema = 'kernel' and table_name = 'model_call' and column_name = 'reserved_usd'";
         if (await ScalarAsync(connection, moneyColumn, cancellationToken).ConfigureAwait(false) is null)
             await RunMigrationAsync(connection, "0006_model_call_money.sql", cancellationToken).ConfigureAwait(false);
+
+        if (await ScalarAsync(connection, "select to_regclass('kernel.agent_profile')::text", cancellationToken).ConfigureAwait(false) is not string)
+            await RunMigrationAsync(connection, "0007_reactions.sql", cancellationToken).ConfigureAwait(false);
 
         const string failureColumn =
             "select 1 from information_schema.columns where table_schema = 'kernel' and table_name = 'model_call' and column_name = 'failed_attempts'";
@@ -204,6 +207,33 @@ public sealed class PostgresExecutionStore : IExecutionStore, IDisposable, IAsyn
 
                 await AdvanceAsync(connection, tx, apply, apply.Phase, running.Revision + 1, ct).ConfigureAwait(false);
                 return await CommittedAsync(connection, tx, apply, ct).ConfigureAwait(false);
+
+            case BudgetThresholdCommit threshold:
+                var spending = await LockExecutionAsync(connection, tx, threshold.ExecutionId, ct).ConfigureAwait(false);
+                if (spending is null || spending.Tenant != threshold.Tenant || spending.Revision != threshold.ExpectedRevision
+                    || spending.Phase != ExecutionPhase.Running || spending.BudgetThresholdReached)
+                    return new CommitOutcome(CommitOutcomeKind.Conflict, null, null);
+
+                await ExecuteAsync(connection, tx, ct,
+                    "update kernel.execution set budget_threshold_reached = true where execution_id = $1",
+                    threshold.ExecutionId.Value).ConfigureAwait(false);
+                await AdvanceAsync(connection, tx, threshold, spending.Phase, spending.Revision + 1, ct).ConfigureAwait(false);
+                return await CommittedAsync(connection, tx, threshold, ct).ConfigureAwait(false);
+
+            case SwitchAgentProfileCommit switching:
+                var current = await LockExecutionAsync(connection, tx, switching.ExecutionId, ct).ConfigureAwait(false);
+                if (current is null || current.Tenant != switching.Tenant || current.Revision != switching.ExpectedRevision
+                    || current.Phase != ExecutionPhase.Running)
+                    return new CommitOutcome(CommitOutcomeKind.Conflict, null, null);
+
+                await ExecuteAsync(connection, tx, ct,
+                    """
+                    insert into kernel.agent_profile (execution_id, agent, profile) values ($1, $2, $3)
+                    on conflict (execution_id, agent) do update set profile = excluded.profile
+                    """,
+                    switching.ExecutionId.Value, switching.Selection.Agent, switching.Selection.Profile).ConfigureAwait(false);
+                await AdvanceAsync(connection, tx, switching, current.Phase, current.Revision + 1, ct).ConfigureAwait(false);
+                return await CommittedAsync(connection, tx, switching, ct).ConfigureAwait(false);
 
             case BeginModelCallCommit begin:
                 var beginning = await LockExecutionAsync(connection, tx, begin.ExecutionId, ct).ConfigureAwait(false);
@@ -377,8 +407,9 @@ public sealed class PostgresExecutionStore : IExecutionStore, IDisposable, IAsyn
         ExecutionPhase phase;
         long revision;
         string input;
+        bool thresholdReached;
         await using (var command = new NpgsqlCommand(
-            "select tenant, application_name, phase, revision, input from kernel.execution where execution_id = $1", connection, tx))
+            "select tenant, application_name, phase, revision, input, budget_threshold_reached from kernel.execution where execution_id = $1", connection, tx))
         {
             command.Parameters.AddWithValue(id.Value);
             await using var reader = await command.ExecuteReaderAsync(ct).ConfigureAwait(false);
@@ -390,13 +421,15 @@ public sealed class PostgresExecutionStore : IExecutionStore, IDisposable, IAsyn
             phase = Enum.Parse<ExecutionPhase>(reader.GetString(2));
             revision = reader.GetInt64(3);
             input = reader.GetString(4);
+            thresholdReached = reader.GetBoolean(5);
         }
 
         // One connection runs one command at a time, so the three journals load in turn.
         var artifacts = await LoadArtifactsAsync(connection, tx, id, ct).ConfigureAwait(false);
         var calls = await LoadModelCallsAsync(connection, tx, id, ct).ConfigureAwait(false);
         var steps = await LoadStepsAsync(connection, tx, id, ct).ConfigureAwait(false);
-        return new ExecutionState(id, tenant, application, phase, revision, artifacts, calls, steps, input);
+        var profiles = await LoadProfilesAsync(connection, tx, id, ct).ConfigureAwait(false);
+        return new ExecutionState(id, tenant, application, phase, revision, artifacts, calls, steps, input, thresholdReached, profiles);
     }
 
     private static async Task<PublishedArtifact[]> LoadArtifactsAsync(NpgsqlConnection connection, NpgsqlTransaction? tx, ExecutionId id, CancellationToken ct)
@@ -412,6 +445,18 @@ public sealed class PostgresExecutionStore : IExecutionStore, IDisposable, IAsyn
         var items = new List<PublishedArtifact>();
         while (await reader.ReadAsync(ct).ConfigureAwait(false))
             items.Add(new PublishedArtifact(reader.GetString(0), reader.GetString(1), reader.GetString(2), reader.GetString(3)));
+        return items.ToArray();
+    }
+
+    private static async Task<AgentProfileSelection[]> LoadProfilesAsync(NpgsqlConnection connection, NpgsqlTransaction? tx, ExecutionId id, CancellationToken ct)
+    {
+        await using var command = new NpgsqlCommand(
+            "select agent, profile from kernel.agent_profile where execution_id = $1 order by agent", connection, tx);
+        command.Parameters.AddWithValue(id.Value);
+        await using var reader = await command.ExecuteReaderAsync(ct).ConfigureAwait(false);
+        var items = new List<AgentProfileSelection>();
+        while (await reader.ReadAsync(ct).ConfigureAwait(false))
+            items.Add(new AgentProfileSelection(reader.GetString(0), reader.GetString(1)));
         return items.ToArray();
     }
 

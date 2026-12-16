@@ -148,3 +148,18 @@ public sealed record RecordRejectionCommit(
     IdempotencyRecord Idempotency,
     PendingEvent Event,
     bool AppendToExecutionIfPresent) : CommitRequest(Tenant, ExecutionId, Idempotency, Event);
+
+public sealed record BudgetThresholdCommit(
+    TenantId Tenant,
+    ExecutionId ExecutionId,
+    IdempotencyRecord Idempotency,
+    PendingEvent Event,
+    long ExpectedRevision) : CommitRequest(Tenant, ExecutionId, Idempotency, Event);
+
+public sealed record SwitchAgentProfileCommit(
+    TenantId Tenant,
+    ExecutionId ExecutionId,
+    IdempotencyRecord Idempotency,
+    PendingEvent Event,
+    long ExpectedRevision,
+    AgentProfileSelection Selection) : CommitRequest(Tenant, ExecutionId, Idempotency, Event);

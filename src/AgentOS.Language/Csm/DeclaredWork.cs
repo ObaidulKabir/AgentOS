@@ -17,7 +17,8 @@ public sealed record DeclaredWorkItem(
     string ArtifactType,
     string CapabilityId,
     IReadOnlyList<string> DependsOn,
-    IReadOnlyList<string> ArgumentSources);
+    IReadOnlyList<string> ArgumentSources,
+    string? AcceptContract = null);
 
 public static class DeclaredWork
 {
@@ -66,7 +67,8 @@ public static class DeclaredWork
                 capability?.ReturnType.Name ?? "Text",
                 work.CapabilityId,
                 work.DependsOn,
-                work.ArgumentSources);
+                work.ArgumentSources,
+                work.AcceptContractSource);
         }).ToList();
     }
 
