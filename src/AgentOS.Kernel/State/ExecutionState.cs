@@ -8,8 +8,11 @@ public sealed record PublishedArtifact(string WorkItemName, string ArtifactType,
 /// <summary>
 /// A model call for one work item. <see cref="Content"/> is null until the response is recorded.
 /// Recovery reuses a recorded response and does not send the call again (ADR-0014).
+/// <see cref="FailedAttempts"/> counts attempts that failed, durably, so a call that keeps failing
+/// ends its execution instead of being retried on every resume; <see cref="LastFailure"/> says why.
 /// </summary>
-public sealed record ModelCallJournal(string WorkItemName, string OfferingId, string IdempotencyKey, string? Content);
+public sealed record ModelCallJournal(
+    string WorkItemName, string OfferingId, string IdempotencyKey, string? Content, int FailedAttempts = 0, string? LastFailure = null);
 
 /// <summary>
 /// One step of a work item. <see cref="Outcome"/> is null while the step is open.

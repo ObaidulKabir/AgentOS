@@ -27,6 +27,7 @@ public static class CommandTypes
     public const string PublishArtifact = "PublishArtifact";
     public const string BeginModelCall = "BeginModelCall";
     public const string CompleteModelCall = "CompleteModelCall";
+    public const string RecordModelCallFailure = "RecordModelCallFailure";
     public const string BeginStep = "BeginStep";
     public const string CompleteStep = "CompleteStep";
     public const string CompleteExecution = "CompleteExecution";
@@ -42,6 +43,7 @@ public static class EventTypes
     public const string ArtifactPublished = "Artifact.Published";
     public const string ModelCallIntentRecorded = "ModelCall.IntentRecorded";
     public const string ModelCallCompleted = "ModelCall.Completed";
+    public const string ModelCallFailed = "ModelCall.Failed";
     public const string StepStarted = "Step.Started";
     public const string StepCompleted = "Step.Completed";
     public const string CommandRejected = "CommandRejected";
@@ -65,6 +67,14 @@ public sealed record PublishArtifactPayload(string WorkItemName, string Artifact
 
 /// <summary>Records that a model call is about to be sent. The call itself happens only after this commits (ADR-0014).</summary>
 public sealed record BeginModelCallPayload(string WorkItemName, string OfferingId, string IdempotencyKey) : CommandPayload;
+
+/// <summary>
+/// Records that an attempt at a journaled model call failed, so the count of failed attempts
+/// survives restarts and a call that keeps failing can end the execution instead of being
+/// retried forever. <see cref="Attempt"/> is the attempt that failed, counted from 1; it keeps
+/// a re-sent record of the same attempt from counting twice.
+/// </summary>
+public sealed record RecordModelCallFailurePayload(string WorkItemName, string OfferingId, int Attempt, string Reason) : CommandPayload;
 
 /// <summary>Records the model response for a call whose intent is already journaled. Recovery reuses this instead of calling again.</summary>
 public sealed record CompleteModelCallPayload(string WorkItemName, string OfferingId, string Content) : CommandPayload;

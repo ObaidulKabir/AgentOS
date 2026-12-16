@@ -234,6 +234,53 @@ public class AdmissionPipelineTests
     }
 
     [Fact]
+    public async Task AFailedModelCallIsCountedOnceAndInOrderUntilTheCallAnswers()
+    {
+        var (pipeline, store) = Harness();
+        await pipeline.SubmitAsync(Start());
+        var called = await pipeline.SubmitAsync(BeginCall("summarize", "call", 1));
+
+        var first = await pipeline.SubmitAsync(Failure("fail-1", called.State!.Revision, attempt: 1));
+        Assert.True(first.Accepted, first.Message);
+        Assert.Equal(1, first.State!.ModelCalls.Single().FailedAttempts);
+        Assert.Equal("provider is down", first.State.ModelCalls.Single().LastFailure);
+        Assert.Equal(EventTypes.ModelCallFailed, (await store.ExecutionEventsAsync(new ExecutionId("exec-1")))[^1].Type);
+
+        var resent = await pipeline.SubmitAsync(Failure("fail-1", called.State.Revision, attempt: 1));
+        Assert.True(resent.Duplicate);
+        Assert.Equal(1, (await store.FindExecutionAsync(new ExecutionId("exec-1")))!.ModelCalls.Single().FailedAttempts);
+
+        var skipped = await pipeline.SubmitAsync(Failure("fail-3", first.State.Revision, attempt: 3));
+        Assert.False(skipped.Accepted);
+        Assert.Equal("attempt-out-of-order", skipped.Rule);
+
+        // The rejection above was recorded on the execution, so its revision moved on.
+        var current = (await store.FindExecutionAsync(new ExecutionId("exec-1")))!.Revision;
+        var answered = await pipeline.SubmitAsync(StepCommand(
+            CommandTypes.CompleteModelCall, "answer", current, new CompleteModelCallPayload("summarize", "pinned-1", "a summary")));
+        Assert.True(answered.Accepted, answered.Message);
+        var late = await pipeline.SubmitAsync(Failure("fail-2", answered.State!.Revision, attempt: 2));
+        Assert.False(late.Accepted);
+        Assert.Equal("model-call-completed", late.Rule);
+    }
+
+    [Fact]
+    public async Task AFailureNeedsAJournaledCallAndAnAttemptFromOne()
+    {
+        var (pipeline, _) = Harness();
+        var started = await pipeline.SubmitAsync(Start());
+
+        var noCall = await pipeline.SubmitAsync(Failure("fail-none", started.State!.Revision, attempt: 1));
+        Assert.Equal("model-call-missing", noCall.Rule);
+
+        var zero = await pipeline.SubmitAsync(Failure("fail-zero", started.State.Revision, attempt: 0));
+        Assert.Equal("attempt", zero.Rule);
+    }
+
+    private static CommandEnvelope Failure(string key, long revision, int attempt) =>
+        StepCommand(CommandTypes.RecordModelCallFailure, key, revision, new RecordModelCallFailurePayload("summarize", "pinned-1", attempt, "provider is down"));
+
+    [Fact]
     public async Task AStaleRevisionDoesNotUseUpTheIdempotencyKey()
     {
         // Recovery re-issues a command with the same key (Runtime §10). A stale expected

@@ -65,7 +65,13 @@ public sealed class AgentOsWorkExecutor : IWorkExecutor
                 $"AgentOS refused {work.Key} at {rejection.DecidingStage} ({rejection.Rule}): {rejection.Message}");
         }
 
-        // Anything else, such as a model call that did not return, may work next time: give it back for another try.
+        // The model call used up its failed attempts, so handing it to another agent would only fail again.
+        if (result.ModelCallGaveUp)
+        {
+            return WorkOutcome.Failed($"AgentOS gave up on {work.Key}: {result.Failure}");
+        }
+
+        // Anything else, such as a model call that did not return this time, may work next time: give it back for another try.
         return WorkOutcome.GiveBack(result.Failure ?? $"AgentOS could not finish {work.Key}.");
     }
 }

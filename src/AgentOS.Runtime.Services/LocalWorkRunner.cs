@@ -16,9 +16,10 @@ public sealed class LocalWorkRunner
     private readonly StandardLoop _loop;
     private readonly CommandSender _sender;
 
-    public LocalWorkRunner(AdmissionPipeline pipeline, IInferenceGateway gateway)
+    /// <param name="maxFailedAttempts">Failed attempts a model call gets, counted across runs, before the execution fails.</param>
+    public LocalWorkRunner(AdmissionPipeline pipeline, IInferenceGateway gateway, int maxFailedAttempts = StandardLoop.DefaultMaxFailedAttempts)
     {
-        _loop = new StandardLoop(pipeline, gateway);
+        _loop = new StandardLoop(pipeline, gateway, maxFailedAttempts);
         _sender = new CommandSender(pipeline);
     }
 
@@ -47,9 +48,10 @@ public sealed class LocalWorkRunner
     /// earlier item receives that item's artifact as its input. A completed item is not run
     /// again (ADR-0014). The plan must list every dependency before the items that need it.
     /// The result is the first failure in plan order, or the last item's result once the
-    /// execution is completed. When that failure is a governance rejection the execution can
-    /// never finish, so it is failed; any other failure, such as a model call that did not
-    /// return, leaves it running for a later run to resume. <paramref name="opening"/> joins an
+    /// execution is completed. When that failure is a governance rejection, or a model call that
+    /// has used up its failed attempts, the execution can never finish, so it is failed; any other
+    /// failure, such as a model call that did not return this time, leaves it running for a later
+    /// run to resume. <paramref name="opening"/> joins an
     /// execution someone else started; by default the run starts it as <paramref name="issuer"/>.
     /// <paramref name="applicationInput"/> is stored when this run starts the execution; a run
     /// that resumes one uses the stored input instead, so an execution never mixes two inputs.
@@ -127,6 +129,16 @@ public sealed class LocalWorkRunner
                 new FailExecutionPayload($"Work item '{refused.WorkItemName}' was refused at {rejection.DecidingStage} ({rejection.Rule}): {rejection.Message}")),
                 cancellationToken).ConfigureAwait(false);
             return failed.Accepted ? refused.Result with { State = failed.State } : refused.Result;
+        }
+
+        var gaveUp = byItem.FirstOrDefault(entry => entry.Result.ModelCallGaveUp);
+        if (gaveUp.Result is not null)
+        {
+            var failed = await _sender.SendAsync(ExecutionCommand(
+                tenant, issuer, executionId, correlationId, "fail", CommandTypes.FailExecution, revision,
+                new FailExecutionPayload(StandardLoop.Shorten(gaveUp.Result.Failure ?? $"The model call for '{gaveUp.WorkItemName}' gave up."))),
+                cancellationToken).ConfigureAwait(false);
+            return failed.Accepted ? gaveUp.Result with { State = failed.State } : gaveUp.Result;
         }
 
         var firstFailure = byItem.FirstOrDefault(entry => !entry.Result.Completed);

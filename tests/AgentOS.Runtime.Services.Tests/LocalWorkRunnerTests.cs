@@ -129,9 +129,82 @@ public class LocalWorkRunnerTests
         Assert.Empty((await store.FindExecutionAsync(executionId))!.Artifacts);
         Assert.Equal(0, gateway.CallCount);
         Assert.Equal(
-            new[] { EventTypes.ExecutionStarted, EventTypes.StepStarted, EventTypes.ModelCallIntentRecorded },
+            new[] { EventTypes.ExecutionStarted, EventTypes.StepStarted, EventTypes.ModelCallIntentRecorded, EventTypes.ModelCallFailed },
             (await store.ExecutionEventsAsync(executionId)).Select(e => e.Type).ToArray());
         Assert.Null((await store.FindExecutionAsync(executionId))!.Steps.Single().Outcome);
+        Assert.Equal(1, (await store.FindExecutionAsync(executionId))!.ModelCalls.Single().FailedAttempts);
+    }
+
+    [Fact]
+    public async Task AModelCallThatKeepsFailingFailsTheExecutionOnceItsAttemptsAreUsedUp()
+    {
+        var gateway = new FlakyGateway(failures: int.MaxValue);
+        var (runner, store, _) = Runner(gateway);
+        var executionId = new ExecutionId("exec-flaky");
+
+        for (var run = 1; run <= 2; run++)
+        {
+            var result = await runner.RunPlanAsync(Tenant, Issuer, executionId, new CorrelationId("corr"), Planned(Plan(Source)), "x");
+
+            Assert.False(result.Completed);
+            Assert.False(result.ModelCallGaveUp);
+            var state = (await store.FindExecutionAsync(executionId))!;
+            Assert.Equal(ExecutionPhase.Running, state.Phase);
+            Assert.Equal(run, state.ModelCalls.Single().FailedAttempts);
+            Assert.Equal("provider is down", state.ModelCalls.Single().LastFailure);
+        }
+
+        var last = await runner.RunPlanAsync(Tenant, Issuer, executionId, new CorrelationId("corr"), Planned(Plan(Source)), "x");
+
+        Assert.True(last.ModelCallGaveUp);
+        Assert.Equal(ExecutionPhase.Failed, last.State!.Phase);
+        Assert.Equal(3, gateway.Calls);
+        var failed = (await store.ExecutionEventsAsync(executionId))[^1];
+        Assert.Equal(EventTypes.ExecutionFailed, failed.Type);
+        var reason = System.Text.Json.JsonDocument.Parse(failed.PayloadJson).RootElement.GetProperty("reason").GetString();
+        Assert.Equal("The model call for 'summarize' failed 3 times on offering 'pinned-1'; the last failure: provider is down", reason);
+
+        var after = await runner.RunPlanAsync(Tenant, Issuer, executionId, new CorrelationId("corr"), Planned(Plan(Source)), "x");
+        Assert.False(after.Completed);
+        Assert.Equal(3, gateway.Calls);
+    }
+
+    [Fact]
+    public async Task ACallThatFailsThenAnswersCompletesAndKeepsItsCount()
+    {
+        var gateway = new FlakyGateway(failures: 1);
+        var (runner, store, _) = Runner(gateway);
+        var executionId = new ExecutionId("exec-recovers");
+
+        var first = await runner.RunPlanAsync(Tenant, Issuer, executionId, new CorrelationId("corr"), Planned(Plan(Source)), "x");
+        var second = await runner.RunPlanAsync(Tenant, Issuer, executionId, new CorrelationId("corr"), Planned(Plan(Source)), "x");
+
+        Assert.False(first.Completed);
+        Assert.True(second.Completed, second.Failure);
+        var state = (await store.FindExecutionAsync(executionId))!;
+        Assert.Equal(ExecutionPhase.Completed, state.Phase);
+        Assert.Equal(1, state.ModelCalls.Single().FailedAttempts);
+        Assert.Equal("out:summarize", state.ModelCalls.Single().Content);
+    }
+
+    [Fact]
+    public async Task AResumeAfterTheLastAttemptDoesNotCallTheModelAgain()
+    {
+        // Single-step runs record failures but do not fail the execution, as a crash between the
+        // last recorded attempt and FailExecution would leave it.
+        var gateway = new FlakyGateway(failures: int.MaxValue);
+        var (runner, store, _) = Runner(gateway, maxFailedAttempts: 2);
+        var executionId = new ExecutionId("exec-crashed");
+        await runner.RunAsync(Tenant, Issuer, executionId, new CorrelationId("corr"), Step(Compile(), "x", "pinned-1"));
+        var gaveUp = await runner.RunAsync(Tenant, Issuer, executionId, new CorrelationId("corr"), Step(Compile(), "x", "pinned-1"));
+        Assert.True(gaveUp.ModelCallGaveUp);
+        Assert.Equal(ExecutionPhase.Running, (await store.FindExecutionAsync(executionId))!.Phase);
+
+        var resumed = await runner.RunPlanAsync(Tenant, Issuer, executionId, new CorrelationId("corr"), Planned(Plan(Source)), "x");
+
+        Assert.True(resumed.ModelCallGaveUp);
+        Assert.Equal(ExecutionPhase.Failed, resumed.State!.Phase);
+        Assert.Equal(2, gateway.Calls);
     }
 
     [Fact]
@@ -738,7 +811,8 @@ public class LocalWorkRunnerTests
     private static readonly TenantId Tenant = new("local");
     private static readonly Principal Issuer = new(new PrincipalId("aos-local"), CommandOrigin.System);
 
-    private static (LocalWorkRunner Runner, InMemoryExecutionStore Store, AdmissionPipeline Pipeline) Runner(IInferenceGateway gateway)
+    private static (LocalWorkRunner Runner, InMemoryExecutionStore Store, AdmissionPipeline Pipeline) Runner(
+        IInferenceGateway gateway, int maxFailedAttempts = StandardLoop.DefaultMaxFailedAttempts)
     {
         var store = new InMemoryExecutionStore();
         var known = new List<PrincipalId> { Issuer.Id };
@@ -749,6 +823,7 @@ public class LocalWorkRunnerTests
             new(Tenant, Issuer.Id, AdmissionActions.ModelCall),
             new(Tenant, Issuer.Id, AdmissionActions.RecordStep),
             new(Tenant, Issuer.Id, AdmissionActions.CompleteExecution),
+            new(Tenant, Issuer.Id, AdmissionActions.FailExecution),
         };
         var autonomy = new List<AutonomyConstraint>();
         foreach (var name in new[] { "Summarizer", "Researcher", "Writer", "Ag" })
@@ -763,7 +838,7 @@ public class LocalWorkRunnerTests
 
         var catalog = new AdmissionCatalog(known, grants, autonomy);
         var pipeline = new AdmissionPipeline(store, catalog);
-        var runner = new LocalWorkRunner(pipeline, gateway);
+        var runner = new LocalWorkRunner(pipeline, gateway, maxFailedAttempts);
         return (runner, store, pipeline);
     }
 
@@ -792,6 +867,19 @@ public class LocalWorkRunnerTests
             "pinned-1",
             item.DependsOn,
             item.ArgumentSources)).ToArray();
+
+    /// <summary>Fails the first <c>failures</c> calls, then answers like <see cref="RecordingGateway"/>.</summary>
+    private sealed class FlakyGateway(int failures) : IInferenceGateway
+    {
+        private int _calls;
+
+        public int Calls => Volatile.Read(ref _calls);
+
+        public Task<InferenceResponse> CompleteAsync(InferenceRequest request, CancellationToken cancellationToken = default) =>
+            Interlocked.Increment(ref _calls) <= failures
+                ? Task.FromException<InferenceResponse>(new InferenceException("provider is down"))
+                : Task.FromResult(new InferenceResponse(request.OfferingId, "out:" + request.WorkItemName));
+    }
 
     private sealed class RecordingGateway : IInferenceGateway
     {

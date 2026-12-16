@@ -213,6 +213,21 @@ public sealed class AdmissionPipeline
                 done.WorkItemName,
                 done.OfferingId,
                 done.Content),
+            RecordModelCallFailurePayload failed => new RecordModelCallFailureCommit(
+                command.Tenant,
+                command.ExecutionId,
+                record,
+                EventFor(command, EventTypes.ModelCallFailed, JsonSerializer.Serialize(new
+                {
+                    workItemName = failed.WorkItemName,
+                    offeringId = failed.OfferingId,
+                    attempt = failed.Attempt,
+                    reason = failed.Reason,
+                })),
+                command.ExpectedRevision ?? throw new InvalidOperationException("State stage requires a revision."),
+                failed.WorkItemName,
+                failed.Attempt,
+                failed.Reason),
             BeginStepPayload step => new BeginStepCommit(
                 command.Tenant,
                 command.ExecutionId,
@@ -372,6 +387,16 @@ public sealed class AdmissionPipeline
                 return CheckText(done.WorkItemName, "work-item-name", "Work item name", MaxNameLength, out problem)
                     && CheckText(done.OfferingId, "offering-id", "Offering id", MaxNameLength, out problem)
                     && CheckText(done.Content, "content", "Model response", MaxPayloadChars, out problem);
+            case CommandTypes.RecordModelCallFailure when command.Payload is RecordModelCallFailurePayload failed:
+                if (failed.Attempt < 1)
+                {
+                    problem = new CheckProblem("attempt", "A failed attempt is counted from 1.");
+                    return false;
+                }
+
+                return CheckText(failed.WorkItemName, "work-item-name", "Work item name", MaxNameLength, out problem)
+                    && CheckText(failed.OfferingId, "offering-id", "Offering id", MaxNameLength, out problem)
+                    && CheckText(failed.Reason, "reason", "Failure reason", MaxReasonLength, out problem);
             case CommandTypes.BeginStep when command.Payload is BeginStepPayload begin:
                 if (begin.StepNumber != 1)
                 {
@@ -396,6 +421,7 @@ public sealed class AdmissionPipeline
             case CommandTypes.CancelExecution:
             case CommandTypes.BeginModelCall:
             case CommandTypes.CompleteModelCall:
+            case CommandTypes.RecordModelCallFailure:
             case CommandTypes.BeginStep:
             case CommandTypes.CompleteStep:
             case CommandTypes.PublishArtifact:
@@ -490,6 +516,30 @@ public sealed class AdmissionPipeline
                 return false;
             case CompleteModelCallPayload done when visible.ModelCalls.First(c => c.WorkItemName == done.WorkItemName).Content is not null:
                 problem = new CheckProblem("model-call-completed", "This model call already has a recorded response.");
+                return false;
+            case RecordModelCallFailurePayload when visible is null:
+                problem = new CheckProblem("execution-missing", "Execution does not exist.");
+                return false;
+            case RecordModelCallFailurePayload when visible.Phase != ExecutionPhase.Running:
+                problem = new CheckProblem("phase-disallows", "Execution is not running.");
+                return false;
+            case RecordModelCallFailurePayload when command.ExpectedRevision is null:
+                problem = new CheckProblem("revision-required", "RecordModelCallFailure requires the expected revision.");
+                return false;
+            case RecordModelCallFailurePayload when command.ExpectedRevision != visible.Revision:
+                problem = new CheckProblem("revision-mismatch", "Expected revision does not match the execution.");
+                return false;
+            case RecordModelCallFailurePayload failed when visible.ModelCalls.FirstOrDefault(c => c.WorkItemName == failed.WorkItemName) is null:
+                problem = new CheckProblem("model-call-missing", "This work item has no model call to record a failure for.");
+                return false;
+            case RecordModelCallFailurePayload failed when visible.ModelCalls.First(c => c.WorkItemName == failed.WorkItemName).OfferingId != failed.OfferingId:
+                problem = new CheckProblem("offering-mismatch", "The offering does not match the journaled model call.");
+                return false;
+            case RecordModelCallFailurePayload failed when visible.ModelCalls.First(c => c.WorkItemName == failed.WorkItemName).Content is not null:
+                problem = new CheckProblem("model-call-completed", "This model call already has a recorded response.");
+                return false;
+            case RecordModelCallFailurePayload failed when visible.ModelCalls.First(c => c.WorkItemName == failed.WorkItemName).FailedAttempts + 1 != failed.Attempt:
+                problem = new CheckProblem("attempt-out-of-order", "Failed attempts are recorded one at a time, in order.");
                 return false;
             case PublishArtifactPayload when visible is null:
                 problem = new CheckProblem("execution-missing", "Execution does not exist.");
@@ -712,6 +762,7 @@ public sealed class AdmissionPipeline
         CommandTypes.PublishArtifact => AdmissionActions.PublishArtifact,
         CommandTypes.BeginModelCall => AdmissionActions.ModelCall,
         CommandTypes.CompleteModelCall => AdmissionActions.ModelCall,
+        CommandTypes.RecordModelCallFailure => AdmissionActions.ModelCall,
         CommandTypes.BeginStep => AdmissionActions.RecordStep,
         CommandTypes.CompleteStep => AdmissionActions.RecordStep,
         CommandTypes.CompleteExecution => AdmissionActions.CompleteExecution,

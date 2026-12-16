@@ -91,6 +91,23 @@ public class AgentOsWorkExecutorTests
     }
 
     [Fact]
+    public async Task AModelCallThatKeepsFailingIsReportedFailedInsteadOfBeingPassedAroundForever()
+    {
+        // Each agent that takes the item back resumes the same execution, so the failed attempts add up.
+        var (executor, _, _) = Build([]);
+        var work = Work();
+
+        var first = await executor.ExecuteAsync(work, new WorkProgress(), CancellationToken.None);
+        var second = await executor.ExecuteAsync(work, new WorkProgress(), CancellationToken.None);
+        var third = await executor.ExecuteAsync(work, new WorkProgress(), CancellationToken.None);
+
+        Assert.Equal(WorkResult.GiveBack, first.Result);
+        Assert.Equal(WorkResult.GiveBack, second.Result);
+        Assert.Equal(WorkResult.Failed, third.Result);
+        Assert.Contains("failed 3 times", third.Reason);
+    }
+
+    [Fact]
     public async Task WorkThatGovernanceRefusesIsReportedFailedNotRetriedForever()
     {
         // The assignee is not a principal AgentOS knows, so admission refuses the step.
