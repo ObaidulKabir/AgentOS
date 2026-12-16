@@ -42,6 +42,9 @@
     <EmbeddedResource Include="..\..\db\migrations\0011_model_call_tool_requests.sql">
       <LogicalName>AgentOS.Persistence.0011_model_call_tool_requests.sql</LogicalName>
     </EmbeddedResource>
+    <EmbeddedResource Include="..\..\db\migrations\0012_artifact_versions.sql">
+      <LogicalName>AgentOS.Persistence.0012_artifact_versions.sql</LogicalName>
+    </EmbeddedResource>
   </ItemGroup>
 
 </Project>

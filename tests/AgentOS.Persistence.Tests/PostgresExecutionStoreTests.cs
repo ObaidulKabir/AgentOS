@@ -416,6 +416,40 @@ public class PostgresExecutionStoreTests : IAsyncLifetime
         Assert.Equal("{\"q\":\"EU\"}", request.ArgumentsJson);
     }
 
+    [Fact]
+    public async Task ArtifactVersionsHashesAndTheVersionsAModelCallReadSurviveReopening()
+    {
+        var execution = new ExecutionId("exec-versions");
+        var catalog = new AdmissionCatalog(
+            [Operator.Id],
+            [
+                new Grant(Acme, Operator.Id, AdmissionActions.StartExecution),
+                new Grant(Acme, Operator.Id, AdmissionActions.PublishArtifact),
+                new Grant(Acme, Operator.Id, AdmissionActions.ModelCall),
+            ]);
+        var read = new ArtifactReference("gather", 1, ArtifactHash.Of("findings [c1]."));
+        using (var store = new PostgresExecutionStore(ConnectionString))
+        {
+            var pipeline = new AdmissionPipeline(store, catalog);
+            var started = await pipeline.SubmitAsync(Start(execution));
+            var gathered = await pipeline.SubmitAsync(ModelCall(execution, "gather", CommandTypes.PublishArtifact, started.State!.Revision,
+                new PublishArtifactPayload("gather", "Findings", "pinned-1", "findings [c1].")));
+            var revised = await pipeline.SubmitAsync(ModelCall(execution, "gather-2", CommandTypes.PublishArtifact, gathered.State!.Revision,
+                new PublishArtifactPayload("gather", "Findings", "pinned-1", "findings [c1] and [c2].", 2)));
+            Assert.True(revised.Accepted, revised.Message);
+            var call = await pipeline.SubmitAsync(ModelCall(execution, "compose", CommandTypes.BeginModelCall, revised.State!.Revision,
+                new BeginModelCallPayload("compose", "pinned-1", "model:compose", Inputs: [read])));
+            Assert.True(call.Accepted, call.Message);
+        }
+
+        using var reopened = new PostgresExecutionStore(ConnectionString);
+        var state = (await reopened.FindExecutionAsync(execution))!;
+        var latest = state.LatestArtifact("gather")!;
+        Assert.Equal(2, latest.Version);
+        Assert.Equal(ArtifactHash.Of("findings [c1] and [c2]."), latest.ContentHash);
+        Assert.Equal(new[] { read }, state.ModelCallOf("compose")!.Inputs);
+    }
+
     private static CommandEnvelope ModelCall(ExecutionId execution, string key, string type, long revision, CommandPayload payload) => new(
         new CommandId("cmd-" + key),
         key,

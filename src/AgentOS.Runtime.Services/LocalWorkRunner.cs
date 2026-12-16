@@ -194,7 +194,7 @@ public sealed class LocalWorkRunner
         CancellationToken cancellationToken)
     {
         var latest = started;
-        var published = new Dictionary<string, string>(StringComparer.Ordinal);
+        var published = new Dictionary<string, PublishedArtifact>(StringComparer.Ordinal);
         foreach (var (name, run) in dependencies)
         {
             var result = await run.ConfigureAwait(false);
@@ -203,7 +203,7 @@ public sealed class LocalWorkRunner
                 return result;
             }
 
-            published[name] = result.Inference.Content;
+            published[name] = result.State?.LatestArtifact(name) ?? throw new InvalidOperationException($"'{name}' completed without a published artifact.");
             if (result.State is not null && result.State.Revision > latest.Revision)
             {
                 latest = result.State;
@@ -229,6 +229,7 @@ public sealed class LocalWorkRunner
         var offeredTools = _tools is null
             ? Array.Empty<string>()
             : (item.AgentUses ?? []).Where(name => _tools.Routes.ContainsKey(name)).ToArray();
+        var workInput = WorkInputs.Resolve(item.ArgumentSources, item.DependsOn, started.Input, published);
         var ran = await _loop.RunAsync(
             tenant,
             issuer,
@@ -239,12 +240,13 @@ public sealed class LocalWorkRunner
                 item.WorkItemName,
                 item.Assignee,
                 item.Instruction,
-                WorkInputs.For(item.ArgumentSources, item.DependsOn, started.Input, published),
+                workInput.Text,
                 item.ArtifactType,
                 offering,
                 item.ReserveUsd,
                 offeredTools.Length > 0 ? offeredTools : null,
-                item.Gated),
+                item.Gated,
+                workInput.Sources),
             opening,
             cancellationToken).ConfigureAwait(false);
         return await ReactAsync(tenant, issuer, executionId, correlationId, item.ApplicationName, ran, thresholdSwitches, cancellationToken).ConfigureAwait(false);
@@ -355,26 +357,30 @@ public sealed record ModelSelection(AgentOS.Resources.OfferingCatalog Catalog, M
 /// <summary>A reaction's <c>switch Agent to profile Name</c>.</summary>
 public sealed record ProfileSwitch(string Agent, string Profile);
 
+/// <summary>The text a work item reads, and the artifact versions that text came from (ADR-0041).</summary>
+public sealed record WorkInput(string Text, IReadOnlyList<ArtifactReference> Sources);
+
 public static class WorkInputs
 {
-    public static string For(
+    public static WorkInput Resolve(
         IReadOnlyList<string> argumentSources,
         IReadOnlyList<string> dependsOn,
         string applicationInput,
-        IReadOnlyDictionary<string, string> artifacts)
+        IReadOnlyDictionary<string, PublishedArtifact> artifacts)
     {
         foreach (var source in argumentSources)
         {
             foreach (var name in dependsOn)
             {
-                if (Mentions(source, name) && artifacts.TryGetValue(name, out var content))
+                if (Mentions(source, name) && artifacts.TryGetValue(name, out var artifact))
                 {
-                    return content;
+                    ArtifactHash.Verify(artifact);
+                    return new WorkInput(artifact.Content, [new ArtifactReference(artifact.WorkItemName, artifact.Version, artifact.ContentHash)]);
                 }
             }
         }
 
-        return applicationInput;
+        return new WorkInput(applicationInput, []);
     }
 
     /// <summary>

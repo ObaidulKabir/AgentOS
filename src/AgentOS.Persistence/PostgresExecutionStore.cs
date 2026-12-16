@@ -74,6 +74,11 @@ public sealed class PostgresExecutionStore : IExecutionStore, IDisposable, IAsyn
         if (await ScalarAsync(connection, toolColumn, cancellationToken).ConfigureAwait(false) is null)
             await RunMigrationAsync(connection, "0011_model_call_tool_requests.sql", cancellationToken).ConfigureAwait(false);
 
+        const string versionColumn =
+            "select 1 from information_schema.columns where table_schema = 'kernel' and table_name = 'artifact' and column_name = 'content_hash'";
+        if (await ScalarAsync(connection, versionColumn, cancellationToken).ConfigureAwait(false) is null)
+            await RunMigrationAsync(connection, "0012_artifact_versions.sql", cancellationToken).ConfigureAwait(false);
+
         const string failureColumn =
             "select 1 from information_schema.columns where table_schema = 'kernel' and table_name = 'model_call' and column_name = 'failed_attempts'";
         if (await ScalarAsync(connection, failureColumn, cancellationToken).ConfigureAwait(false) is null)
@@ -311,10 +316,11 @@ public sealed class PostgresExecutionStore : IExecutionStore, IDisposable, IAsyn
 
                 await ExecuteAsync(connection, tx, ct,
                     """
-                    insert into kernel.model_call (execution_id, ordinal, work_item_name, offering_id, idempotency_key, content, reserved_usd, turn)
-                    values ($1, $2, $3, $4, $5, $6, $7, $8)
+                    insert into kernel.model_call (execution_id, ordinal, work_item_name, offering_id, idempotency_key, content, reserved_usd, turn, inputs)
+                    values ($1, $2, $3, $4, $5, $6, $7, $8, $9)
                     """,
-                    begin.ExecutionId.Value, beginning.ModelCalls.Count + 1, begin.Call.WorkItemName, begin.Call.OfferingId, begin.Call.IdempotencyKey, begin.Call.Content, begin.Call.ReservedUsd, begin.Call.Turn).ConfigureAwait(false);
+                    begin.ExecutionId.Value, beginning.ModelCalls.Count + 1, begin.Call.WorkItemName, begin.Call.OfferingId, begin.Call.IdempotencyKey, begin.Call.Content, begin.Call.ReservedUsd, begin.Call.Turn,
+                    begin.Call.Inputs is { Count: > 0 } inputs ? JsonSerializer.Serialize(inputs) : null).ConfigureAwait(false);
                 await AdvanceAsync(connection, tx, begin, beginning.Phase, beginning.Revision + 1, ct).ConfigureAwait(false);
                 return await CommittedAsync(connection, tx, begin, ct).ConfigureAwait(false);
 
@@ -379,16 +385,17 @@ public sealed class PostgresExecutionStore : IExecutionStore, IDisposable, IAsyn
                 var publishing = await LockExecutionAsync(connection, tx, publish.ExecutionId, ct).ConfigureAwait(false);
                 if (publishing is null || publishing.Tenant != publish.Tenant || publishing.Revision != publish.ExpectedRevision
                     || publishing.Phase != ExecutionPhase.Running
-                    || publishing.Artifacts.Any(a => a.WorkItemName == publish.Artifact.WorkItemName))
+                    || publishing.Artifacts.Any(a => a.WorkItemName == publish.Artifact.WorkItemName && a.Version == publish.Artifact.Version))
                     return new CommitOutcome(CommitOutcomeKind.Conflict, null, null);
 
                 await ExecuteAsync(connection, tx, ct,
                     """
-                    insert into kernel.artifact (execution_id, ordinal, work_item_name, artifact_type, offering_id, content)
-                    values ($1, $2, $3, $4, $5, $6)
+                    insert into kernel.artifact (execution_id, ordinal, work_item_name, artifact_type, offering_id, content, version, content_hash)
+                    values ($1, $2, $3, $4, $5, $6, $7, $8)
                     """,
                     publish.ExecutionId.Value, publishing.Artifacts.Count + 1, publish.Artifact.WorkItemName,
-                    publish.Artifact.ArtifactType, publish.Artifact.OfferingId, publish.Artifact.Content).ConfigureAwait(false);
+                    publish.Artifact.ArtifactType, publish.Artifact.OfferingId, publish.Artifact.Content, publish.Artifact.Version,
+                    publish.Artifact.ContentHash).ConfigureAwait(false);
                 await AdvanceAsync(connection, tx, publish, publishing.Phase, publishing.Revision + 1, ct).ConfigureAwait(false);
                 return await CommittedAsync(connection, tx, publish, ct).ConfigureAwait(false);
 
@@ -505,7 +512,7 @@ public sealed class PostgresExecutionStore : IExecutionStore, IDisposable, IAsyn
     {
         await using var command = new NpgsqlCommand(
             """
-            select work_item_name, artifact_type, offering_id, content
+            select work_item_name, artifact_type, offering_id, content, version, content_hash
             from kernel.artifact where execution_id = $1 order by ordinal
             """,
             connection, tx);
@@ -513,7 +520,7 @@ public sealed class PostgresExecutionStore : IExecutionStore, IDisposable, IAsyn
         await using var reader = await command.ExecuteReaderAsync(ct).ConfigureAwait(false);
         var items = new List<PublishedArtifact>();
         while (await reader.ReadAsync(ct).ConfigureAwait(false))
-            items.Add(new PublishedArtifact(reader.GetString(0), reader.GetString(1), reader.GetString(2), reader.GetString(3)));
+            items.Add(new PublishedArtifact(reader.GetString(0), reader.GetString(1), reader.GetString(2), reader.GetString(3), reader.GetInt32(4), reader.GetString(5)));
         return items.ToArray();
     }
 
@@ -595,7 +602,7 @@ public sealed class PostgresExecutionStore : IExecutionStore, IDisposable, IAsyn
     {
         await using var command = new NpgsqlCommand(
             """
-            select work_item_name, offering_id, idempotency_key, content, failed_attempts, last_failure, reserved_usd, actual_usd, turn, tool_requests
+            select work_item_name, offering_id, idempotency_key, content, failed_attempts, last_failure, reserved_usd, actual_usd, turn, tool_requests, inputs
             from kernel.model_call where execution_id = $1 order by ordinal
             """,
             connection, tx);
@@ -612,7 +619,8 @@ public sealed class PostgresExecutionStore : IExecutionStore, IDisposable, IAsyn
                 await reader.IsDBNullAsync(6, ct).ConfigureAwait(false) ? null : reader.GetDecimal(6),
                 await reader.IsDBNullAsync(7, ct).ConfigureAwait(false) ? null : reader.GetDecimal(7),
                 reader.GetInt32(8),
-                await reader.IsDBNullAsync(9, ct).ConfigureAwait(false) ? null : ToolRequestsOf(reader.GetString(9))));
+                await reader.IsDBNullAsync(9, ct).ConfigureAwait(false) ? null : ToolRequestsOf(reader.GetString(9)),
+                await reader.IsDBNullAsync(10, ct).ConfigureAwait(false) ? null : JsonSerializer.Deserialize<ArtifactReference[]>(reader.GetString(10))));
         }
         return items.ToArray();
     }

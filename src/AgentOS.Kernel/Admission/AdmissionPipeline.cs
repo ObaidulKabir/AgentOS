@@ -246,7 +246,7 @@ public sealed class AdmissionPipeline
                     idempotencyKey = begin.IdempotencyKey,
                 })),
                 command.ExpectedRevision ?? throw new InvalidOperationException("State stage requires a revision."),
-                new ModelCallJournal(begin.WorkItemName, begin.OfferingId, begin.IdempotencyKey, Content: null, ReservedUsd: begin.ReserveUsd, Turn: begin.Turn)),
+                new ModelCallJournal(begin.WorkItemName, begin.OfferingId, begin.IdempotencyKey, Content: null, ReservedUsd: begin.ReserveUsd, Turn: begin.Turn, Inputs: begin.Inputs)),
             CompleteModelCallPayload done => new CompleteModelCallCommit(
                 command.Tenant,
                 command.ExecutionId,
@@ -342,9 +342,10 @@ public sealed class AdmissionPipeline
                     artifactType = publish.ArtifactType,
                     offeringId = publish.OfferingId,
                     content = publish.Content,
+                    version = publish.Version,
                 })),
                 command.ExpectedRevision ?? throw new InvalidOperationException("State stage requires a revision."),
-                new PublishedArtifact(publish.WorkItemName, publish.ArtifactType, publish.OfferingId, publish.Content)),
+                new PublishedArtifact(publish.WorkItemName, publish.ArtifactType, publish.OfferingId, publish.Content, publish.Version)),
             CompleteExecutionPayload => new ApplyTransitionCommit(
                 command.Tenant,
                 command.ExecutionId,
@@ -686,6 +687,10 @@ public sealed class AdmissionPipeline
             case BeginModelCallPayload begin when visible.ModelCallOf(begin.WorkItemName) is { Content: null }:
                 problem = new CheckProblem("model-call-open", "The previous model call has no recorded response yet.");
                 return false;
+            case BeginModelCallPayload begin when begin.Inputs?.Any(input => !visible.Artifacts.Any(a => a.WorkItemName == input.WorkItemName
+                && a.Version == input.Version && a.ContentHash == input.ContentHash)) == true:
+                problem = new CheckProblem("input-mismatch", "A model call may read only artifact versions that are published with the stated hash.");
+                return false;
             case BeginModelCallPayload begin when !visible.AcceptsTurn(begin.WorkItemName, begin.Turn):
                 problem = new CheckProblem("turn-out-of-order", "Model call turns start at 1 and each follows the answered turn before it.");
                 return false;
@@ -782,8 +787,11 @@ public sealed class AdmissionPipeline
             case PublishArtifactPayload when command.ExpectedRevision != visible.Revision:
                 problem = new CheckProblem("revision-mismatch", "Expected revision does not match the execution.");
                 return false;
-            case PublishArtifactPayload publish when visible.Artifacts.Any(a => a.WorkItemName == publish.WorkItemName):
-                problem = new CheckProblem("artifact-exists", "This work item already has a published artifact.");
+            case PublishArtifactPayload publish when visible.Artifacts.Any(a => a.WorkItemName == publish.WorkItemName && a.Version == publish.Version):
+                problem = new CheckProblem("artifact-exists", "This version of the work item's artifact is already published.");
+                return false;
+            case PublishArtifactPayload publish when publish.Version != visible.Artifacts.Count(a => a.WorkItemName == publish.WorkItemName) + 1:
+                problem = new CheckProblem("artifact-version-out-of-order", "Artifact versions are published in order, one after another, with no gaps.");
                 return false;
             case BeginStepPayload when visible is null:
                 problem = new CheckProblem("execution-missing", "Execution does not exist.");

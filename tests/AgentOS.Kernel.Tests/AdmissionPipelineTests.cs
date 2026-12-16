@@ -717,6 +717,91 @@ public class AdmissionPipelineTests
             new BeginModelCallPayload(workItem, "pinned-1", "model:" + workItem + ":" + turn, Turn: turn),
             target: null);
 
+    [Fact]
+    public async Task ANewVersionAppendsAndItsHashIsTheHashOfItsContent()
+    {
+        var (pipeline, _) = Harness();
+        var started = await pipeline.SubmitAsync(Start());
+        var first = await pipeline.SubmitAsync(Publish("compose", "pub-1", 1, "first", started.State!.Revision));
+        var second = await pipeline.SubmitAsync(Publish("compose", "pub-2", 2, "second", first.State!.Revision));
+
+        Assert.True(second.Accepted, second.Message);
+        var latest = second.State!.LatestArtifact("compose")!;
+        Assert.Equal(2, latest.Version);
+        Assert.Equal(ArtifactHash.Of("second"), latest.ContentHash);
+        Assert.Equal(2, second.State.Artifacts.Count(artifact => artifact.WorkItemName == "compose"));
+    }
+
+    [Fact]
+    public async Task AVersionThatSkipsANumberIsRefused()
+    {
+        var (pipeline, _) = Harness();
+        var started = await pipeline.SubmitAsync(Start());
+        var first = await pipeline.SubmitAsync(Publish("compose", "pub-1", 1, "first", started.State!.Revision));
+
+        var skipped = await pipeline.SubmitAsync(Publish("compose", "pub-3", 3, "third", first.State!.Revision));
+
+        Assert.False(skipped.Accepted);
+        Assert.Equal("artifact-version-out-of-order", skipped.Rule);
+    }
+
+    [Fact]
+    public async Task AVersionThatIsAlreadyPublishedIsRefused()
+    {
+        var (pipeline, _) = Harness();
+        var started = await pipeline.SubmitAsync(Start());
+        var first = await pipeline.SubmitAsync(Publish("compose", "pub-1", 1, "first", started.State!.Revision));
+
+        var repeated = await pipeline.SubmitAsync(Publish("compose", "pub-1-again", 1, "again", first.State!.Revision));
+
+        Assert.False(repeated.Accepted);
+        Assert.Equal("artifact-exists", repeated.Rule);
+    }
+
+    [Fact]
+    public async Task AModelCallMayReadOnlyTheVersionAndHashThatArePublished()
+    {
+        var (pipeline, _) = Harness();
+        var started = await pipeline.SubmitAsync(Start());
+        var published = await pipeline.SubmitAsync(Publish("gather", "pub-gather", 1, "findings [c1].", started.State!.Revision));
+        var read = new ArtifactReference("gather", 1, ArtifactHash.Of("findings [c1]."));
+
+        var call = await pipeline.SubmitAsync(InputCall("call", published.State!.Revision, read));
+
+        Assert.True(call.Accepted, call.Message);
+        Assert.Equal(new[] { read }, call.State!.ModelCallOf("compose")!.Inputs);
+    }
+
+    [Fact]
+    public async Task AModelCallReadingAHashThatIsNotPublishedIsRefused()
+    {
+        var (pipeline, _) = Harness();
+        var started = await pipeline.SubmitAsync(Start());
+        var published = await pipeline.SubmitAsync(Publish("gather", "pub-gather", 1, "findings [c1].", started.State!.Revision));
+        var wrong = new ArtifactReference("gather", 1, ArtifactHash.Of("something else"));
+
+        var refused = await pipeline.SubmitAsync(InputCall("call", published.State!.Revision, wrong));
+
+        Assert.False(refused.Accepted);
+        Assert.Equal("input-mismatch", refused.Rule);
+    }
+
+    [Fact]
+    public void AStoredArtifactWhoseContentNoLongerMatchesItsHashIsNotUsed()
+    {
+        var changed = new PublishedArtifact("gather", "Brief", "pinned-1", "edited", 1, ArtifactHash.Of("original"));
+
+        Assert.Throws<InvalidOperationException>(() => ArtifactHash.Verify(changed));
+    }
+
+    private static CommandEnvelope Publish(string workItem, string key, int version, string content, long revision) =>
+        Build(key, "exec-1", Acme, Operator, "cmd-" + key, revision, CommandTypes.PublishArtifact, 1,
+            new PublishArtifactPayload(workItem, "Brief", "pinned-1", content, version), target: null);
+
+    private static CommandEnvelope InputCall(string key, long revision, ArtifactReference input) =>
+        Build(key, "exec-1", Acme, Operator, "cmd-" + key, revision, CommandTypes.BeginModelCall, 1,
+            new BeginModelCallPayload("compose", "pinned-1", "model:compose:" + key, Inputs: [input]), target: null);
+
     private static (AdmissionPipeline Pipeline, InMemoryExecutionStore Store) MoneyPipeline(params MoneyBudgetRule[] rules)
     {
         var store = new InMemoryExecutionStore();

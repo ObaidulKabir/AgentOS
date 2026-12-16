@@ -137,7 +137,7 @@ public sealed partial class StandardLoop
             key: "begin:" + callKey,
             type: CommandTypes.BeginModelCall,
             revision: state.Revision,
-            payload: new BeginModelCallPayload(step.WorkItemName, step.PinnedOfferingId, callKey, step.ReserveUsd, turn),
+            payload: new BeginModelCallPayload(step.WorkItemName, step.PinnedOfferingId, callKey, step.ReserveUsd, turn, step.Inputs),
             cancellationToken).ConfigureAwait(false);
         return !begun.Accepted || begun.State is null
             ? (null, new LocalRunResult(false, start, null, null, begun.Message, Rejection: begun))
