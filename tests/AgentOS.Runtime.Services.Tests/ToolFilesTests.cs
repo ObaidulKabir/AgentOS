@@ -135,6 +135,9 @@ public class ToolFilesTests
         var call = Assert.Single(result.State.CapabilityCalls!);
         Assert.Equal("Search", call.Capability);
         Assert.Equal(200, call.Status);
+        // The brief read the findings as the version and hash that were published, so the journal can show what it read.
+        var gathered = result.State.Artifacts.Single(artifact => artifact.WorkItemName == "gather");
+        Assert.Equal(new ArtifactReference("gather", 1, ArtifactHash.Of(gathered.Content)), Assert.Single(result.State.ModelCallOf("compose")!.Inputs!));
         // The Researcher was offered the Search tool, and only that one.
         var offered = gateway.Requests.First(request => request.WorkItemName == "gather");
         Assert.Equal(["Search"], offered.Tools.Select(tool => tool.Name).ToArray());

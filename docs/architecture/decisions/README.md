@@ -84,6 +84,7 @@ What becomes easier, what becomes harder, and what follow-up work it creates.
 | [0038](0038-pluggable-offering-sources.md) | Model offerings come from pluggable sources (ModelLattice, file, later providers) through one local projection; amends ADR-0008 | DM-09 | Accepted |
 | [0039](0039-tool-gateway-and-capability-invocation.md) | Tool calls go through an admitted `InvokeCapability` command and the Tool Gateway, journaled before sending; HTTP first, then MCP | RT-06, RT-07, §9.3 | Accepted; kernel, journal, gateways and tool loop built; CLI wiring pending |
 | [0040](0040-mcp-tool-transport.md) | MCP tools are called through the Tool Gateway over Streamable HTTP, with the same address rules; stdio waits for its own decision | RT-07, §9.3 | Accepted, built |
+| [0041](0041-artifact-references-and-versions.md) | Artifact references pin a version by content hash; a model call records the versions it reads; revisions append versions | DM-10, AOL §4.4, §4.6, Runtime §8.2 | Accepted, built in part |
 
 ### Deliberately not locked
 

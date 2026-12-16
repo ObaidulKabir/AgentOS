@@ -3,7 +3,30 @@ using AgentOS.Abstractions;
 namespace AgentOS.Kernel.State;
 
 /// <summary>One immutable output of a work item, recorded with the offering that produced it.</summary>
-public sealed record PublishedArtifact(string WorkItemName, string ArtifactType, string OfferingId, string Content);
+/// <summary>
+/// One immutable version of a work item's artifact (ADR-0041). <see cref="ContentHash"/> is the SHA-256 of the content
+/// unless a stored hash is given, which is then checked by <see cref="ArtifactHash.Verify"/> before the content is used.
+/// </summary>
+public sealed record PublishedArtifact(string WorkItemName, string ArtifactType, string OfferingId, string Content, int Version = 1, string? Hash = null)
+{
+    public string ContentHash { get; } = Hash ?? ArtifactHash.Of(Content);
+}
+
+/// <summary>SHA-256 of artifact content, as lowercase hex over its UTF-8 bytes (ADR-0041).</summary>
+public static class ArtifactHash
+{
+    public static string Of(string content) =>
+        Convert.ToHexString(System.Security.Cryptography.SHA256.HashData(System.Text.Encoding.UTF8.GetBytes(content))).ToLowerInvariant();
+
+    /// <summary>Refuses content whose stored hash does not match it, so a changed artifact is never used as an input.</summary>
+    public static void Verify(PublishedArtifact artifact)
+    {
+        if (Of(artifact.Content) != artifact.ContentHash)
+        {
+            throw new InvalidOperationException($"Artifact '{artifact.WorkItemName}' version {artifact.Version} fails its content hash and is not used.");
+        }
+    }
+}
 
 /// <summary>
 /// A model call for one work item. <see cref="Content"/> is null until the response is recorded.
@@ -13,7 +36,8 @@ public sealed record PublishedArtifact(string WorkItemName, string ArtifactType,
 /// </summary>
 public sealed record ModelCallJournal(
     string WorkItemName, string OfferingId, string IdempotencyKey, string? Content, int FailedAttempts = 0, string? LastFailure = null,
-    decimal? ReservedUsd = null, decimal? ActualUsd = null, int Turn = 1, IReadOnlyList<ModelToolRequest>? ToolRequests = null);
+    decimal? ReservedUsd = null, decimal? ActualUsd = null, int Turn = 1, IReadOnlyList<ModelToolRequest>? ToolRequests = null,
+    IReadOnlyList<ArtifactReference>? Inputs = null);
 
 /// <summary>
 /// A capability (tool) call for one work item. <see cref="Status"/> and <see cref="Body"/> are null until the
@@ -50,6 +74,10 @@ public sealed record ExecutionState(
     IReadOnlyList<WorkAllocation>? Allocations = null,
     IReadOnlyList<CapabilityCallJournal>? CapabilityCalls = null)
 {
+    /// <summary>The newest published version of a work item's artifact, or null when it has none.</summary>
+    public PublishedArtifact? LatestArtifact(string workItemName) =>
+        Artifacts.Where(artifact => artifact.WorkItemName == workItemName).MaxBy(artifact => artifact.Version);
+
     public WorkAllocation? AllocationOf(string workItemName) => Allocations?.FirstOrDefault(a => a.WorkItemName == workItemName);
 
     /// <summary>The latest model call of a work item. Each turn of a work item is one call (ADR-0039 amendment).</summary>

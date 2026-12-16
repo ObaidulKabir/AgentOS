@@ -363,7 +363,7 @@ public sealed class InMemoryExecutionStore : IExecutionStore
                         || publishing.Tenant != publish.Tenant
                         || publishing.Revision != publish.ExpectedRevision
                         || publishing.Phase != ExecutionPhase.Running
-                        || publishing.Artifacts.Any(a => a.WorkItemName == publish.Artifact.WorkItemName))
+                        || publishing.Artifacts.Any(a => a.WorkItemName == publish.Artifact.WorkItemName && a.Version == publish.Artifact.Version))
                     {
                         return new CommitOutcome(CommitOutcomeKind.Conflict, null, null);
                     }

@@ -787,13 +787,18 @@ public class LocalWorkRunnerTests
     public void AnArgumentIsMatchedToADependencyByWholeName()
     {
         // 'regather.output' mentions regather, not gather.
-        var input = WorkInputs.For(
+        var input = WorkInputs.Resolve(
             ["regather.output"],
             ["gather", "regather"],
             "app input",
-            new Dictionary<string, string> { ["gather"] = "gather out", ["regather"] = "regather out" });
+            new Dictionary<string, PublishedArtifact>
+            {
+                ["gather"] = new("gather", "t", "p", "gather out"),
+                ["regather"] = new("regather", "t", "p", "regather out"),
+            });
 
-        Assert.Equal("regather out", input);
+        Assert.Equal("regather out", input.Text);
+        Assert.Equal(new ArtifactReference("regather", 1, ArtifactHash.Of("regather out")), Assert.Single(input.Sources));
     }
 
     [Fact]

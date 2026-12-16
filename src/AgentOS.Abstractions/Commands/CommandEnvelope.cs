@@ -74,13 +74,18 @@ public sealed record CancelExecutionPayload(string Reason) : CommandPayload;
 /// Publishes the output of one work item. The offering id is the pinned model that produced
 /// <see cref="Content"/>; admission records it and does not call the model itself.
 /// </summary>
-public sealed record PublishArtifactPayload(string WorkItemName, string ArtifactType, string OfferingId, string Content) : CommandPayload;
+public sealed record PublishArtifactPayload(string WorkItemName, string ArtifactType, string OfferingId, string Content, int Version = 1) : CommandPayload;
 
 /// <summary>
 /// Records that a model call is about to be sent. The call itself happens only after this commits (ADR-0014).
 /// <see cref="ReserveUsd"/> is the most the call may cost, reserved before it is sent. Null means the call names no reservation.
 /// </summary>
-public sealed record BeginModelCallPayload(string WorkItemName, string OfferingId, string IdempotencyKey, decimal? ReserveUsd = null, int Turn = 1) : CommandPayload;
+public sealed record BeginModelCallPayload(
+    string WorkItemName, string OfferingId, string IdempotencyKey, decimal? ReserveUsd = null, int Turn = 1,
+    IReadOnlyList<ArtifactReference>? Inputs = null) : CommandPayload;
+
+/// <summary>A reference to one artifact version a model call reads (ADR-0041). The hash must match the published version.</summary>
+public sealed record ArtifactReference(string WorkItemName, int Version, string ContentHash);
 
 /// <summary>
 /// Records that an attempt at a journaled model call failed, so the count of failed attempts

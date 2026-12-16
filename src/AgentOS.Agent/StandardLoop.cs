@@ -16,7 +16,8 @@ public sealed record WorkStep(
     string PinnedOfferingId,
     decimal? ReserveUsd = null,
     IReadOnlyList<string>? Tools = null,
-    bool Gated = false);
+    bool Gated = false,
+    IReadOnlyList<ArtifactReference>? Inputs = null);
 
 /// <summary>
 /// The command that opens the execution. Every run re-sends it with the same key, which the
@@ -220,7 +221,7 @@ public sealed partial class StandardLoop
                 key: "begin:" + callKey,
                 type: CommandTypes.BeginModelCall,
                 revision: state.Revision,
-                payload: new BeginModelCallPayload(step.WorkItemName, step.PinnedOfferingId, callKey, step.ReserveUsd),
+                payload: new BeginModelCallPayload(step.WorkItemName, step.PinnedOfferingId, callKey, step.ReserveUsd, Inputs: step.Inputs),
                 cancellationToken).ConfigureAwait(false);
             if (!begun.Accepted || begun.State is null)
             {
