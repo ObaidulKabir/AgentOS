@@ -26,7 +26,7 @@ public class CliProviderTests
 
             Assert.True(exitCode == 0, stderr);
             Assert.Equal(2, stdout.Split("answer from local-model").Length - 1);
-            Assert.Contains("event 12 Execution.Completed", stdout);
+            Assert.Contains("event 14 Execution.Completed", stdout);
             Assert.Equal(ExecutionPhase.Completed, (await store.FindExecutionAsync(new ExecutionId("via-provider")))!.Phase);
             Assert.Equal(2, provider.Requests.Count);
             Assert.All(provider.Requests, request => Assert.Equal("Bearer sk-local-test", request.Authorization));
@@ -92,7 +92,7 @@ public class CliProviderTests
         var (exitCode, _, stderr) = await Run(["run", "--local", MarketBriefPath(), "--offering", "brief", "--input", "x", .. model], new InMemoryExecutionStore());
 
         Assert.Equal(2, exitCode);
-        Assert.Contains("either --recording or --providers", stderr);
+        Assert.Contains("exactly one of --recording, --turns or --providers", stderr);
     }
 
     private static async Task<(int ExitCode, string Stdout, string Stderr)> Run(string[] args, IExecutionStore store)

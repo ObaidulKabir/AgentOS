@@ -7,6 +7,7 @@ using AgentOS.Language.Csm;
 using AgentOS.Language.Diagnostics;
 using AgentOS.Language.Semantics;
 using AgentOS.Language.Syntax;
+using AgentOS.Resources;
 using AgentOS.Runtime.Services;
 
 namespace AgentOS.Runtime.Services.Tests;
@@ -292,8 +293,9 @@ public class LocalWorkRunnerTests
         Assert.Null(compiled.Error);
         var deployment = compiled.Deployment!;
         Assert.Equal(["gather", "compose"], deployment.Plan.Select(item => item.WorkItemName).ToArray());
-        Assert.Contains("budget limit 'money <= 10 USD' is not enforced yet", deployment.Warnings);
+        Assert.DoesNotContain(deployment.Warnings, warning => warning.Contains("money <= 10 USD", StringComparison.Ordinal));
         Assert.Contains("budget limit 'wallTime <= deadline' is not enforced yet", deployment.Warnings);
+        Assert.Equal(5m, deployment.PlanWith("pinned-1")[0].ReserveUsd);
 
         var gateway = new RecordingGateway();
         var store = new InMemoryExecutionStore();
@@ -332,6 +334,175 @@ public class LocalWorkRunnerTests
             (await store.ExecutionEventsAsync(executionId)).Select(happened => happened.Type).ToArray());
     }
 
+    [Theory]
+    [InlineData("4.50", true)]
+    [InlineData("1.00", false)]
+    public async Task CrossingTheWarningShareSwitchesTheProfileBeforeTheNextCall(string firstCallCost, bool crossed)
+    {
+        var deployment = CompileMarketBrief();
+        var cost = decimal.Parse(firstCallCost, System.Globalization.CultureInfo.InvariantCulture);
+        // Gather costs firstCallCost; with compose's 5 USD reservation still to come, only 4.50 is under 80% of 10.
+        var gateway = new PricedGateway(cost == 4.50m ? 8.50m : cost);
+        var store = new InMemoryExecutionStore();
+        var runner = new LocalWorkRunner(new AdmissionPipeline(store, deployment.Catalog), gateway);
+        var executionId = new ExecutionId("exec-threshold");
+        var plan = deployment.PlanWith("pinned-1", reserveUsd: 0.5m, profileOfferings: new Dictionary<(string, string), string> { [("Writer", "fast")] = "fast-1" });
+
+        var result = await runner.RunPlanAsync(
+            deployment.Tenant, deployment.Host, executionId, new CorrelationId("corr"), plan, "EU payments",
+            thresholdSwitches: deployment.ThresholdSwitches);
+
+        Assert.True(result.Completed, result.Failure);
+        Assert.Equal(["pinned-1", crossed ? "fast-1" : "pinned-1"], gateway.Offerings.ToArray());
+        Assert.Equal(crossed, result.State!.BudgetThresholdReached);
+        Assert.Equal(crossed ? "fast" : null, result.State.ProfileOf("Writer"));
+        var events = (await store.ExecutionEventsAsync(executionId)).Select(e => e.Type).ToList();
+        Assert.Equal(crossed ? 1 : 0, events.Count(type => type == EventTypes.BudgetThresholdReached));
+        Assert.Equal(crossed ? 1 : 0, events.Count(type => type == EventTypes.AgentProfileSwitched));
+    }
+
+    [Fact]
+    public async Task APolicyThatDeniesTheSwitchLeavesTheWorkOnItsOffering()
+    {
+        var deployment = CompileMarketBrief();
+        var catalog = new AdmissionCatalog(
+            [deployment.Host.Id, new PrincipalId("Researcher"), new PrincipalId("Writer"), Deployment.Reactor("MarketBrief").Id],
+            [
+                .. new[] { AdmissionActions.StartExecution, AdmissionActions.RecordStep, AdmissionActions.CompleteExecution, AdmissionActions.RecordBudget }
+                    .Select(action => new Grant(deployment.Tenant, deployment.Host.Id, action)),
+                .. new[] { "Researcher", "Writer" }.SelectMany(agent => new[] { AdmissionActions.ModelCall, AdmissionActions.PublishArtifact }
+                    .Select(action => new Grant(deployment.Tenant, new PrincipalId(agent), action))),
+                new Grant(deployment.Tenant, Deployment.Reactor("MarketBrief").Id, AdmissionActions.SwitchProfile),
+            ],
+            [.. new[] { "Researcher", "Writer" }.SelectMany(agent => new[] { AdmissionActions.ModelCall, AdmissionActions.PublishArtifact }
+                .Select(action => new AutonomyConstraint(new PrincipalId(agent), action, AutonomyVerdict.Allow)))],
+            [new PolicyConstraint(AdmissionActions.SwitchProfile, AutonomyVerdict.Deny)],
+            money: [new MoneyBudgetRule(10m)],
+            warnAt: 0.8m,
+            profiles: [new DeclaredProfile("Writer", "fast")]);
+        var gateway = new PricedGateway(8.50m);
+        var runner = new LocalWorkRunner(new AdmissionPipeline(new InMemoryExecutionStore(), catalog), gateway);
+        var plan = deployment.PlanWith("pinned-1", reserveUsd: 0.5m, profileOfferings: new Dictionary<(string, string), string> { [("Writer", "fast")] = "fast-1" });
+
+        var result = await runner.RunPlanAsync(
+            deployment.Tenant, deployment.Host, new ExecutionId("exec-deny-switch"), new CorrelationId("corr"), plan, "x",
+            thresholdSwitches: deployment.ThresholdSwitches);
+
+        Assert.True(result.Completed, result.Failure);
+        Assert.Equal(["pinned-1", "pinned-1"], gateway.Offerings.ToArray());
+        Assert.Null(result.State!.ProfileOf("Writer"));
+    }
+
+    private static readonly OfferingCatalog Catalog = new("test-1",
+    [
+        Offering("small", "acme", "standard", 250_000, 1m),
+        Offering("judge-same-developer", "acme", "advanced", 250_000, 20m),
+        Offering("big", "other", "advanced", 1_000_000, 5m),
+        Offering("short", "third", "premium", 32_000, 0.1m),
+    ]);
+
+    private static ModelOffering Offering(string id, string family, string tier, long window, decimal price) =>
+        new(id, family, "P", tier, window, ["toolUse"], price, price);
+
+    private static Task<LocalRunResult> RunSelected(
+        Deployment deployment, IExecutionStore store, IInferenceGateway gateway, OfferingCatalog catalog, string execution) =>
+        new LocalWorkRunner(new AdmissionPipeline(store, deployment.Catalog), gateway).RunPlanAsync(
+            deployment.Tenant, deployment.Host, new ExecutionId(execution), new CorrelationId("corr"), deployment.PlanWith("", reserveUsd: 0.5m), "EU payments",
+            thresholdSwitches: deployment.ThresholdSwitches, selection: new ModelSelection(catalog, deployment.Models!));
+
+    [Fact]
+    public async Task EachWorkItemGetsTheCheapestFeasibleOfferingAndTheChoiceIsRecorded()
+    {
+        var deployment = CompileMarketBrief();
+        var gateway = new PricedGateway(0.10m);
+        var store = new InMemoryExecutionStore();
+
+        var result = await RunSelected(deployment, store, gateway, Catalog, "exec-selected");
+
+        Assert.True(result.Completed, result.Failure);
+        // Gather: "short" has too little context. Compose: its gate needs an advanced judge from another developer.
+        Assert.Equal(["small", "small"], gateway.Offerings.ToArray());
+        Assert.Equal("small", result.State!.AllocationOf("compose")!.OfferingId);
+        var made = (await store.ExecutionEventsAsync(new ExecutionId("exec-selected"))).Where(e => e.Type == EventTypes.AllocationMade).ToList();
+        Assert.Equal(2, made.Count);
+        Assert.Contains("does not meet", made[0].PayloadJson);
+        Assert.Contains("evaluatorPlan", made[1].PayloadJson);
+        Assert.Contains("test-1", made[1].PayloadJson);
+    }
+
+    [Fact]
+    public async Task AGateWithNoIndependentEvaluatorMakesTheAllocationInfeasible()
+    {
+        var deployment = CompileMarketBrief();
+        var onlyOneDeveloper = Catalog with { Offerings = Catalog.Offerings.Where(o => o.ModelFamily == "acme").ToList() };
+        var gateway = new PricedGateway(0.10m);
+        var store = new InMemoryExecutionStore();
+
+        var result = await RunSelected(deployment, store, gateway, onlyOneDeveloper, "exec-infeasible");
+
+        Assert.False(result.Completed);
+        Assert.Contains("No offering is feasible for work item 'compose'", result.Failure);
+        Assert.Contains("independent (by modelFamily)", result.Failure);
+        Assert.Equal(ExecutionPhase.Failed, result.State!.Phase);
+        Assert.Single(gateway.Offerings);
+        var types = (await store.ExecutionEventsAsync(new ExecutionId("exec-infeasible"))).Select(e => e.Type).ToList();
+        Assert.Contains(EventTypes.AllocationInfeasible, types);
+        Assert.Equal(EventTypes.ExecutionFailed, types[^1]);
+    }
+
+    [Fact]
+    public async Task AResumedRunKeepsTheAllocatedOfferingWhenTheCatalogChanges()
+    {
+        var deployment = CompileMarketBrief();
+        var store = new InMemoryExecutionStore();
+        var first = await RunSelected(deployment, store, new FailingGateway("compose"), Catalog, "exec-resume-selected");
+        Assert.False(first.Completed);
+
+        var cheaper = Catalog with { Version = "test-2", Offerings = [.. Catalog.Offerings, Offering("cheaper", "new", "standard", 250_000, 0.01m)] };
+        var gateway = new PricedGateway(0.10m);
+        var second = await RunSelected(deployment, store, gateway, cheaper, "exec-resume-selected");
+
+        Assert.True(second.Completed, second.Failure);
+        Assert.Equal(["small"], gateway.Offerings.ToArray());
+    }
+
+    [Fact]
+    public async Task AProfileSwitchReallocatesByTheProfilesRequirements()
+    {
+        var deployment = CompileMarketBrief();
+        var gateway = new PricedGateway(8.50m);
+        var catalog = Catalog with { Offerings = [.. Catalog.Offerings, Offering("basic", "new", "basic", 250_000, 0.01m)] };
+
+        var result = await RunSelected(deployment, new InMemoryExecutionStore(), gateway, catalog, "exec-profile-selected");
+
+        Assert.True(result.Completed, result.Failure);
+        // Writer's default has no tier requirement; "fast" asks for standard or better.
+        Assert.Equal(["basic", "small"], gateway.Offerings.ToArray());
+        Assert.Equal("fast", result.State!.AllocationOf("compose")!.Profile);
+    }
+
+    private static Deployment CompileMarketBrief()
+    {
+        var host = new Principal(new PrincipalId("aos-local"), CommandOrigin.System);
+        var compiled = Deployment.Compile(File.ReadAllText(MarketBriefPath()), new TenantId("local"), host, callers: []);
+        Assert.Null(compiled.Error);
+        return compiled.Deployment!;
+    }
+
+    private sealed class PricedGateway(decimal firstCost) : IInferenceGateway
+    {
+        private readonly List<string> _offerings = [];
+
+        public IReadOnlyList<string> Offerings => _offerings;
+
+        public Task<InferenceResponse> CompleteAsync(InferenceRequest request, CancellationToken cancellationToken = default)
+        {
+            var cost = _offerings.Count == 0 ? firstCost : 0.10m;
+            _offerings.Add(request.OfferingId);
+            return Task.FromResult(new InferenceResponse(request.OfferingId, "out:" + request.WorkItemName, cost));
+        }
+    }
+
     [Fact]
     public async Task DenyingANamedCapabilityDoesNotDenyModelCalls()
     {
@@ -346,7 +517,7 @@ public class LocalWorkRunnerTests
         Assert.True(result.Completed, result.Failure);
         Assert.Single(gateway.Requests);
         Assert.Contains(
-            "autonomy rule 'deny call WebSearch' of agent 'Summarizer' is not enforced yet: no admitted command is checked as 'capability.invoke'",
+            "autonomy rule 'deny call WebSearch' of agent 'Summarizer' is not enforced yet: the kernel checks capability.invoke for every capability, so a rule for one capability is not installed yet",
             deployment.Warnings);
     }
 
@@ -377,13 +548,12 @@ public class LocalWorkRunnerTests
 
         Assert.Equal(
             [
-                "autonomy rule 'allow tools with effects read . *' of agent 'Summarizer' is not enforced yet: no admitted command is checked as 'capability.invoke'",
+                "autonomy rule 'allow tools with effects read . *' of agent 'Summarizer' is not enforced yet: the kernel does not check effect classes yet, so a rule with an effect filter is not installed",
                 "autonomy rule 'deny delegate' of agent 'Summarizer' is not enforced yet: no admitted command is checked as 'coordination.delegate'",
                 "autonomy rule 'deny message' of agent 'Summarizer' is not enforced yet: no admitted command is checked as 'coordination.message'",
                 "autonomy rule 'allow split depth <= 1' of agent 'Summarizer' is not enforced yet: no admitted command is checked as 'work.split'",
-                "autonomy rule 'allow spend <= 2 USD per assignment' of agent 'Summarizer' is a spend limit, which only budgets enforce, and money budgets are not enforced yet",
+                "autonomy rule 'allow spend <= 2 USD per assignment' of agent 'Summarizer' is a spend limit for one agent, which is not enforced yet: only the application's money budget is",
                 "autonomy rule 'deny teleport' of agent 'Summarizer' names no known action and is ignored",
-                "policy rule 'deny allocate' of application 'SummarizeOnce' is not enforced yet: no admitted command is checked as 'resource.allocate'",
             ],
             deployment.Warnings);
         var agent = new PrincipalId("Summarizer");
@@ -395,6 +565,7 @@ public class LocalWorkRunnerTests
     [InlineData("call", AdmissionActions.ModelCall, VerbEnforcement.Admission)]
     [InlineData("call WebSearch", AutonomyActions.CapabilityInvoke, VerbEnforcement.NotYet)]
     [InlineData("tools with effects read.*", AutonomyActions.CapabilityInvoke, VerbEnforcement.NotYet)]
+    [InlineData("tools", AutonomyActions.CapabilityInvoke, VerbEnforcement.Admission)]
     [InlineData("publish", AdmissionActions.PublishArtifact, VerbEnforcement.Admission)]
     [InlineData("step", AdmissionActions.RecordStep, VerbEnforcement.Admission)]
     [InlineData("start", AdmissionActions.StartExecution, VerbEnforcement.Admission)]
@@ -404,7 +575,7 @@ public class LocalWorkRunnerTests
     [InlineData("delegate", "coordination.delegate", VerbEnforcement.NotYet)]
     [InlineData("message Researcher", "coordination.message", VerbEnforcement.NotYet)]
     [InlineData("split depth <= 1", "work.split", VerbEnforcement.NotYet)]
-    [InlineData("allocate", "resource.allocate", VerbEnforcement.NotYet)]
+    [InlineData("allocate", "resource.allocate", VerbEnforcement.Admission)]
     [InlineData("spend <= 2 USD per assignment", null, VerbEnforcement.Budget)]
     [InlineData("teleport", null, VerbEnforcement.Unknown)]
     public void EachAolVerbHasOneAdmissionKey(string action, string? key, VerbEnforcement enforcement)

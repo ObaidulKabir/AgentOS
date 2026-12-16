@@ -13,7 +13,9 @@ public sealed record WorkStep(
     string Instruction,
     string InputText,
     string ArtifactType,
-    string PinnedOfferingId);
+    string PinnedOfferingId,
+    decimal? ReserveUsd = null,
+    IReadOnlyList<string>? Tools = null);
 
 /// <summary>
 /// The command that opens the execution. Every run re-sends it with the same key, which the
@@ -43,7 +45,8 @@ public sealed record LocalRunResult(
     string? Failure,
     ExecutionState? State = null,
     AdmissionResult? Rejection = null,
-    bool ModelCallGaveUp = false);
+    bool ModelCallGaveUp = false,
+    bool Infeasible = false);
 
 /// <summary>
 /// The T0 reasoning loop for one work item. It admits a step, journals the model call before
@@ -52,7 +55,7 @@ public sealed record LocalRunResult(
 /// Several loops may run on one execution at once; each command is sent through
 /// <see cref="CommandSender"/>, which retries a lost revision race.
 /// </summary>
-public sealed class StandardLoop
+public sealed partial class StandardLoop
 {
     /// <summary>How many failed attempts a model call gets before the loop stops trying it.</summary>
     public const int DefaultMaxFailedAttempts = 3;
@@ -60,13 +63,15 @@ public sealed class StandardLoop
     private readonly CommandSender _sender;
     private readonly IInferenceGateway _gateway;
     private readonly int _maxFailedAttempts;
+    private readonly ToolCatalog? _tools;
 
-    public StandardLoop(AdmissionPipeline pipeline, IInferenceGateway gateway, int maxFailedAttempts = DefaultMaxFailedAttempts)
+    public StandardLoop(AdmissionPipeline pipeline, IInferenceGateway gateway, int maxFailedAttempts = DefaultMaxFailedAttempts, ToolCatalog? tools = null)
     {
         _sender = new CommandSender(pipeline ?? throw new ArgumentNullException(nameof(pipeline)));
         _gateway = gateway ?? throw new ArgumentNullException(nameof(gateway));
         ArgumentOutOfRangeException.ThrowIfLessThan(maxFailedAttempts, 1);
         _maxFailedAttempts = maxFailedAttempts;
+        _tools = tools;
     }
 
     /// <summary>Test seam. Runs after the response is journaled and before the artifact is published.</summary>
@@ -149,7 +154,9 @@ public sealed class StandardLoop
         else
         {
             var agent = new Principal(new PrincipalId(step.Assignee), CommandOrigin.Agent);
-            var (called, response, failed) = await CallModelAsync(start, tenant, agent, executionId, correlationId, step, state, cancellationToken).ConfigureAwait(false);
+            var (called, response, failed) = step.Tools is { Count: > 0 }
+                ? await CallTurnsAsync(start, tenant, agent, executionId, correlationId, step, state, cancellationToken).ConfigureAwait(false)
+                : await CallModelAsync(start, tenant, agent, executionId, correlationId, step, state, cancellationToken).ConfigureAwait(false);
             if (failed is not null || called is null || response is null)
             {
                 return failed ?? new LocalRunResult(false, start, null, null, "The model call did not finish.");
@@ -197,7 +204,7 @@ public sealed class StandardLoop
         CancellationToken cancellationToken)
     {
         var callKey = "model:" + executionId.Value + ":" + step.WorkItemName;
-        var journal = state.ModelCalls.FirstOrDefault(c => c.WorkItemName == step.WorkItemName);
+        var journal = state.ModelCallOf(step.WorkItemName);
         if (journal is null)
         {
             var begun = await SubmitAsync(tenant, issuer, executionId, correlationId,
@@ -205,7 +212,7 @@ public sealed class StandardLoop
                 key: "begin:" + callKey,
                 type: CommandTypes.BeginModelCall,
                 revision: state.Revision,
-                payload: new BeginModelCallPayload(step.WorkItemName, step.PinnedOfferingId, callKey),
+                payload: new BeginModelCallPayload(step.WorkItemName, step.PinnedOfferingId, callKey, step.ReserveUsd),
                 cancellationToken).ConfigureAwait(false);
             if (!begun.Accepted || begun.State is null)
             {
@@ -213,7 +220,7 @@ public sealed class StandardLoop
             }
 
             state = begun.State;
-            journal = state.ModelCalls.FirstOrDefault(c => c.WorkItemName == step.WorkItemName);
+            journal = state.ModelCallOf(step.WorkItemName);
         }
 
         if (journal is null || journal.OfferingId != step.PinnedOfferingId)
@@ -253,7 +260,7 @@ public sealed class StandardLoop
                 return (null, null, new LocalRunResult(false, start, null, null, ex.Message, Rejection: recorded));
             }
 
-            var counted = recorded.State.ModelCalls.First(c => c.WorkItemName == step.WorkItemName);
+            var counted = recorded.State.ModelCallOf(step.WorkItemName)!;
             return (null, null, counted.FailedAttempts >= _maxFailedAttempts
                 ? GaveUp(start, counted, recorded.State)
                 : new LocalRunResult(false, start, null, null, ex.Message, recorded.State));
@@ -269,7 +276,7 @@ public sealed class StandardLoop
             key: "complete:" + callKey,
             type: CommandTypes.CompleteModelCall,
             revision: state.Revision,
-            payload: new CompleteModelCallPayload(step.WorkItemName, inference.OfferingId, inference.Content),
+            payload: new CompleteModelCallPayload(step.WorkItemName, inference.OfferingId, inference.Content, inference.CostUsd),
             cancellationToken).ConfigureAwait(false);
         if (!completed.Accepted || completed.State is null)
         {

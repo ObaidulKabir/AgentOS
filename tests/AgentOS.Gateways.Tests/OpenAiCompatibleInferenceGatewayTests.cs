@@ -33,6 +33,23 @@ public class OpenAiCompatibleInferenceGatewayTests
         Assert.Equal("EU payments", messages[1].GetProperty("content").GetString());
     }
 
+    [Theory]
+    [InlineData(""","usage":{"prompt_tokens":1000,"completion_tokens":500}""", "0.0006")]
+    [InlineData(""","usage":{"prompt_tokens":1000}""", null)]
+    [InlineData("", null)]
+    public async Task ReportsTheCostFromTheProvidersTokenCountsAndTheConfiguredPrice(string usage, string? cost)
+    {
+        var body = """{"choices":[{"message":{"content":"A short brief."}}]""" + usage + "}";
+        var connection = new ProviderConnection(new Uri("https://x.test/v1"), "m", Key, new TokenPrice(0.15m, 0.90m));
+        var gateway = new OpenAiCompatibleInferenceGateway(
+            new Dictionary<string, ProviderConnection> { ["brief"] = connection },
+            new HttpClient(FakeProvider.Answering(HttpStatusCode.OK, body)));
+
+        var response = await gateway.CompleteAsync(Request());
+
+        Assert.Equal(cost is null ? null : decimal.Parse(cost, System.Globalization.CultureInfo.InvariantCulture), response.CostUsd);
+    }
+
     [Fact]
     public async Task AnOfferingWithoutAConnectionFailsWithoutCallingAnyProvider()
     {

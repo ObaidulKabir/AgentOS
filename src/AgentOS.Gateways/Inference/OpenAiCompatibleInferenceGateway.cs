@@ -1,6 +1,7 @@
 using System.Net.Http.Headers;
 using System.Net.Http.Json;
 using System.Text.Json;
+using System.Text.Json.Nodes;
 
 namespace AgentOS.Gateways.Inference;
 
@@ -8,10 +9,11 @@ namespace AgentOS.Gateways.Inference;
 /// Where one offering is served: the provider's API base URL and its own model id (the two
 /// fields ModelLattice reports as an offering's connection), and the API key. Only the gateway
 /// holds the key (ADR-0015), and <see cref="ToString"/> never shows it.
+/// <see cref="Price"/> is optional; without it a call reports no cost.
 /// </summary>
 public sealed class ProviderConnection
 {
-    public ProviderConnection(Uri apiBaseUrl, string modelId, string apiKey)
+    public ProviderConnection(Uri apiBaseUrl, string modelId, string apiKey, TokenPrice? price = null)
     {
         ArgumentNullException.ThrowIfNull(apiBaseUrl);
         ArgumentException.ThrowIfNullOrWhiteSpace(modelId);
@@ -31,7 +33,10 @@ public sealed class ProviderConnection
         ApiBaseUrl = apiBaseUrl;
         ModelId = modelId;
         ApiKey = apiKey;
+        Price = price;
     }
+
+    public TokenPrice? Price { get; }
 
     public Uri ApiBaseUrl { get; }
 
@@ -41,6 +46,9 @@ public sealed class ProviderConnection
 
     public override string ToString() => $"{ModelId} at {ApiBaseUrl}";
 }
+
+/// <summary>What the provider charges for one offering, in USD per million tokens.</summary>
+public sealed record TokenPrice(decimal InputUsdPerMillion, decimal OutputUsdPerMillion);
 
 /// <summary>
 /// Calls an OpenAI-compatible Chat Completions endpoint (OpenAI, OpenRouter, Azure OpenAI, Ollama,
@@ -74,17 +82,84 @@ public sealed class OpenAiCompatibleInferenceGateway : IInferenceGateway
     public async Task<InferenceResponse> CompleteAsync(InferenceRequest request, CancellationToken cancellationToken = default)
     {
         ArgumentNullException.ThrowIfNull(request);
-        if (!_connections.TryGetValue(request.OfferingId, out var connection))
-        {
-            throw new InferenceException($"No provider connection for offering '{request.OfferingId}'.");
-        }
-
-        using var message = new HttpRequestMessage(HttpMethod.Post, Endpoint(connection))
-        {
-            Content = JsonContent.Create(
+        var connection = Connection(request.OfferingId);
+        var body = await PostAsync(
+            request.OfferingId,
+            connection,
+            JsonContent.Create(
                 new ChatRequest(connection.ModelId, [new ChatMessage("system", request.Instruction), new ChatMessage("user", request.InputText)]),
                 options: Json),
+            cancellationToken).ConfigureAwait(false);
+
+        string? content;
+        try
+        {
+            content = TextOf(body);
+        }
+        catch (JsonException)
+        {
+            throw new InferenceException($"Offering '{request.OfferingId}' answered with something other than a chat completion.");
+        }
+
+        if (string.IsNullOrWhiteSpace(content))
+        {
+            throw new InferenceException($"Offering '{request.OfferingId}' returned no text{Detail(body, connection)}.");
+        }
+
+        return new InferenceResponse(request.OfferingId, content, CostOf(body, connection.Price));
+    }
+
+    /// <summary>
+    /// One turn of a conversation in which the model may ask for tools (ADR-0039 amendment). The answer is either
+    /// text, or one or more tool requests, which the caller admits and answers before asking again.
+    /// </summary>
+    public async Task<TurnResponse> CompleteTurnAsync(TurnRequest request, CancellationToken cancellationToken = default)
+    {
+        ArgumentNullException.ThrowIfNull(request);
+        var connection = Connection(request.OfferingId);
+        var payload = new JsonObject
+        {
+            ["model"] = connection.ModelId,
+            ["messages"] = new JsonArray(request.Messages.Select(ToJson).ToArray<JsonNode?>()),
         };
+        if (request.Tools.Count > 0)
+        {
+            payload["tools"] = new JsonArray(request.Tools.Select(tool => (JsonNode?)new JsonObject
+            {
+                ["type"] = "function",
+                ["function"] = new JsonObject
+                {
+                    ["name"] = tool.Name,
+                    ["description"] = tool.Description,
+                    ["parameters"] = tool.Parameters.DeepClone(),
+                },
+            }).ToArray());
+        }
+
+        var body = await PostAsync(
+            request.OfferingId,
+            connection,
+            new StringContent(payload.ToJsonString(), System.Text.Encoding.UTF8, "application/json"),
+            cancellationToken).ConfigureAwait(false);
+
+        var (content, calls) = AnswerOf(request.OfferingId, body, connection);
+        if (content is null && calls.Count == 0)
+        {
+            throw new InferenceException($"Offering '{request.OfferingId}' returned neither text nor a tool request{Detail(body, connection)}.");
+        }
+
+        return new TurnResponse(request.OfferingId, content, calls, CostOf(body, connection.Price));
+    }
+
+    private ProviderConnection Connection(string offeringId) =>
+        _connections.TryGetValue(offeringId, out var connection)
+            ? connection
+            : throw new InferenceException($"No provider connection for offering '{offeringId}'.");
+
+    /// <summary>Sends one chat completion request and returns the provider's answer. Every failure becomes an <see cref="InferenceException"/>.</summary>
+    private async Task<string> PostAsync(string offeringId, ProviderConnection connection, HttpContent content, CancellationToken cancellationToken)
+    {
+        using var message = new HttpRequestMessage(HttpMethod.Post, Endpoint(connection)) { Content = content };
         message.Headers.Authorization = new AuthenticationHeaderValue("Bearer", connection.ApiKey);
 
         try
@@ -94,16 +169,10 @@ public sealed class OpenAiCompatibleInferenceGateway : IInferenceGateway
             if (!response.IsSuccessStatusCode)
             {
                 throw new InferenceException(
-                    $"Offering '{request.OfferingId}' failed: the provider answered {(int)response.StatusCode}{Detail(body, connection)}.");
+                    $"Offering '{offeringId}' failed: the provider answered {(int)response.StatusCode}{Detail(body, connection)}.");
             }
 
-            var content = TextOf(body);
-            if (string.IsNullOrWhiteSpace(content))
-            {
-                throw new InferenceException($"Offering '{request.OfferingId}' returned no text{Detail(body, connection)}.");
-            }
-
-            return new InferenceResponse(request.OfferingId, content);
+            return body;
         }
         catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
         {
@@ -111,16 +180,85 @@ public sealed class OpenAiCompatibleInferenceGateway : IInferenceGateway
         }
         catch (OperationCanceledException)
         {
-            throw new InferenceException($"Offering '{request.OfferingId}' timed out.");
+            throw new InferenceException($"Offering '{offeringId}' timed out.");
         }
         catch (HttpRequestException ex)
         {
-            throw new InferenceException($"Offering '{request.OfferingId}' could not be reached: {Redact(ex.Message, connection)}");
+            throw new InferenceException($"Offering '{offeringId}' could not be reached: {Redact(ex.Message, connection)}");
         }
         catch (JsonException)
         {
-            throw new InferenceException($"Offering '{request.OfferingId}' answered with something other than a chat completion.");
+            throw new InferenceException($"Offering '{offeringId}' answered with something other than a chat completion.");
         }
+    }
+
+    private static JsonDocument ParseAnswer(string offeringId, string body)
+    {
+        try
+        {
+            return JsonDocument.Parse(body);
+        }
+        catch (JsonException)
+        {
+            throw new InferenceException($"Offering '{offeringId}' answered with something other than a chat completion.");
+        }
+    }
+
+    private static JsonObject ToJson(TurnMessage message)
+    {
+        var json = new JsonObject { ["role"] = message.Role, ["content"] = message.Content };
+        if (message.ToolCalls is { Count: > 0 } calls)
+        {
+            json["tool_calls"] = new JsonArray(calls.Select(call => (JsonNode?)new JsonObject
+            {
+                ["id"] = call.Id,
+                ["type"] = "function",
+                ["function"] = new JsonObject { ["name"] = call.Name, ["arguments"] = call.ArgumentsJson },
+            }).ToArray());
+        }
+
+        if (message.ToolCallId is not null)
+        {
+            json["tool_call_id"] = message.ToolCallId;
+        }
+
+        return json;
+    }
+
+    private (string? Content, IReadOnlyList<ToolCallRequest> Calls) AnswerOf(string offeringId, string body, ProviderConnection connection)
+    {
+        using var document = ParseAnswer(offeringId, body);
+        var root = document.RootElement;
+        if (root.ValueKind != JsonValueKind.Object
+            || !root.TryGetProperty("choices", out var choices) || choices.ValueKind != JsonValueKind.Array
+            || choices.GetArrayLength() == 0
+            || !choices[0].TryGetProperty("message", out var answer) || answer.ValueKind != JsonValueKind.Object)
+        {
+            throw new InferenceException($"Offering '{offeringId}' answered with something other than a chat completion.");
+        }
+
+        string? content = answer.TryGetProperty("content", out var text) && text.ValueKind == JsonValueKind.String ? text.GetString() : null;
+        var calls = new List<ToolCallRequest>();
+        if (answer.TryGetProperty("tool_calls", out var requested) && requested.ValueKind == JsonValueKind.Array)
+        {
+            foreach (var call in requested.EnumerateArray())
+            {
+                var id = call.TryGetProperty("id", out var idValue) && idValue.ValueKind == JsonValueKind.String ? idValue.GetString() : null;
+                var function = call.TryGetProperty("function", out var fn) && fn.ValueKind == JsonValueKind.Object ? fn : default;
+                var name = function.ValueKind == JsonValueKind.Object && function.TryGetProperty("name", out var nameValue) && nameValue.ValueKind == JsonValueKind.String
+                    ? nameValue.GetString() : null;
+                var arguments = function.ValueKind == JsonValueKind.Object && function.TryGetProperty("arguments", out var argsValue) && argsValue.ValueKind == JsonValueKind.String
+                    ? argsValue.GetString() : "{}";
+                if (string.IsNullOrWhiteSpace(id) || string.IsNullOrWhiteSpace(name))
+                {
+                    throw new InferenceException($"Offering '{offeringId}' asked for a tool without an id or a name{Detail(body, connection)}.");
+                }
+
+                calls.Add(new ToolCallRequest(id, name, arguments ?? "{}"));
+            }
+        }
+
+        return (string.IsNullOrWhiteSpace(content) ? null : content, calls);
     }
 
     private static Uri Endpoint(ProviderConnection connection) =>
@@ -144,6 +282,34 @@ public sealed class OpenAiCompatibleInferenceGateway : IInferenceGateway
 
         return null;
     }
+
+    /// <summary>
+    /// The call's cost from the token counts the provider reports and the configured price. Null when either
+    /// is missing, so the budget keeps the reservation instead of recording a cost that is too low.
+    /// </summary>
+    private static decimal? CostOf(string body, TokenPrice? price)
+    {
+        if (price is null)
+        {
+            return null;
+        }
+
+        using var document = JsonDocument.Parse(body);
+        if (!document.RootElement.TryGetProperty("usage", out var usage)
+            || usage.ValueKind != JsonValueKind.Object
+            || Tokens(usage, "prompt_tokens") is not { } input
+            || Tokens(usage, "completion_tokens") is not { } output)
+        {
+            return null;
+        }
+
+        return ((input * price.InputUsdPerMillion) + (output * price.OutputUsdPerMillion)) / 1_000_000m;
+    }
+
+    private static int? Tokens(JsonElement usage, string name) =>
+        usage.TryGetProperty(name, out var value) && value.ValueKind == JsonValueKind.Number && value.TryGetInt32(out var count) && count >= 0
+            ? count
+            : null;
 
     /// <summary>The provider's own error message when it sent one, shortened, and never with the key in it.</summary>
     private static string Detail(string body, ProviderConnection connection)

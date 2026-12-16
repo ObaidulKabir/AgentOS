@@ -136,7 +136,8 @@ public sealed class Lowering
         var policies = app.Policies.Select(p => new CsmPolicy(p.Name, LowerRules(p.Rules))).ToList();
         var requires = app.Requires.Select(r => new CsmRequires(r.Kind.ToString(), r.Name, r.Type is null ? null : LowerTypeRef(r.Type))).ToList();
 
-        return new ApplicationVersionCsm(Id(module, "application", app.Name), app.Name, inputs, budgetLimits, objectives, reactions, policies, requires);
+        return new ApplicationVersionCsm(Id(module, "application", app.Name), app.Name, inputs, budgetLimits, objectives, reactions, policies, requires,
+            app.Budget?.WarnAt is { } warnAt ? Slice(warnAt) : null);
     }
 
     private CsmObjective LowerObjective(string module, ObjectiveDecl o)

@@ -48,6 +48,7 @@ agent Researcher {
   autonomy {
     allow call
     allow publish
+    allow tools
     allow spend <= 2 USD per assignment
     deny delegate
   }

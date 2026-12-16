@@ -246,20 +246,21 @@ application MarketOnce {
 
 `gather` runs, then `compose`. Both calls use the one pinned recording, so both artifacts are that recorded text. The second call's input is the first artifact. Each item adds its own step, model call, and artifact to the trace.
 
-The reference application is [`samples/MarketBrief/MarketBrief.aol`](../../samples/MarketBrief/MarketBrief.aol). Researcher and Writer allow `call` and `publish`, the two commands this run issues for an agent. `allow spend <= 2 USD per assignment` and `allow message Researcher` name a narrower action, so each stays out of the catalog. `accept BriefAcceptance` and `on Budget.ThresholdReached` remain declarations. With the same `pinned.txt`, the command is:
+The reference application is [`samples/MarketBrief/MarketBrief.aol`](../../samples/MarketBrief/MarketBrief.aol). Researcher and Writer allow `call` and `publish`, the two commands this run issues for an agent. `allow spend <= 2 USD per assignment` and `allow message Researcher` name a narrower action, so each stays out of the catalog. `accept BriefAcceptance` remains a declaration. `on Budget.ThresholdReached` runs, as described below. With the same `pinned.txt`, the command is:
 
 ```text
 dotnet run --project src/AgentOS.Cli -- run --local samples/MarketBrief/MarketBrief.aol --offering pinned-1 --input "EU payments" --recording pinned.txt --execution market-brief
 ```
 
-The money and wall-time limits are reported on the error stream:
+The wall-time limit and the quality gate that is not run are reported on the error stream. The money limit is enforced: each planned call reserves an equal share of it before the call is sent, and a call is refused when its share no longer fits. After the call, its real cost replaces the reservation when the provider connection gives a price (see [Call a real model](#call-a-real-model)); otherwise the reservation counts as the cost. A call that costs more than was left keeps its response, and the next call is refused. The per-agent `spend` rules are not enforced yet.
+
+`warn at 80%` raises `Budget.ThresholdReached` once, after the work item during which money (spent plus reserved) or model calls reached that share of the limit. A reaction on it may `switch` an agent to one of its profiles, which affects work not yet started. With a pinned `--offering`, say which offering a profile uses with `--profile-offering Writer.fast=<offering id>`; without it the switch is recorded and the offering stays the same. With [`--offerings`](#let-agent-os-choose-the-model), the profile's own requirements choose instead. The REST API cannot map a profile to a pinned offering. Other reactions, other reaction commands and quality gates are reported as not run.
 
 ```text
-aos: warning: budget limit 'money <= 10 USD' is not enforced yet
 aos: warning: budget limit 'wallTime <= deadline' is not enforced yet
 ```
 
-The standard stream is the two artifacts and the twelve events. `compose` starts after `gather` has published, and both artifacts are the recording:
+The standard stream is the two artifacts and the fourteen events. A recording reports no cost, so both reservations count as spend and the 80% warning is reached after the second call. `compose` starts after `gather` has published, and both artifacts are the recording:
 
 ```text
 execution market-brief
@@ -280,7 +281,9 @@ event 8 ModelCall.IntentRecorded
 event 9 ModelCall.Completed
 event 10 Artifact.Published
 event 11 Step.Completed
-event 12 Execution.Completed
+event 12 Budget.ThresholdReached
+event 13 Agent.ProfileSwitched
+event 14 Execution.Completed
 ```
 
 Change `pinned.txt` to `a different summary` and run the first program again, with the same execution id:
@@ -328,6 +331,21 @@ curl -N -H "X-AgentOS-Tenant: local" -H "X-AgentOS-Principal: aos-api" http://12
 
 The start is admitted, then a background worker runs the work items under the same autonomy, policy and budget rules as `aos run`, and the stream closes after `Execution.Completed` (or `Execution.Failed` when governance refuses a work item). A start naming any other application is refused with 404 before anything is written. Sending the same start again resumes an execution that stopped before finishing, for example because a model call failed; it does nothing to a finished one. A model call gets three failed attempts in all, counted across resumes; the third fails the execution with `Execution.Failed`, naming the work item and the last failure. The input is stored when the execution is created, so a resuming start needs no input, and an input it does send is ignored.
 
+### Let Agent OS choose the model
+
+Instead of pinning one offering, give the runtime a list to choose from with `--offerings <file>` (for the API, `AGENTOS_OFFERINGS`). For each work item it drops every offering that fails a `require` line of the agent's `model` block (or of the profile it was switched to), or that would leave a mandatory gate without an independent model evaluator, and takes the lowest listed price of the rest. The choice, the excluded offerings with reasons and the evaluator plan are recorded as `Allocation.Made`. When nothing qualifies, `Allocation.Infeasible` is recorded and the execution fails.
+
+Build the file from [ModelLattice](https://modellattice-production.up.railway.app). Name the offerings you use and their tier, because ModelLattice publishes no tier; [`model-selection.json`](../../samples/MarketBrief/model-selection.json) is an example, and its tiers are placeholders to adjust.
+
+```text
+dotnet run --project src/AgentOS.Cli -- offerings pull --from https://modellattice-production.up.railway.app --select samples/MarketBrief/model-selection.json --out offerings.json
+dotnet run --project src/AgentOS.Cli -- run --local samples/MarketBrief/MarketBrief.aol --offerings offerings.json --input "EU payments" --providers offerings.json
+```
+
+A hand-written offerings file works too: `dotnet run --project src/AgentOS.Cli -- offerings pull --source file --select my-offerings.json --out offerings.json` checks it and writes it in the same format, with its families and tiers as you wrote them. ModelLattice is the default source.
+
+The snapshot also holds each offering's connection and price, so it serves as the `--providers` file. A model's developer counts as its family: two models from one developer are not independent. Only OpenAI-compatible endpoints are taken. Requirements understood are `tier >= <level>`, `contextWindow >= <n>k tokens` and capability names such as `toolUse`; any other excludes every offering. Gates are still not run, so the evaluator plan is recorded but not used.
+
 ### Call a real model
 
 `--providers` replaces `--recording` with a real OpenAI-compatible provider: OpenAI, OpenRouter, Azure OpenAI, or a local Ollama or vLLM. Write a connections file that maps the offering you pin to the provider's address and model, and names the environment variable that holds your key. The file never holds a key itself; one that does is refused, so the file is safe to commit.
@@ -349,6 +367,8 @@ OPENROUTER_API_KEY=<your key> dotnet run --project src/AgentOS.Cli -- run --loca
 ```
 
 The work item's instruction becomes the system message and its input the user message. The key travels only over https, or plain http to this machine. A missing key, or an offering the file does not name, stops the run before it starts. A call that fails, times out or cannot reach the provider is recorded as a failed attempt and leaves the execution running, so the same `--execution` resumes it; after the third failed attempt the execution fails instead. A response already journaled is never requested again. For the API, set `AGENTOS_PROVIDERS` to the file instead of `AGENTOS_RECORDING`.
+
+To record what each call costs, add the provider's price to the offering as `usdPerMillionInputTokens` and `usdPerMillionOutputTokens`. Give both or neither. The cost comes from the token counts the provider returns. Without a price or token counts, the money budget counts the reservation instead. A failed attempt records no cost, even if the provider charged for it.
 
 `apiBaseUrl` and `modelId` are the two fields ModelLattice reports as an offering's connection, so a connections file can be filled from ModelLattice's catalog. ModelLattice itself never calls the provider.
 

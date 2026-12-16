@@ -1,0 +1,149 @@
+using System.Net;
+using System.Text;
+using System.Text.Json.Nodes;
+using AgentOS.Abstractions;
+using AgentOS.Agent;
+using AgentOS.Gateways.Inference;
+using AgentOS.Kernel.Admission;
+using AgentOS.Kernel.State;
+using AgentOS.Runtime.Services;
+
+namespace AgentOS.Runtime.Services.Tests;
+
+public class ToolFilesTests
+{
+    private const string Tools = """
+        {"tools":{"Search":{"description":"Searches the index.","effect":"read.external","method":"GET",
+          "baseUrl":"https://search.example.test/v1","path":"/search","apiKeyEnv":"SEARCH_KEY",
+          "parameters":{"type":"object","properties":{"q":{"type":"string"}}}}}}
+        """;
+
+    private const string Turns = """
+        {"workItems":{
+          "gather":[
+            {"toolCalls":[{"id":"call-1","name":"Search","arguments":"{\"q\":\"EU payments\"}"}]},
+            {"content":"Findings: two sources."}],
+          "compose":[{"content":"A short brief on EU payments."}]}}
+        """;
+
+    [Fact]
+    public void AToolsFileBuildsRoutesAndTakesTheKeyFromTheEnvironment()
+    {
+        var catalog = ToolFiles.ParseTools(Tools, name => name == "SEARCH_KEY" ? "search-secret" : null);
+
+        var route = catalog.Routes["Search"];
+        Assert.Equal("read.external", route.EffectClass);
+        Assert.Equal("Searches the index.", route.Definition.Description);
+        Assert.Equal("object", route.Definition.Parameters["type"]!.GetValue<string>());
+    }
+
+    [Fact]
+    public void AToolWhoseKeyIsNotSetIsRefusedWithTheVariableName()
+    {
+        var problem = Assert.Throws<ToolFileException>(() => ToolFiles.ParseTools(Tools, _ => null));
+
+        Assert.Contains("SEARCH_KEY", problem.Message, StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public void AToolWithAnUnknownEffectIsRefused()
+    {
+        var bad = Tools.Replace("read.external", "wide.open", StringComparison.Ordinal);
+
+        var problem = Assert.Throws<ToolFileException>(() => ToolFiles.ParseTools(bad, _ => "k"));
+
+        Assert.Contains("wide.open", problem.Message, StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public void ATurnsFileScriptsEachWorkItemInOrder()
+    {
+        var scripts = ToolFiles.ParseTurns(Turns);
+
+        Assert.Equal(["gather", "compose"], scripts.Keys.ToArray());
+        var gather = scripts["gather"].ToArray();
+        Assert.Equal("Search", Assert.Single(gather[0].ToolCalls).Name);
+        Assert.Equal("Findings: two sources.", gather[1].Content);
+    }
+
+    [Fact]
+    public void ATurnWithNeitherTextNorToolCallsIsRefused()
+    {
+        var problem = Assert.Throws<ToolFileException>(() => ToolFiles.ParseTurns("""{"workItems":{"gather":[{}]}}"""));
+
+        Assert.Contains("gather", problem.Message, StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public async Task MarketBriefRunsItsSearchToolThroughTheRunnerFromFiles()
+    {
+        var host = new Principal(new PrincipalId("aos-local"), CommandOrigin.System);
+        var compiled = Deployment.Compile(File.ReadAllText(MarketBriefPath()), new TenantId("local"), host, callers: []);
+        Assert.Null(compiled.Error);
+        var deployment = compiled.Deployment!;
+        var searches = new CountingSearch();
+        var catalog = ToolFiles.ParseTools(Tools, _ => "search-secret", new HttpClient(searches));
+        var gateway = new ScriptedTurnGateway(ToolFiles.ParseTurns(Turns));
+        var store = new InMemoryExecutionStore();
+
+        var grants = new AdmissionCatalog(
+            [deployment.Host.Id, new PrincipalId("Researcher"), new PrincipalId("Writer")],
+            [
+                .. new[] { AdmissionActions.StartExecution, AdmissionActions.RecordStep, AdmissionActions.CompleteExecution }
+                    .Select(action => new Grant(deployment.Tenant, deployment.Host.Id, action)),
+                new Grant(deployment.Tenant, new PrincipalId("Researcher"), AdmissionActions.ModelCall),
+                new Grant(deployment.Tenant, new PrincipalId("Researcher"), AdmissionActions.PublishArtifact),
+                new Grant(deployment.Tenant, new PrincipalId("Researcher"), AdmissionActions.CapabilityInvoke),
+                new Grant(deployment.Tenant, new PrincipalId("Writer"), AdmissionActions.ModelCall),
+                new Grant(deployment.Tenant, new PrincipalId("Writer"), AdmissionActions.PublishArtifact),
+            ],
+            [
+                new AutonomyConstraint(new PrincipalId("Researcher"), AdmissionActions.ModelCall, AutonomyVerdict.Allow),
+                new AutonomyConstraint(new PrincipalId("Researcher"), AdmissionActions.PublishArtifact, AutonomyVerdict.Allow),
+                new AutonomyConstraint(new PrincipalId("Researcher"), AdmissionActions.CapabilityInvoke, AutonomyVerdict.Allow),
+                new AutonomyConstraint(new PrincipalId("Writer"), AdmissionActions.ModelCall, AutonomyVerdict.Allow),
+                new AutonomyConstraint(new PrincipalId("Writer"), AdmissionActions.PublishArtifact, AutonomyVerdict.Allow),
+            ]);
+
+        var result = await new LocalWorkRunner(new AdmissionPipeline(store, grants), gateway, tools: catalog).RunPlanAsync(
+            deployment.Tenant, deployment.Host, new ExecutionId("exec-market-brief-tools"), new CorrelationId("corr"),
+            deployment.PlanWith("pinned-1"), "EU payments");
+
+        Assert.True(result.Completed, result.Failure);
+        Assert.Equal(1, searches.Calls);
+        Assert.Equal("A short brief on EU payments.", result.State!.Artifacts.Single(a => a.WorkItemName == "compose").Content);
+        var call = Assert.Single(result.State.CapabilityCalls!);
+        Assert.Equal("Search", call.Capability);
+        Assert.Equal(200, call.Status);
+        // The Researcher was offered the Search tool, and only that one.
+        var offered = gateway.Requests.First(request => request.WorkItemName == "gather");
+        Assert.Equal(["Search"], offered.Tools.Select(tool => tool.Name).ToArray());
+    }
+
+    private static string MarketBriefPath()
+    {
+        var dir = AppContext.BaseDirectory;
+        while (dir is not null && !Directory.Exists(Path.Combine(dir, "samples")))
+        {
+            dir = Path.GetDirectoryName(dir);
+        }
+
+        Assert.NotNull(dir);
+        return Path.Combine(dir!, "samples", "MarketBrief", "MarketBrief.aol");
+    }
+
+    /// <summary>A fake search endpoint that answers every call and counts them.</summary>
+    private sealed class CountingSearch : HttpMessageHandler
+    {
+        public int Calls { get; private set; }
+
+        protected override Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, CancellationToken cancellationToken)
+        {
+            Calls++;
+            return Task.FromResult(new HttpResponseMessage(HttpStatusCode.OK)
+            {
+                Content = new StringContent("""{"hits":2}""", Encoding.UTF8, "application/json"),
+            });
+        }
+    }
+}

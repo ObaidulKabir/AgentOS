@@ -8,7 +8,8 @@ public sealed class ProviderConfigurationException(string message) : Exception(m
 /// Reads an environment's provider connections (ADR-0008: a provider is configured per
 /// environment): a JSON file mapping each offering id to the provider's API base URL, its model
 /// id and the name of the environment variable that holds the key. The file never holds a key,
-/// so it can be committed and shared.
+/// so it can be committed and shared. An offering may also give its price, as both
+/// <c>usdPerMillionInputTokens</c> and <c>usdPerMillionOutputTokens</c>, so that calls report their cost.
 /// <code>
 /// { "offerings": { "brief": { "apiBaseUrl": "https://openrouter.ai/api/v1",
 ///                             "modelId": "openai/gpt-4o-mini", "apiKeyEnv": "OPENROUTER_API_KEY" } } }
@@ -82,15 +83,36 @@ public static class ProviderConnections
             throw new ProviderConfigurationException($"offering '{offering}' has an apiBaseUrl that is not an absolute URL");
         }
 
+        var price = Price(entry, offering);
         try
         {
-            return new ProviderConnection(uri, modelId, key);
+            return new ProviderConnection(uri, modelId, key, price);
         }
         catch (ArgumentException)
         {
             // Every other field was checked above; what remains is the scheme.
             throw new ProviderConfigurationException($"offering '{offering}' has an apiBaseUrl that must use https, or http on this machine only");
         }
+    }
+
+    private static TokenPrice? Price(JsonElement entry, string offering)
+    {
+        const string Input = "usdPerMillionInputTokens";
+        const string Output = "usdPerMillionOutputTokens";
+        var hasInput = entry.TryGetProperty(Input, out var input);
+        var hasOutput = entry.TryGetProperty(Output, out var output);
+        if (!hasInput && !hasOutput)
+        {
+            return null;
+        }
+
+        // Half a price would under-count every call, so it is refused rather than read as zero.
+        return hasInput && hasOutput && Amount(input) is { } inputUsd && Amount(output) is { } outputUsd
+            ? new TokenPrice(inputUsd, outputUsd)
+            : throw new ProviderConfigurationException($"offering '{offering}' needs both \"{Input}\" and \"{Output}\" as non-negative numbers, or neither");
+
+        static decimal? Amount(JsonElement value) =>
+            value.ValueKind == JsonValueKind.Number && value.TryGetDecimal(out var amount) && amount >= 0 ? amount : null;
     }
 
     private static string Text(JsonElement entry, string name, string offering) =>

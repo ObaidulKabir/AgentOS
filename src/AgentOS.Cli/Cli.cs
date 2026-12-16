@@ -1,3 +1,4 @@
+using AgentOS.Resources;
 using AgentOS.Abstractions;
 using AgentOS.Agent;
 using AgentOS.Gateways.Inference;
@@ -32,7 +33,7 @@ public static class Cli
                                              canonical JSON (to <path> if given, else stdout).
           aos fmt <file.aol> [-o <path>]     Print the canonical form of a module (parse-only).
           aos test <file.aol>                Check, then run the module's 'test' declarations.
-          aos run --local <file.aol> --offering <id> --input <text> (--recording <file> | --providers <file>) [--execution <id>]
+          aos run --local <file.aol> (--offering <id> | --offerings <file>) --input <text> (--recording <file> | --turns <file> | --providers <file>) [--tools <file>] [--execution <id>] [--profile-offering Agent.profile=<id>]
                                          Run the first achievement objective's work items with one
                                          pinned offering (independent items run concurrently),
                                          complete the execution, then print the admitted events.
@@ -70,6 +71,7 @@ public static class Cli
             "fmt" => RunFmt(rest, stdout, stderr),
             "test" => RunTest(rest, stdout, stderr),
             "run" => await RunLocalAsync(rest, stdout, stderr, store, cancellationToken).ConfigureAwait(false),
+            "offerings" => await PullOfferingsAsync(rest, stdout, stderr, cancellationToken).ConfigureAwait(false),
             var other => Unknown(other, stderr),
         };
     }
@@ -166,11 +168,15 @@ public static class Cli
     {
         string? file = null;
         string? offering = null;
+        string? offeringsPath = null;
         string? input = null;
         string? recordingPath = null;
         string? providersPath = null;
+        string? turnsPath = null;
+        string? toolsPath = null;
         string? execution = null;
         var local = false;
+        var profileOfferings = new Dictionary<(string Agent, string Profile), string>();
 
         for (int i = 0; i < args.Length; i++)
         {
@@ -183,6 +189,13 @@ public static class Cli
                     if (!TakeValue(args, ref i, out offering))
                     {
                         stderr.WriteLine("aos: --offering needs a value");
+                        return 2;
+                    }
+                    break;
+                case "--offerings":
+                    if (!TakeValue(args, ref i, out offeringsPath))
+                    {
+                        stderr.WriteLine("aos: --offerings needs a path");
                         return 2;
                     }
                     break;
@@ -200,12 +213,35 @@ public static class Cli
                         return 2;
                     }
                     break;
+                case "--turns":
+                    if (!TakeValue(args, ref i, out turnsPath))
+                    {
+                        stderr.WriteLine("aos: --turns needs a path");
+                        return 2;
+                    }
+                    break;
+                case "--tools":
+                    if (!TakeValue(args, ref i, out toolsPath))
+                    {
+                        stderr.WriteLine("aos: --tools needs a path");
+                        return 2;
+                    }
+                    break;
                 case "--providers":
                     if (!TakeValue(args, ref i, out providersPath))
                     {
                         stderr.WriteLine("aos: --providers needs a path");
                         return 2;
                     }
+                    break;
+                case "--profile-offering":
+                    if (!TakeValue(args, ref i, out var mapping) || mapping?.Split('.', '=') is not [var agent, var profile, var mapped]
+                        || agent.Length == 0 || profile.Length == 0 || mapped.Length == 0)
+                    {
+                        stderr.WriteLine("aos: --profile-offering needs Agent.profile=<offering id>");
+                        return 2;
+                    }
+                    profileOfferings[(agent, profile)] = mapped;
                     break;
                 case "--execution":
                     if (!TakeValue(args, ref i, out execution) || string.IsNullOrWhiteSpace(execution))
@@ -235,9 +271,9 @@ public static class Cli
             stderr.WriteLine("aos: run currently requires --local");
             return 2;
         }
-        if (file is null || offering is null || input is null || (recordingPath is null) == (providersPath is null))
+        if (file is null || (offering is null) == (offeringsPath is null) || input is null || ModelSourceCount(recordingPath, turnsPath, providersPath) != 1)
         {
-            stderr.WriteLine("aos: run --local needs a file, --offering, --input, and either --recording or --providers");
+            stderr.WriteLine("aos: run --local needs a file, --input, either --offering or --offerings, and exactly one of --recording, --turns or --providers");
             return 2;
         }
         if (!File.Exists(file))
@@ -245,12 +281,47 @@ public static class Cli
             stderr.WriteLine($"aos: file not found: {file}");
             return 3;
         }
-        var modelSource = recordingPath ?? providersPath!;
+        var modelSource = recordingPath ?? turnsPath ?? providersPath!;
+        if (toolsPath is not null && !File.Exists(toolsPath))
+        {
+            stderr.WriteLine($"aos: file not found: {toolsPath}");
+            return 3;
+        }
         if (!File.Exists(modelSource))
         {
             stderr.WriteLine($"aos: file not found: {modelSource}");
             return 3;
         }
+
+        OfferingCatalog? catalog = null;
+        if (offeringsPath is not null)
+        {
+            if (profileOfferings.Count > 0)
+            {
+                stderr.WriteLine("aos: --profile-offering applies to a pinned --offering; with --offerings each profile's own requirements choose");
+                return 2;
+            }
+
+            if (!File.Exists(offeringsPath))
+            {
+                stderr.WriteLine($"aos: file not found: {offeringsPath}");
+                return 3;
+            }
+
+            try
+            {
+                catalog = OfferingCatalog.Parse(await File.ReadAllTextAsync(offeringsPath, cancellationToken).ConfigureAwait(false));
+            }
+            catch (OfferingCatalogException ex)
+            {
+                stderr.WriteLine($"aos: {offeringsPath}: {ex.Message}");
+                return 2;
+            }
+        }
+
+        var usable = catalog is null
+            ? profileOfferings.Values.Prepend(offering!).ToList()
+            : catalog.Offerings.Select(entry => entry.Id).ToList();
 
         IReadOnlyDictionary<string, ProviderConnection>? connections = null;
         if (providersPath is not null)
@@ -266,10 +337,13 @@ public static class Cli
                 return 2;
             }
 
-            if (!connections.ContainsKey(offering))
+            foreach (var id in usable)
             {
-                stderr.WriteLine($"aos: {providersPath} has no connection for offering '{offering}'");
-                return 2;
+                if (!connections.ContainsKey(id))
+                {
+                    stderr.WriteLine($"aos: {providersPath} has no connection for offering '{id}'");
+                    return 2;
+                }
             }
         }
 
@@ -290,13 +364,37 @@ public static class Cli
             stderr.WriteLine($"aos: warning: {warning}");
         }
 
-        using var http = connections is null ? null : OpenAiCompatibleInferenceGateway.CreateHttpClient();
-        IInferenceGateway gateway = connections is null
-            ? new RecordedInferenceGateway(new Dictionary<string, string>
+        foreach (var change in deployment.ThresholdSwitches.Where(change => catalog is null && !profileOfferings.ContainsKey((change.Agent, change.Profile))))
+        {
+            stderr.WriteLine($"aos: warning: profile '{change.Profile}' of agent '{change.Agent}' has no --profile-offering, so a switch to it keeps offering '{offering}'");
+        }
+
+        ToolCatalog? tools = null;
+        IReadOnlyDictionary<string, IEnumerable<TurnResponse>>? turns = null;
+        try
+        {
+            if (toolsPath is not null)
             {
-                [offering] = await File.ReadAllTextAsync(recordingPath!, cancellationToken).ConfigureAwait(false),
-            })
-            : new OpenAiCompatibleInferenceGateway(connections, http!);
+                tools = ToolFiles.ParseTools(await File.ReadAllTextAsync(toolsPath, cancellationToken).ConfigureAwait(false), Environment.GetEnvironmentVariable);
+            }
+
+            if (turnsPath is not null)
+            {
+                turns = ToolFiles.ParseTurns(await File.ReadAllTextAsync(turnsPath, cancellationToken).ConfigureAwait(false));
+            }
+        }
+        catch (ToolFileException ex)
+        {
+            stderr.WriteLine($"aos: {ex.Message}");
+            return 2;
+        }
+
+        using var http = connections is null ? null : OpenAiCompatibleInferenceGateway.CreateHttpClient();
+        IInferenceGateway gateway = connections is not null
+            ? new OpenAiCompatibleInferenceGateway(connections, http!)
+            : turns is not null
+                ? new ScriptedTurnGateway(turns)
+                : new RecordedInferenceGateway(await RecordingsAsync(recordingPath!, usable, cancellationToken).ConfigureAwait(false));
 
         var ownsStore = store is null;
         store ??= await OpenStoreAsync(stderr, cancellationToken).ConfigureAwait(false);
@@ -307,7 +405,8 @@ public static class Cli
 
         try
         {
-            return await RunAgainstStoreAsync(store, deployment, offering, input, gateway, execution, stdout, stderr, cancellationToken).ConfigureAwait(false);
+            var selection = catalog is null ? null : new ModelSelection(catalog, deployment.Models!);
+            return await RunAgainstStoreAsync(store, deployment, offering ?? "", profileOfferings, selection, input, gateway, tools, execution, stdout, stderr, cancellationToken).ConfigureAwait(false);
         }
         finally
         {
@@ -318,12 +417,102 @@ public static class Cli
         }
     }
 
+    /// <summary>
+    /// <c>aos offerings pull</c>: writes the offerings file that <c>--offerings</c> and <c>--providers</c> read, from one
+    /// source (ADR-0038). ModelLattice is the default; <c>--source file</c> checks a hand-written offerings file.
+    /// </summary>
+    private static async Task<int> PullOfferingsAsync(string[] args, TextWriter stdout, TextWriter stderr, CancellationToken cancellationToken)
+    {
+        const string usage = "aos: usage: aos offerings pull [--source modellattice|file] [--from <https ModelLattice url>] --select <file> --out <file>";
+        if (args is not ["pull", .. var rest] || rest.Length % 2 != 0)
+        {
+            stderr.WriteLine(usage);
+            return 2;
+        }
+
+        var flags = new Dictionary<string, string>(StringComparer.Ordinal);
+        for (var i = 0; i < rest.Length; i += 2)
+        {
+            if (rest[i] is not ("--source" or "--from" or "--select" or "--out") || !flags.TryAdd(rest[i], rest[i + 1]))
+            {
+                stderr.WriteLine(usage);
+                return 2;
+            }
+        }
+
+        if (!flags.TryGetValue("--select", out var select) || !flags.TryGetValue("--out", out var output))
+        {
+            stderr.WriteLine(usage);
+            return 2;
+        }
+
+        using var http = new HttpClient();
+        IOfferingSource source;
+        switch (flags.GetValueOrDefault("--source", "modellattice"))
+        {
+            case "modellattice":
+                if (!flags.TryGetValue("--from", out var from) || !Uri.TryCreate(from, UriKind.Absolute, out var url)
+                    || (url.Scheme != Uri.UriSchemeHttps && !(url.Scheme == Uri.UriSchemeHttp && url.IsLoopback)))
+                {
+                    stderr.WriteLine(usage);
+                    return 2;
+                }
+
+                source = new ModelLatticeSource(http, url);
+                break;
+            case "file" when !flags.ContainsKey("--from"):
+                source = new FileOfferingSource();
+                break;
+            default:
+                stderr.WriteLine(usage);
+                return 2;
+        }
+
+        if (!File.Exists(select))
+        {
+            stderr.WriteLine($"aos: file not found: {select}");
+            return 3;
+        }
+
+        try
+        {
+            var snapshot = await source.SnapshotAsync(await File.ReadAllTextAsync(select, cancellationToken).ConfigureAwait(false), cancellationToken).ConfigureAwait(false);
+            foreach (var reason in snapshot.Skipped)
+            {
+                stderr.WriteLine($"aos: warning: {reason}");
+            }
+
+            await File.WriteAllTextAsync(output, snapshot.Json, cancellationToken).ConfigureAwait(false);
+            stdout.WriteLine($"wrote {snapshot.Offerings} offerings from {source.Name} to {output}");
+            return 0;
+        }
+        catch (OfferingCatalogException ex)
+        {
+            stderr.WriteLine($"aos: {ex.Message}");
+            return 1;
+        }
+    }
+
+    /// <summary>How many model sources a run was given: exactly one of recording, turns or providers.</summary>
+    private static int ModelSourceCount(string? recording, string? turns, string? providers) =>
+        (recording is null ? 0 : 1) + (turns is null ? 0 : 1) + (providers is null ? 0 : 1);
+
+    /// <summary>Every offering a recorded run may use answers with the same recording.</summary>
+    private static async Task<Dictionary<string, string>> RecordingsAsync(string path, IEnumerable<string> offerings, CancellationToken cancellationToken)
+    {
+        var recording = await File.ReadAllTextAsync(path, cancellationToken).ConfigureAwait(false);
+        return offerings.Distinct(StringComparer.Ordinal).ToDictionary(id => id, _ => recording, StringComparer.Ordinal);
+    }
+
     private static async Task<int> RunAgainstStoreAsync(
         IExecutionStore store,
         Deployment deployment,
         string offering,
+        IReadOnlyDictionary<(string Agent, string Profile), string> profileOfferings,
+        ModelSelection? selection,
         string input,
         IInferenceGateway gateway,
+        ToolCatalog? tools,
         string? execution,
         TextWriter stdout,
         TextWriter stderr,
@@ -331,14 +520,16 @@ public static class Cli
     {
         var pipeline = new AdmissionPipeline(store, deployment.Catalog);
         var executionId = new ExecutionId(string.IsNullOrWhiteSpace(execution) ? Guid.NewGuid().ToString("n") : execution);
-        var result = await new LocalWorkRunner(pipeline, gateway).RunPlanAsync(
+        var result = await new LocalWorkRunner(pipeline, gateway, tools: tools).RunPlanAsync(
             deployment.Tenant,
             deployment.Host,
             executionId,
             new CorrelationId(executionId.Value),
-            deployment.PlanWith(offering),
+            deployment.PlanWith(offering, profileOfferings: profileOfferings),
             input,
-            cancellationToken: cancellationToken).ConfigureAwait(false);
+            cancellationToken: cancellationToken,
+            thresholdSwitches: deployment.ThresholdSwitches,
+            selection: selection).ConfigureAwait(false);
 
         var state = result.State;
         if (!result.Completed || state is null)

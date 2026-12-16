@@ -122,12 +122,123 @@ public sealed class InMemoryExecutionStore : IExecutionStore
                     _idempotency[idemKey] = apply.Idempotency;
                     return new CommitOutcome(CommitOutcomeKind.Committed, apply.Idempotency, next);
 
+                case BudgetThresholdCommit threshold:
+                    if (!_executions.TryGetValue(threshold.ExecutionId, out var spending)
+                        || spending.Tenant != threshold.Tenant
+                        || spending.Revision != threshold.ExpectedRevision
+                        || spending.Phase != ExecutionPhase.Running
+                        || spending.BudgetThresholdReached)
+                    {
+                        return new CommitOutcome(CommitOutcomeKind.Conflict, null, null);
+                    }
+
+                    var warned = spending with { BudgetThresholdReached = true, Revision = spending.Revision + 1 };
+                    AppendExecution(warned, threshold.Event, warned.Revision);
+                    _executions[warned.Id] = warned;
+                    _idempotency[idemKey] = threshold.Idempotency;
+                    return new CommitOutcome(CommitOutcomeKind.Committed, threshold.Idempotency, warned);
+
+                case SwitchAgentProfileCommit switching:
+                    if (!_executions.TryGetValue(switching.ExecutionId, out var current)
+                        || current.Tenant != switching.Tenant
+                        || current.Revision != switching.ExpectedRevision
+                        || current.Phase != ExecutionPhase.Running)
+                    {
+                        return new CommitOutcome(CommitOutcomeKind.Conflict, null, null);
+                    }
+
+                    var reassigned = current with
+                    {
+                        Profiles = (current.Profiles ?? [])
+                            .Where(p => p.Agent != switching.Selection.Agent)
+                            .Append(switching.Selection)
+                            .ToArray(),
+                        Revision = current.Revision + 1,
+                    };
+                    AppendExecution(reassigned, switching.Event, reassigned.Revision);
+                    _executions[reassigned.Id] = reassigned;
+                    _idempotency[idemKey] = switching.Idempotency;
+                    return new CommitOutcome(CommitOutcomeKind.Committed, switching.Idempotency, reassigned);
+
+                case AllocationCommit allocation:
+                    if (!_executions.TryGetValue(allocation.ExecutionId, out var allocating)
+                        || allocating.Tenant != allocation.Tenant
+                        || allocating.Revision != allocation.ExpectedRevision
+                        || allocating.Phase != ExecutionPhase.Running)
+                    {
+                        return new CommitOutcome(CommitOutcomeKind.Conflict, null, null);
+                    }
+
+                    var allocated = allocating with
+                    {
+                        Allocations = allocation.Allocation is null
+                            ? allocating.Allocations
+                            : (allocating.Allocations ?? [])
+                                .Where(a => a.WorkItemName != allocation.Allocation.WorkItemName)
+                                .Append(allocation.Allocation)
+                                .ToArray(),
+                        Revision = allocating.Revision + 1,
+                    };
+                    AppendExecution(allocated, allocation.Event, allocated.Revision);
+                    _executions[allocated.Id] = allocated;
+                    _idempotency[idemKey] = allocation.Idempotency;
+                    return new CommitOutcome(CommitOutcomeKind.Committed, allocation.Idempotency, allocated);
+
+                case InvokeCapabilityCommit invoke:
+                    if (!_executions.TryGetValue(invoke.ExecutionId, out var invoking)
+                        || invoking.Tenant != invoke.Tenant
+                        || invoking.Revision != invoke.ExpectedRevision
+                        || invoking.Phase != ExecutionPhase.Running
+                        || invoking.CapabilityCallOf(invoke.Call.WorkItemName, invoke.Call.IdempotencyKey) is not null)
+                    {
+                        return new CommitOutcome(CommitOutcomeKind.Conflict, null, null);
+                    }
+
+                    var invoked = invoking with
+                    {
+                        CapabilityCalls = (invoking.CapabilityCalls ?? []).Append(invoke.Call).ToArray(),
+                        Revision = invoking.Revision + 1,
+                    };
+                    AppendExecution(invoked, invoke.Event, invoked.Revision);
+                    _executions[invoked.Id] = invoked;
+                    _idempotency[idemKey] = invoke.Idempotency;
+                    return new CommitOutcome(CommitOutcomeKind.Committed, invoke.Idempotency, invoked);
+
+                case CompleteCapabilityInvocationCommit answer:
+                    var journaled = _executions.TryGetValue(answer.ExecutionId, out var answering)
+                        ? answering.CapabilityCallOf(answer.WorkItemName, answer.IdempotencyKey)
+                        : null;
+                    if (answering is null
+                        || answering.Tenant != answer.Tenant
+                        || answering.Revision != answer.ExpectedRevision
+                        || answering.Phase != ExecutionPhase.Running
+                        || journaled is null
+                        || journaled.Status is not null
+                        || journaled.Capability != answer.Capability)
+                    {
+                        return new CommitOutcome(CommitOutcomeKind.Conflict, null, null);
+                    }
+
+                    var answered = answering with
+                    {
+                        CapabilityCalls = answering.CapabilityCalls!
+                            .Select(c => c.WorkItemName == answer.WorkItemName && c.IdempotencyKey == answer.IdempotencyKey
+                                ? c with { Status = answer.Status, Body = answer.Body }
+                                : c)
+                            .ToArray(),
+                        Revision = answering.Revision + 1,
+                    };
+                    AppendExecution(answered, answer.Event, answered.Revision);
+                    _executions[answered.Id] = answered;
+                    _idempotency[idemKey] = answer.Idempotency;
+                    return new CommitOutcome(CommitOutcomeKind.Committed, answer.Idempotency, answered);
+
                 case BeginModelCallCommit begin:
                     if (!_executions.TryGetValue(begin.ExecutionId, out var beginning)
                         || beginning.Tenant != begin.Tenant
                         || beginning.Revision != begin.ExpectedRevision
                         || beginning.Phase != ExecutionPhase.Running
-                        || beginning.ModelCalls.Any(c => c.WorkItemName == begin.Call.WorkItemName))
+                        || !beginning.AcceptsTurn(begin.Call.WorkItemName, begin.Call.Turn))
                     {
                         return new CommitOutcome(CommitOutcomeKind.Conflict, null, null);
                     }
@@ -144,7 +255,7 @@ public sealed class InMemoryExecutionStore : IExecutionStore
 
                 case CompleteModelCallCommit complete:
                     var openCall = _executions.TryGetValue(complete.ExecutionId, out var completing)
-                        ? completing.ModelCalls.FirstOrDefault(c => c.WorkItemName == complete.WorkItemName)
+                        ? completing.ModelCallOf(complete.WorkItemName)
                         : null;
                     if (completing is null
                         || completing.Tenant != complete.Tenant
@@ -160,7 +271,9 @@ public sealed class InMemoryExecutionStore : IExecutionStore
                     var finished = completing with
                     {
                         ModelCalls = completing.ModelCalls
-                            .Select(c => c.WorkItemName == complete.WorkItemName ? c with { Content = complete.Content } : c)
+                            .Select(c => c.WorkItemName == complete.WorkItemName && c.Turn == openCall.Turn
+                                ? c with { Content = complete.Content, ActualUsd = complete.ActualUsd, ToolRequests = complete.ToolRequests }
+                                : c)
                             .ToArray(),
                         Revision = completing.Revision + 1,
                     };
@@ -171,7 +284,7 @@ public sealed class InMemoryExecutionStore : IExecutionStore
 
                 case RecordModelCallFailureCommit failure:
                     var failingCall = _executions.TryGetValue(failure.ExecutionId, out var failing)
-                        ? failing.ModelCalls.FirstOrDefault(c => c.WorkItemName == failure.WorkItemName)
+                        ? failing.ModelCallOf(failure.WorkItemName)
                         : null;
                     if (failing is null
                         || failing.Tenant != failure.Tenant
@@ -187,7 +300,7 @@ public sealed class InMemoryExecutionStore : IExecutionStore
                     var counted = failing with
                     {
                         ModelCalls = failing.ModelCalls
-                            .Select(c => c.WorkItemName == failure.WorkItemName
+                            .Select(c => c.WorkItemName == failure.WorkItemName && c.Turn == failingCall.Turn
                                 ? c with { FailedAttempts = failure.FailedAttempts, LastFailure = failure.LastFailure }
                                 : c)
                             .ToArray(),

@@ -24,18 +24,35 @@ if (string.IsNullOrWhiteSpace(appPath))
 else
 {
     var offering = Environment.GetEnvironmentVariable("AGENTOS_OFFERING");
+    var offeringsPath = Environment.GetEnvironmentVariable("AGENTOS_OFFERINGS");
     var recording = Environment.GetEnvironmentVariable("AGENTOS_RECORDING");
     var providers = Environment.GetEnvironmentVariable("AGENTOS_PROVIDERS");
-    if (string.IsNullOrWhiteSpace(offering) || string.IsNullOrWhiteSpace(recording) == string.IsNullOrWhiteSpace(providers))
+    if (string.IsNullOrWhiteSpace(offering) == string.IsNullOrWhiteSpace(offeringsPath) || string.IsNullOrWhiteSpace(recording) == string.IsNullOrWhiteSpace(providers))
     {
-        Console.Error.WriteLine("AGENTOS_APP needs AGENTOS_OFFERING and one of AGENTOS_RECORDING or AGENTOS_PROVIDERS.");
+        Console.Error.WriteLine("AGENTOS_APP needs one of AGENTOS_OFFERING or AGENTOS_OFFERINGS, and one of AGENTOS_RECORDING or AGENTOS_PROVIDERS.");
         return 2;
     }
 
+    AgentOS.Resources.OfferingCatalog? offerings = null;
+    if (!string.IsNullOrWhiteSpace(offeringsPath))
+    {
+        try
+        {
+            offerings = AgentOS.Resources.OfferingCatalog.Parse(await File.ReadAllTextAsync(offeringsPath));
+        }
+        catch (AgentOS.Resources.OfferingCatalogException ex)
+        {
+            Console.Error.WriteLine($"{offeringsPath}: {ex.Message}");
+            return 2;
+        }
+    }
+
+    var usable = offerings is null ? [offering!] : offerings.Offerings.Select(entry => entry.Id).ToList();
     IInferenceGateway gateway;
     if (!string.IsNullOrWhiteSpace(recording))
     {
-        gateway = new RecordedInferenceGateway(new Dictionary<string, string> { [offering] = await File.ReadAllTextAsync(recording) });
+        var answer = await File.ReadAllTextAsync(recording);
+        gateway = new RecordedInferenceGateway(usable.ToDictionary(id => id, _ => answer));
     }
     else
     {
@@ -50,9 +67,9 @@ else
             return 2;
         }
 
-        if (!connections.ContainsKey(offering))
+        if (usable.FirstOrDefault(id => !connections.ContainsKey(id)) is { } unconnected)
         {
-            Console.Error.WriteLine($"{providers} has no connection for offering '{offering}'.");
+            Console.Error.WriteLine($"{providers} has no connection for offering '{unconnected}'.");
             return 2;
         }
 
@@ -75,7 +92,9 @@ else
     foreach (var warning in deployment.Warnings)
         Console.Error.WriteLine($"warning: {warning}");
     catalog = deployment.Catalog;
-    application = new HostedApplication(deployment, gateway, offering);
+    application = new HostedApplication(
+        deployment, gateway, offering ?? "",
+        Selection: offerings is null ? null : new ModelSelection(offerings, deployment.Models!));
 }
 
 var pipeline = new AdmissionPipeline(store, catalog);

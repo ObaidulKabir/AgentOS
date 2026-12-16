@@ -23,7 +23,22 @@ public class ProviderConnectionsTests
         Assert.Equal("openai/gpt-4o-mini", connections["brief"].ModelId);
     }
 
+    [Fact]
+    public void ReadsAnOfferingsPrice()
+    {
+        var connections = ProviderConnections.Parse("""
+            {"offerings": {"brief": {"apiBaseUrl": "https://x.test/v1", "modelId": "m", "apiKeyEnv": "OPENROUTER_API_KEY",
+                                     "usdPerMillionInputTokens": 0.15, "usdPerMillionOutputTokens": 0.6}}}
+            """, Environment);
+
+        Assert.Equal(new TokenPrice(0.15m, 0.6m), connections["brief"].Price);
+    }
+
     [Theory]
+    [InlineData("""{"offerings": {"brief": {"apiBaseUrl": "https://x.test/v1", "modelId": "m", "apiKeyEnv": "OPENROUTER_API_KEY", "usdPerMillionInputTokens": 1}}}""",
+        "offering 'brief' needs both")]
+    [InlineData("""{"offerings": {"brief": {"apiBaseUrl": "https://x.test/v1", "modelId": "m", "apiKeyEnv": "OPENROUTER_API_KEY", "usdPerMillionInputTokens": 1, "usdPerMillionOutputTokens": -1}}}""",
+        "offering 'brief' needs both")]
     [InlineData("not json", "provider connections are not valid JSON")]
     [InlineData("""{"offerings": {}}""", "provider connections name no offering")]
     [InlineData("""{"models": {}}""", "provider connections need an \"offerings\" object")]

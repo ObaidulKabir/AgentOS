@@ -6,7 +6,8 @@ namespace AgentOS.Gateways.Inference;
 /// </summary>
 public sealed record InferenceRequest(string OfferingId, string WorkItemName, string Instruction, string InputText, string IdempotencyKey);
 
-public sealed record InferenceResponse(string OfferingId, string Content);
+/// <summary><see cref="CostUsd"/> is what the provider reported for the call, or null when it reported none.</summary>
+public sealed record InferenceResponse(string OfferingId, string Content, decimal? CostUsd = null);
 
 public sealed class InferenceException(string message) : Exception(message);
 
@@ -14,6 +15,10 @@ public sealed class InferenceException(string message) : Exception(message);
 public interface IInferenceGateway
 {
     Task<InferenceResponse> CompleteAsync(InferenceRequest request, CancellationToken cancellationToken = default);
+
+    /// <summary>One turn in which the model may ask for tools (ADR-0039 amendment). Gateways that cannot do this refuse.</summary>
+    Task<TurnResponse> CompleteTurnAsync(TurnRequest request, CancellationToken cancellationToken = default) =>
+        throw new NotSupportedException("This gateway does not answer tool turns.");
 }
 
 /// <summary>

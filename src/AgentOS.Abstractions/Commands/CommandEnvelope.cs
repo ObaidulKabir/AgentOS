@@ -32,6 +32,11 @@ public static class CommandTypes
     public const string CompleteStep = "CompleteStep";
     public const string CompleteExecution = "CompleteExecution";
     public const string FailExecution = "FailExecution";
+    public const string RecordBudgetThreshold = "RecordBudgetThreshold";
+    public const string SwitchAgentProfile = "SwitchAgentProfile";
+    public const string Allocate = "Allocate";
+    public const string InvokeCapability = "InvokeCapability";
+    public const string CompleteCapabilityInvocation = "CompleteCapabilityInvocation";
 }
 
 public static class EventTypes
@@ -47,6 +52,12 @@ public static class EventTypes
     public const string StepStarted = "Step.Started";
     public const string StepCompleted = "Step.Completed";
     public const string CommandRejected = "CommandRejected";
+    public const string BudgetThresholdReached = "Budget.ThresholdReached";
+    public const string AgentProfileSwitched = "Agent.ProfileSwitched";
+    public const string AllocationMade = "Allocation.Made";
+    public const string AllocationInfeasible = "Allocation.Infeasible";
+    public const string CapabilityInvocationRecorded = "Capability.InvocationRecorded";
+    public const string CapabilityInvocationCompleted = "Capability.InvocationCompleted";
 }
 
 public abstract record CommandPayload;
@@ -65,8 +76,11 @@ public sealed record CancelExecutionPayload(string Reason) : CommandPayload;
 /// </summary>
 public sealed record PublishArtifactPayload(string WorkItemName, string ArtifactType, string OfferingId, string Content) : CommandPayload;
 
-/// <summary>Records that a model call is about to be sent. The call itself happens only after this commits (ADR-0014).</summary>
-public sealed record BeginModelCallPayload(string WorkItemName, string OfferingId, string IdempotencyKey) : CommandPayload;
+/// <summary>
+/// Records that a model call is about to be sent. The call itself happens only after this commits (ADR-0014).
+/// <see cref="ReserveUsd"/> is the most the call may cost, reserved before it is sent. Null means the call names no reservation.
+/// </summary>
+public sealed record BeginModelCallPayload(string WorkItemName, string OfferingId, string IdempotencyKey, decimal? ReserveUsd = null, int Turn = 1) : CommandPayload;
 
 /// <summary>
 /// Records that an attempt at a journaled model call failed, so the count of failed attempts
@@ -76,8 +90,25 @@ public sealed record BeginModelCallPayload(string WorkItemName, string OfferingI
 /// </summary>
 public sealed record RecordModelCallFailurePayload(string WorkItemName, string OfferingId, int Attempt, string Reason) : CommandPayload;
 
-/// <summary>Records the model response for a call whose intent is already journaled. Recovery reuses this instead of calling again.</summary>
-public sealed record CompleteModelCallPayload(string WorkItemName, string OfferingId, string Content) : CommandPayload;
+/// <summary>
+/// Records the model response for a call whose intent is already journaled. Recovery reuses this instead of calling again.
+/// <see cref="ActualUsd"/> is what the call actually cost, which replaces its reservation. Null when the provider reports no cost:
+/// the reservation then stands as the spend, which is conservative.
+/// </summary>
+public sealed record CompleteModelCallPayload(
+    string WorkItemName, string OfferingId, string Content, decimal? ActualUsd = null, IReadOnlyList<ModelToolRequest>? ToolRequests = null) : CommandPayload;
+
+/// <summary>A tool the model asked for in one turn (ADR-0039 amendment). <see cref="ArgumentsJson"/> is the model's own text.</summary>
+public sealed record ModelToolRequest(string Id, string Name, string ArgumentsJson);
+
+/// <summary>
+/// Records the intent to call a capability (a tool) for one work item, before the Tool Gateway sends anything (ADR-0039).
+/// <see cref="IdempotencyKey"/> identifies the call within the work item, so a re-sent intent cannot be journaled twice.
+/// </summary>
+public sealed record InvokeCapabilityPayload(string WorkItemName, string Capability, string EffectClass, string IdempotencyKey) : CommandPayload;
+
+/// <summary>Records what the tool answered for a journaled capability call. Recovery reuses this and never sends the call again.</summary>
+public sealed record CompleteCapabilityInvocationPayload(string WorkItemName, string Capability, string IdempotencyKey, int Status, string Body) : CommandPayload;
 
 /// <summary>Opens the one step for a work item. A later begin of the same item is rejected; recovery continues this step.</summary>
 public sealed record BeginStepPayload(string WorkItemName, int StepNumber) : CommandPayload;
@@ -93,6 +124,21 @@ public sealed record CompleteExecutionPayload : CommandPayload;
 /// its work items (Domain Model §12.1, Active → Failed). Open steps stay open in the journal.
 /// </summary>
 public sealed record FailExecutionPayload(string Reason) : CommandPayload;
+
+/// <summary>
+/// Records that spend crossed the application's soft budget threshold. Admission checks the claim against
+/// its own journal, and records it at most once per execution.
+/// </summary>
+public sealed record RecordBudgetThresholdPayload : CommandPayload;
+
+/// <summary>Changes the profile an agent uses for work it has not started yet.</summary>
+public sealed record SwitchAgentProfilePayload(string AgentName, string Profile) : CommandPayload;
+
+/// <summary>
+/// Records the model chosen for a work item, or with a null <see cref="OfferingId"/> that none is feasible.
+/// <see cref="Explanation"/> is the JSON record of candidates, exclusions and the evaluator plan (ADR-0026).
+/// </summary>
+public sealed record AllocatePayload(string WorkItemName, string AgentName, string? Profile, string? OfferingId, string Explanation) : CommandPayload;
 
 /// <summary>
 /// A request to change authoritative state (Domain Model §12.4). Carrying one of these does not

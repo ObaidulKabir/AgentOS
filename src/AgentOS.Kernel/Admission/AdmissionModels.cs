@@ -91,6 +91,16 @@ public sealed record PolicyConstraint(string ActionKey, AutonomyVerdict Verdict)
 /// </summary>
 public sealed record ModelCallBudgetRule(long? HardLimit);
 
+/// <summary>
+/// One application limit on money, in USD. Each model call reserves its worst-case cost before it is sent, and
+/// the reservation counts toward the limit until the call is settled (ADR-0007). A null <see cref="HardLimitUsd"/>
+/// means the limit could not be read, so calls are refused rather than allowed.
+/// </summary>
+public sealed record MoneyBudgetRule(decimal? HardLimitUsd);
+
+/// <summary>A profile an agent declares, which it may be switched to.</summary>
+public sealed record DeclaredProfile(string Agent, string Profile);
+
 public enum ModelCallBudgetDecision
 {
     NoLimit,
@@ -122,6 +132,17 @@ public static class AdmissionActions
     public const string RecordStep = "step.record";
     public const string CompleteExecution = "execution.complete";
     public const string FailExecution = "execution.fail";
+    public const string RecordBudget = "budget.record";
+    public const string SwitchProfile = "agent.switch-profile";
+    public const string Allocate = "resource.allocate";
+    public const string CapabilityInvoke = "capability.invoke";
+}
+
+/// <summary>The effect classes a capability may declare (AOL §4.3; ADR-0039).</summary>
+public static class CapabilityEffects
+{
+    public static readonly IReadOnlyList<string> All =
+        ["none", "read.internal", "read.external", "write.internal", "write.external"];
 }
 
 public enum AutonomyDecision
@@ -139,13 +160,19 @@ public sealed class AdmissionCatalog
     private readonly List<AutonomyConstraint> _autonomy;
     private readonly List<PolicyConstraint> _policies;
     private readonly List<ModelCallBudgetRule> _modelCalls;
+    private readonly List<MoneyBudgetRule> _money;
+    private readonly decimal? _warnAt;
+    private readonly HashSet<DeclaredProfile> _profiles;
 
     public AdmissionCatalog(
         IEnumerable<PrincipalId> knownPrincipals,
         IEnumerable<Grant> grants,
         IEnumerable<AutonomyConstraint>? autonomy = null,
         IEnumerable<PolicyConstraint>? policies = null,
-        IEnumerable<ModelCallBudgetRule>? modelCalls = null)
+        IEnumerable<ModelCallBudgetRule>? modelCalls = null,
+        IEnumerable<MoneyBudgetRule>? money = null,
+        decimal? warnAt = null,
+        IEnumerable<DeclaredProfile>? profiles = null)
     {
         ArgumentNullException.ThrowIfNull(knownPrincipals);
         ArgumentNullException.ThrowIfNull(grants);
@@ -154,6 +181,9 @@ public sealed class AdmissionCatalog
         _autonomy = autonomy?.ToList() ?? [];
         _policies = policies?.ToList() ?? [];
         _modelCalls = modelCalls?.ToList() ?? [];
+        _money = money?.ToList() ?? [];
+        _warnAt = warnAt;
+        _profiles = profiles?.ToHashSet() ?? [];
     }
 
     public bool IsKnown(PrincipalId principal) => _known.Contains(principal);
@@ -204,6 +234,58 @@ public sealed class AdmissionCatalog
     /// One new model call needs a free reservation. The smallest hard cap wins.
     /// A cap that cannot be read rejects the call instead of allowing it.
     /// </summary>
+    public bool HasMoneyLimit => _money.Count > 0;
+
+    public bool Declares(string agent, string profile) => _profiles.Contains(new DeclaredProfile(agent, profile));
+
+    /// <summary>
+    /// True once money (spent plus reserved) or model calls reach the warning share of their smallest limit.
+    /// </summary>
+    public bool ThresholdCrossed(ExecutionState state)
+    {
+        if (_warnAt is not { } share)
+        {
+            return false;
+        }
+
+        var committed = state.ModelCalls.Sum(call => call.ActualUsd ?? call.ReservedUsd ?? 0m);
+        if (SmallestMoneyHardLimit is { } money && committed >= money * share)
+        {
+            return true;
+        }
+
+        var calls = _modelCalls.Where(rule => rule.HardLimit is not null).Select(rule => rule.HardLimit!.Value).DefaultIfEmpty(-1).Min();
+        return calls >= 0 && state.ModelCalls.Count >= calls * share;
+    }
+
+    /// <summary>The smallest readable money limit, or null when there is no limit or one of them cannot be read.</summary>
+    public decimal? SmallestMoneyHardLimit =>
+        _money.Count == 0 || _money.Any(rule => rule.HardLimitUsd is null)
+            ? null
+            : _money.Min(rule => rule.HardLimitUsd!.Value);
+
+    /// <summary>
+    /// Checks a new reservation against the smallest money limit. <paramref name="committed"/> is what the execution
+    /// has already spent or reserved, settled calls at their actual cost and open calls at their reservation.
+    /// </summary>
+    public ModelCallBudgetDecision ReserveMoney(decimal committed, decimal? request)
+    {
+        if (_money.Count == 0)
+        {
+            return ModelCallBudgetDecision.NoLimit;
+        }
+
+        if (request is null || _money.Any(rule => rule.HardLimitUsd is null))
+        {
+            return ModelCallBudgetDecision.Unevaluable;
+        }
+
+        var hard = _money.Min(rule => rule.HardLimitUsd!.Value);
+        return committed + request.Value > hard
+            ? ModelCallBudgetDecision.Exhausted
+            : ModelCallBudgetDecision.Reserve;
+    }
+
     public ModelCallBudgetDecision ReserveModelCall(int alreadyRecorded)
     {
         if (_modelCalls.Count == 0)
