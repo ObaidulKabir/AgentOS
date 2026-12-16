@@ -102,6 +102,28 @@ public class McpToolGatewayTests
         await Assert.ThrowsAsync<ToolRefusedException>(() => routed.InvokeAsync("Email", "k2", Args()));
     }
 
+    [Fact]
+    public async Task TwoToolsOnOneServerEachSendTheirOwnKey()
+    {
+        var server = new FakeMcpServer();
+        await using var gateway = new McpToolGateway(
+            new Dictionary<string, McpToolBinding>
+            {
+                ["A"] = new("A", "read.external", Endpoint, "a_tool"),
+                ["B"] = new("B", "read.external", Endpoint, "b_tool"),
+            },
+            new HttpClient(server),
+            new Dictionary<string, string> { ["A"] = "key-a", ["B"] = "key-b" });
+
+        await gateway.InvokeAsync("A", "k1", Args(("q", "x")));
+        var seenByA = server.Authorization;
+        await gateway.InvokeAsync("B", "k2", Args(("q", "x")));
+
+        Assert.Equal("Bearer key-a", seenByA);
+        Assert.Equal("Bearer key-b", server.Authorization);
+        Assert.Equal(2, server.Methods.Count(method => method == "server/discover"));
+    }
+
     private static McpToolGateway Gateway(FakeMcpServer server) =>
         new(new Dictionary<string, McpToolBinding> { ["Search"] = new("Search", "read.external", Endpoint, "search_index") }, new HttpClient(server));
 

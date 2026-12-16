@@ -51,7 +51,8 @@ public sealed class McpToolGateway(IReadOnlyDictionary<string, McpToolBinding> b
 {
     private readonly Dictionary<string, McpToolBinding> _bindings = new(bindings, StringComparer.Ordinal);
     private readonly Dictionary<string, string> _keys = new(apiKeys ?? new Dictionary<string, string>(), StringComparer.Ordinal);
-    private readonly Dictionary<string, McpClient> _sessions = new(StringComparer.Ordinal);
+    // A session carries the key it was opened with, so sessions are keyed by server and key together (ADR-0040).
+    private readonly Dictionary<(string Endpoint, string? Key), McpClient> _sessions = new();
     private readonly SemaphoreSlim _gate = new(1, 1);
 
     public async Task<ToolCallOutcome> InvokeAsync(
@@ -102,11 +103,11 @@ public sealed class McpToolGateway(IReadOnlyDictionary<string, McpToolBinding> b
 
     private async Task<McpClient> SessionAsync(McpToolBinding binding, CancellationToken cancellationToken)
     {
-        var endpoint = binding.Endpoint.AbsoluteUri;
+        var session = (Endpoint: binding.Endpoint.AbsoluteUri, Key: _keys.GetValueOrDefault(binding.Capability));
         await _gate.WaitAsync(cancellationToken).ConfigureAwait(false);
         try
         {
-            if (_sessions.TryGetValue(endpoint, out var open))
+            if (_sessions.TryGetValue(session, out var open))
             {
                 return open;
             }
@@ -121,7 +122,7 @@ public sealed class McpToolGateway(IReadOnlyDictionary<string, McpToolBinding> b
             {
                 var transport = new HttpClientTransport(options, http, loggerFactory: null, ownsHttpClient: false);
                 var client = await McpClient.CreateAsync(transport, null, null, cancellationToken).ConfigureAwait(false);
-                _sessions[endpoint] = client;
+                _sessions[session] = client;
                 return client;
             }
             catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
