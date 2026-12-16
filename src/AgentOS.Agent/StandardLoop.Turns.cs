@@ -85,22 +85,33 @@ public sealed partial class StandardLoop
 
             if (latest.ToolRequests is not { Count: > 0 })
             {
-                if (step.Gated && !CitationCheck.Evaluate(latest.Content!, step.InputText).Passed)
+                if (step.Gated)
                 {
-                    var drafts = state.ModelCalls.Count(call => call.WorkItemName == step.WorkItemName && call.Content is not null && call.ToolRequests is not { Count: > 0 });
-                    if (drafts > MaxBriefRevisions)
+                    // Every gated draft is judged once and the verdict kept, pass or fail, before any revision (ADR-0031).
+                    var judged = await RecordVerdictAsync(start, tenant, agent, executionId, correlationId, step, state, latest, cancellationToken).ConfigureAwait(false);
+                    if (judged.Failed is not null)
                     {
-                        return await FailCitationAsync(start, tenant, issuer, executionId, correlationId, step, state, latest.Content!, cancellationToken).ConfigureAwait(false);
+                        return (null, null, judged.Failed);
                     }
 
-                    var revised = await BeginTurnAsync(start, tenant, agent, executionId, correlationId, step, state, latest.Turn + 1, cancellationToken).ConfigureAwait(false);
-                    if (revised.Failed is not null)
+                    state = judged.State!;
+                    if (!CitationCheck.Evaluate(latest.Content!, step.InputText).Passed)
                     {
-                        return (null, null, revised.Failed);
-                    }
+                        var drafts = state.ModelCalls.Count(call => call.WorkItemName == step.WorkItemName && call.Content is not null && call.ToolRequests is not { Count: > 0 });
+                        if (drafts > MaxBriefRevisions)
+                        {
+                            return await FailCitationAsync(start, tenant, issuer, executionId, correlationId, step, state, latest.Content!, cancellationToken).ConfigureAwait(false);
+                        }
 
-                    state = revised.State!;
-                    continue;
+                        var revised = await BeginTurnAsync(start, tenant, agent, executionId, correlationId, step, state, latest.Turn + 1, cancellationToken).ConfigureAwait(false);
+                        if (revised.Failed is not null)
+                        {
+                            return (null, null, revised.Failed);
+                        }
+
+                        state = revised.State!;
+                        continue;
+                    }
                 }
 
                 return (state, new InferenceResponse(latest.OfferingId, latest.Content), null);
@@ -128,6 +139,39 @@ public sealed partial class StandardLoop
 
             state = next.State!;
         }
+    }
+
+    /// <summary>The criterion the citation check is recorded under.</summary>
+    private const string CitationCriterion = "citation";
+
+    /// <summary>Records the citation verdict on one draft, once: a draft already judged under this criterion is not judged again.</summary>
+    private async Task<(ExecutionState? State, LocalRunResult? Failed)> RecordVerdictAsync(
+        AdmissionResult start,
+        TenantId tenant,
+        Principal agent,
+        ExecutionId executionId,
+        CorrelationId correlationId,
+        WorkStep step,
+        ExecutionState state,
+        ModelCallJournal draft,
+        CancellationToken cancellationToken)
+    {
+        if (state.VerdictOf(step.WorkItemName, draft.Turn, CitationCriterion) is not null)
+        {
+            return (state, null);
+        }
+
+        var check = CitationCheck.Evaluate(draft.Content!, step.InputText);
+        var recorded = await SubmitAsync(tenant, agent, executionId, correlationId,
+            commandId: CommandIdFor("verdict-" + draft.Turn, executionId, step.WorkItemName),
+            key: "verdict:" + executionId.Value + ":" + step.WorkItemName + ":" + draft.Turn + ":" + CitationCriterion,
+            type: CommandTypes.RecordQualityVerdict,
+            revision: state.Revision,
+            payload: new RecordQualityVerdictPayload(step.WorkItemName, draft.Turn, CitationCriterion, check.Passed, check.Factual, check.Uncited, CitationCheck.ValidIds(step.InputText)),
+            cancellationToken).ConfigureAwait(false);
+        return !recorded.Accepted || recorded.State is null
+            ? (null, new LocalRunResult(false, start, null, null, recorded.Message, Rejection: recorded))
+            : (recorded.State, null);
     }
 
     private async Task<(ExecutionState? State, LocalRunResult? Failed)> BeginTurnAsync(

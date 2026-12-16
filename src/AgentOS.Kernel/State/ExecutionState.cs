@@ -54,6 +54,9 @@ public sealed record SpaceDefinition(string Name, string Pattern, IReadOnlyList<
 /// </summary>
 public sealed record Interaction(string Space, int Sequence, string Sender, string Recipient, string Kind, string Content, ArtifactReference? Artifact = null);
 
+/// <summary>A quality verdict on one draft of a work item's output, by its turn (ADR-0031).</summary>
+public sealed record QualityVerdict(string WorkItemName, int Draft, string Criterion, bool Passed, int Factual, IReadOnlyList<string> Uncited, IReadOnlyList<string> ValidIds);
+
 /// <summary>
 /// One step of a work item. <see cref="Outcome"/> is null while the step is open.
 /// A replacement instance continues this step instead of starting another (ADR-0014).
@@ -82,8 +85,13 @@ public sealed record ExecutionState(
     IReadOnlyList<WorkAllocation>? Allocations = null,
     IReadOnlyList<CapabilityCallJournal>? CapabilityCalls = null,
     IReadOnlyList<SpaceDefinition>? Spaces = null,
-    IReadOnlyList<Interaction>? Interactions = null)
+    IReadOnlyList<Interaction>? Interactions = null,
+    IReadOnlyList<QualityVerdict>? Verdicts = null)
 {
+    /// <summary>The verdict recorded for one draft of a work item under one criterion, or null when none was recorded.</summary>
+    public QualityVerdict? VerdictOf(string workItemName, int draft, string criterion) =>
+        Verdicts?.FirstOrDefault(verdict => verdict.WorkItemName == workItemName && verdict.Draft == draft && verdict.Criterion == criterion);
+
     /// <summary>The space with this name, or null when none was defined.</summary>
     public SpaceDefinition? SpaceNamed(string name) => Spaces?.FirstOrDefault(space => space.Name == name);
 

@@ -39,6 +39,7 @@ public static class CommandTypes
     public const string CompleteCapabilityInvocation = "CompleteCapabilityInvocation";
     public const string DefineSpace = "DefineSpace";
     public const string PostInteraction = "PostInteraction";
+    public const string RecordQualityVerdict = "RecordQualityVerdict";
 }
 
 public static class EventTypes
@@ -62,6 +63,7 @@ public static class EventTypes
     public const string CapabilityInvocationCompleted = "Capability.InvocationCompleted";
     public const string SpaceDefined = "Space.Defined";
     public const string SpaceInteractionPosted = "Space.InteractionPosted";
+    public const string QualityVerdictRecorded = "Quality.VerdictRecorded";
 }
 
 public abstract record CommandPayload;
@@ -130,6 +132,12 @@ public sealed record DefineSpacePayload(string SpaceName, string Pattern, IReadO
 /// allow <c>message &lt;Recipient&gt;</c>. <see cref="Artifact"/> optionally refers to a published artifact version (ADR-0041).
 /// </summary>
 public sealed record PostInteractionPayload(string SpaceName, string Sender, string Recipient, string Kind, string Content, ArtifactReference? Artifact = null) : CommandPayload;
+
+/// <summary>
+/// Records one quality verdict on a draft (ADR-0031). <see cref="Uncited"/> lists the factual sentences that failed, and
+/// <see cref="ValidIds"/> the finding ids the check accepted.
+/// </summary>
+public sealed record RecordQualityVerdictPayload(string WorkItemName, int Draft, string Criterion, bool Passed, int Factual, IReadOnlyList<string> Uncited, IReadOnlyList<string> ValidIds) : CommandPayload;
 
 /// <summary>Opens the one step for a work item. A later begin of the same item is rejected; recovery continues this step.</summary>
 public sealed record BeginStepPayload(string WorkItemName, int StepNumber) : CommandPayload;

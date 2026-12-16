@@ -141,6 +141,14 @@ public sealed record PostInteractionCommit(
     long ExpectedRevision,
     Interaction Interaction) : CommitRequest(Tenant, ExecutionId, Idempotency, Event);
 
+public sealed record RecordQualityVerdictCommit(
+    TenantId Tenant,
+    ExecutionId ExecutionId,
+    IdempotencyRecord Idempotency,
+    PendingEvent Event,
+    long ExpectedRevision,
+    QualityVerdict Verdict) : CommitRequest(Tenant, ExecutionId, Idempotency, Event);
+
 public sealed record BeginStepCommit(
     TenantId Tenant,
     ExecutionId ExecutionId,

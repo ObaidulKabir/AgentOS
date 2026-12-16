@@ -87,6 +87,9 @@ public sealed class PostgresExecutionStore : IExecutionStore, IDisposable, IAsyn
         if (await ScalarAsync(connection, readsColumn, cancellationToken).ConfigureAwait(false) is null)
             await RunMigrationAsync(connection, "0014_model_call_reads.sql", cancellationToken).ConfigureAwait(false);
 
+        if (await ScalarAsync(connection, "select to_regclass('kernel.verdict')::text", cancellationToken).ConfigureAwait(false) is not string)
+            await RunMigrationAsync(connection, "0015_quality_verdicts.sql", cancellationToken).ConfigureAwait(false);
+
         const string failureColumn =
             "select 1 from information_schema.columns where table_schema = 'kernel' and table_name = 'model_call' and column_name = 'failed_attempts'";
         if (await ScalarAsync(connection, failureColumn, cancellationToken).ConfigureAwait(false) is null)
@@ -314,6 +317,21 @@ public sealed class PostgresExecutionStore : IExecutionStore, IDisposable, IAsyn
                     answer.Status, answer.Body, answer.ExecutionId.Value, answer.WorkItemName, answer.IdempotencyKey).ConfigureAwait(false);
                 await AdvanceAsync(connection, tx, answer, answering.Phase, answering.Revision + 1, ct).ConfigureAwait(false);
                 return await CommittedAsync(connection, tx, answer, ct).ConfigureAwait(false);
+
+            case RecordQualityVerdictCommit verdictCommit:
+                var judging = await LockExecutionAsync(connection, tx, verdictCommit.ExecutionId, ct).ConfigureAwait(false);
+                if (judging is null || judging.Tenant != verdictCommit.Tenant || judging.Revision != verdictCommit.ExpectedRevision
+                    || judging.Phase != ExecutionPhase.Running
+                    || judging.VerdictOf(verdictCommit.Verdict.WorkItemName, verdictCommit.Verdict.Draft, verdictCommit.Verdict.Criterion) is not null)
+                    return new CommitOutcome(CommitOutcomeKind.Conflict, null, null);
+
+                var judged = verdictCommit.Verdict;
+                await ExecuteAsync(connection, tx, ct,
+                    "insert into kernel.verdict (execution_id, work_item_name, draft, criterion, passed, factual, uncited, valid_ids) values ($1, $2, $3, $4, $5, $6, $7, $8)",
+                    verdictCommit.ExecutionId.Value, judged.WorkItemName, judged.Draft, judged.Criterion, judged.Passed, judged.Factual,
+                    JsonSerializer.Serialize(judged.Uncited), JsonSerializer.Serialize(judged.ValidIds)).ConfigureAwait(false);
+                await AdvanceAsync(connection, tx, verdictCommit, judging.Phase, judging.Revision + 1, ct).ConfigureAwait(false);
+                return await CommittedAsync(connection, tx, verdictCommit, ct).ConfigureAwait(false);
 
             case DefineSpaceCommit define:
                 var defining = await LockExecutionAsync(connection, tx, define.ExecutionId, ct).ConfigureAwait(false);
@@ -546,7 +564,8 @@ public sealed class PostgresExecutionStore : IExecutionStore, IDisposable, IAsyn
         var capabilityCalls = await LoadCapabilityCallsAsync(connection, tx, id, ct).ConfigureAwait(false);
         var spaces = await LoadSpacesAsync(connection, tx, id, ct).ConfigureAwait(false);
         var interactions = await LoadInteractionsAsync(connection, tx, id, ct).ConfigureAwait(false);
-        return new ExecutionState(id, tenant, application, phase, revision, artifacts, calls, steps, input, thresholdReached, profiles, allocations, capabilityCalls, spaces, interactions);
+        var verdicts = await LoadVerdictsAsync(connection, tx, id, ct).ConfigureAwait(false);
+        return new ExecutionState(id, tenant, application, phase, revision, artifacts, calls, steps, input, thresholdReached, profiles, allocations, capabilityCalls, spaces, interactions, verdicts);
     }
 
     private static async Task<PublishedArtifact[]> LoadArtifactsAsync(NpgsqlConnection connection, NpgsqlTransaction? tx, ExecutionId id, CancellationToken ct)
@@ -665,6 +684,24 @@ public sealed class PostgresExecutionStore : IExecutionStore, IDisposable, IAsyn
             items.Add(new Interaction(
                 reader.GetString(0), reader.GetInt32(1), reader.GetString(2), reader.GetString(3), reader.GetString(4), reader.GetString(5),
                 await reader.IsDBNullAsync(6, ct).ConfigureAwait(false) ? null : new ArtifactReference(reader.GetString(6), reader.GetInt32(7), reader.GetString(8))));
+        }
+
+        return items.ToArray();
+    }
+
+    private static async Task<QualityVerdict[]> LoadVerdictsAsync(NpgsqlConnection connection, NpgsqlTransaction? tx, ExecutionId id, CancellationToken ct)
+    {
+        await using var command = new NpgsqlCommand(
+            "select work_item_name, draft, criterion, passed, factual, uncited, valid_ids from kernel.verdict where execution_id = $1 order by work_item_name, draft, criterion",
+            connection, tx);
+        command.Parameters.AddWithValue(id.Value);
+        await using var reader = await command.ExecuteReaderAsync(ct).ConfigureAwait(false);
+        var items = new List<QualityVerdict>();
+        while (await reader.ReadAsync(ct).ConfigureAwait(false))
+        {
+            items.Add(new QualityVerdict(
+                reader.GetString(0), reader.GetInt32(1), reader.GetString(2), reader.GetBoolean(3), reader.GetInt32(4),
+                JsonSerializer.Deserialize<string[]>(reader.GetString(5))!, JsonSerializer.Deserialize<string[]>(reader.GetString(6))!));
         }
 
         return items.ToArray();

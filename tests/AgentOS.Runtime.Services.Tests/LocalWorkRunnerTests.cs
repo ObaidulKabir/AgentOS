@@ -286,7 +286,7 @@ public class LocalWorkRunnerTests
     }
 
     [Fact]
-    public async Task MarketBriefRunsWithoutExecutingItsQualityGate()
+    public async Task MarketBriefRunsItsCitationCriterionAndRecordsItsVerdict()
     {
         var host = new Principal(new PrincipalId("aos-local"), CommandOrigin.System);
         var compiled = Deployment.Compile(File.ReadAllText(MarketBriefPath()), new TenantId("local"), host, callers: []);
@@ -327,11 +327,15 @@ public class LocalWorkRunnerTests
                 EventTypes.StepStarted,
                 EventTypes.ModelCallIntentRecorded,
                 EventTypes.ModelCallCompleted,
+                EventTypes.QualityVerdictRecorded,
                 EventTypes.ArtifactPublished,
                 EventTypes.StepCompleted,
                 EventTypes.ExecutionCompleted,
             ],
             (await store.ExecutionEventsAsync(executionId)).Select(happened => happened.Type).ToArray());
+        // Only the gated compose step is judged, and its passing draft carries the citation verdict.
+        Assert.True(result.State!.VerdictOf("compose", 1, "citation")!.Passed);
+        Assert.Null(result.State.VerdictOf("gather", 1, "citation"));
     }
 
     [Theory]
