@@ -45,6 +45,12 @@
     <EmbeddedResource Include="..\..\db\migrations\0012_artifact_versions.sql">
       <LogicalName>AgentOS.Persistence.0012_artifact_versions.sql</LogicalName>
     </EmbeddedResource>
+    <EmbeddedResource Include="..\..\db\migrations\0013_directed_space.sql">
+      <LogicalName>AgentOS.Persistence.0013_directed_space.sql</LogicalName>
+    </EmbeddedResource>
+    <EmbeddedResource Include="..\..\db\migrations\0014_model_call_reads.sql">
+      <LogicalName>AgentOS.Persistence.0014_model_call_reads.sql</LogicalName>
+    </EmbeddedResource>
   </ItemGroup>
 
 </Project>

@@ -573,7 +573,7 @@ public class LocalWorkRunnerTests
     [InlineData("complete", AdmissionActions.CompleteExecution, VerbEnforcement.Admission)]
     [InlineData("fail", AdmissionActions.FailExecution, VerbEnforcement.Admission)]
     [InlineData("delegate", "coordination.delegate", VerbEnforcement.NotYet)]
-    [InlineData("message Researcher", "coordination.message", VerbEnforcement.NotYet)]
+    [InlineData("message Researcher", "coordination.message:Researcher", VerbEnforcement.Admission)]
     [InlineData("split depth <= 1", "work.split", VerbEnforcement.NotYet)]
     [InlineData("allocate", "resource.allocate", VerbEnforcement.Admission)]
     [InlineData("spend <= 2 USD per assignment", null, VerbEnforcement.Budget)]

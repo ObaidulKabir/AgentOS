@@ -39,6 +39,18 @@ public sealed class RecordedInferenceGateway : IInferenceGateway
         _recordings = new Dictionary<string, string>(recordings, StringComparer.Ordinal);
     }
 
+    /// <summary>
+    /// A recording is a text answer. It never asks for a tool, so it answers a turn whether or not tools were offered.
+    /// </summary>
+    public async Task<TurnResponse> CompleteTurnAsync(TurnRequest request, CancellationToken cancellationToken = default)
+    {
+        ArgumentNullException.ThrowIfNull(request);
+        var answer = await CompleteAsync(
+            new InferenceRequest(request.OfferingId, request.WorkItemName, string.Empty, string.Empty, "turn:" + request.WorkItemName),
+            cancellationToken).ConfigureAwait(false);
+        return new TurnResponse(answer.OfferingId, answer.Content, [], answer.CostUsd);
+    }
+
     /// <summary>Runs after a new response is stored. A throw here leaves the response cached for the same idempotency key.</summary>
     public Action<InferenceRequest>? AfterRecord { get; set; }
 

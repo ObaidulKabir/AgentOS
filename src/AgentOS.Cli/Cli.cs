@@ -529,6 +529,7 @@ public static class Cli
             input,
             cancellationToken: cancellationToken,
             thresholdSwitches: deployment.ThresholdSwitches,
+            spaces: deployment.Spaces,
             selection: selection).ConfigureAwait(false);
 
         var state = result.State;

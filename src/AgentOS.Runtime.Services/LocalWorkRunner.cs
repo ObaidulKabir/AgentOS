@@ -72,7 +72,8 @@ public sealed class LocalWorkRunner
         ExecutionStart? opening = null,
         CancellationToken cancellationToken = default,
         IReadOnlyList<ProfileSwitch>? thresholdSwitches = null,
-        ModelSelection? selection = null)
+        ModelSelection? selection = null,
+        IReadOnlyList<SpaceDefinition>? spaces = null)
     {
         ArgumentNullException.ThrowIfNull(plan);
         if (plan.Count == 0)
@@ -112,14 +113,45 @@ public sealed class LocalWorkRunner
             return new LocalRunResult(false, start, null, null, start.Message, start.State, start);
         }
 
+        // Each declared space is defined once, after the start, by the runtime (ADR-0042).
+        var defined = start.State;
+        foreach (var space in spaces ?? [])
+        {
+            if (defined.SpaceNamed(space.Name) is not null)
+            {
+                continue;
+            }
+
+            var definition = await _sender.SendAsync(new CommandEnvelope(
+                new CommandId("define-space-" + space.Name),
+                "define:" + executionId.Value + ":" + space.Name,
+                CommandTypes.DefineSpace,
+                TypeVersion: 1,
+                new SubjectRef(SubjectKinds.Execution, executionId.Value),
+                defined.Revision,
+                issuer,
+                tenant,
+                executionId,
+                correlationId,
+                null,
+                new DefineSpacePayload(space.Name, space.Pattern, space.Members)), cancellationToken).ConfigureAwait(false);
+            if (!definition.Accepted || definition.State is null)
+            {
+                return new LocalRunResult(false, start, null, null, definition.Message, definition.State, definition);
+            }
+
+            defined = definition.State;
+        }
+
         var runs = new Dictionary<string, Task<LocalRunResult>>(StringComparer.Ordinal);
         foreach (var item in plan)
         {
             var dependencies = item.DependsOn.Where(inPlan.Contains).Select(name => (name, runs[name])).ToList();
+            var spaceName = (spaces ?? []).FirstOrDefault(space => space.Members.Contains(item.Assignee))?.Name;
 
             // Task.Run so a root item does not run to completion here before its siblings start.
             runs[item.WorkItemName] = Task.Run(
-                () => RunWhenReadyAsync(tenant, issuer, executionId, correlationId, item, dependencies, start.State, opening, thresholdSwitches ?? [], selection, cancellationToken),
+                () => RunWhenReadyAsync(tenant, issuer, executionId, correlationId, item, dependencies, defined, opening, thresholdSwitches ?? [], selection, cancellationToken, spaceName),
                 cancellationToken);
         }
 
@@ -191,7 +223,8 @@ public sealed class LocalWorkRunner
         ExecutionStart? opening,
         IReadOnlyList<ProfileSwitch> thresholdSwitches,
         ModelSelection? selection,
-        CancellationToken cancellationToken)
+        CancellationToken cancellationToken,
+        string? spaceName = null)
     {
         var latest = started;
         var published = new Dictionary<string, PublishedArtifact>(StringComparer.Ordinal);
@@ -246,7 +279,8 @@ public sealed class LocalWorkRunner
                 item.ReserveUsd,
                 offeredTools.Length > 0 ? offeredTools : null,
                 item.Gated,
-                workInput.Sources),
+                workInput.Sources,
+                spaceName),
             opening,
             cancellationToken).ConfigureAwait(false);
         return await ReactAsync(tenant, issuer, executionId, correlationId, item.ApplicationName, ran, thresholdSwitches, cancellationToken).ConfigureAwait(false);

@@ -124,6 +124,23 @@ public sealed record CompleteCapabilityInvocationCommit(
     int Status,
     string Body) : CommitRequest(Tenant, ExecutionId, Idempotency, Event);
 
+public sealed record DefineSpaceCommit(
+    TenantId Tenant,
+    ExecutionId ExecutionId,
+    IdempotencyRecord Idempotency,
+    PendingEvent Event,
+    long ExpectedRevision,
+    SpaceDefinition Space) : CommitRequest(Tenant, ExecutionId, Idempotency, Event);
+
+/// <summary>The store numbers the interaction within its space, under the same lock that checks the revision.</summary>
+public sealed record PostInteractionCommit(
+    TenantId Tenant,
+    ExecutionId ExecutionId,
+    IdempotencyRecord Idempotency,
+    PendingEvent Event,
+    long ExpectedRevision,
+    Interaction Interaction) : CommitRequest(Tenant, ExecutionId, Idempotency, Event);
+
 public sealed record BeginStepCommit(
     TenantId Tenant,
     ExecutionId ExecutionId,

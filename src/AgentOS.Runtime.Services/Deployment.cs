@@ -1,6 +1,7 @@
 using System.Globalization;
 using AgentOS.Abstractions;
 using AgentOS.Kernel.Admission;
+using AgentOS.Kernel.State;
 using AgentOS.Language.Csm;
 using AgentOS.Language.Diagnostics;
 using AgentOS.Language.Semantics;
@@ -22,6 +23,9 @@ public sealed record Deployment(
     AdmissionCatalog Catalog,
     IReadOnlyList<string> Warnings)
 {
+    /// <summary>The collaboration spaces the application declares; the run defines them after it starts (ADR-0042).</summary>
+    public IReadOnlyList<SpaceDefinition> Spaces { get; init; } = [];
+
     /// <summary>The profile switches the application makes when spend crosses its soft threshold.</summary>
     public IReadOnlyList<ProfileSwitch> ThresholdSwitches { get; init; } = [];
 
@@ -91,6 +95,8 @@ public sealed record Deployment(
             known.Add(agent);
             grants.Add(new Grant(tenant, agent, AdmissionActions.ModelCall));
             grants.Add(new Grant(tenant, agent, AdmissionActions.PublishArtifact));
+            grants.Add(new Grant(tenant, agent, AdmissionActions.Message));
+            grants.Add(new Grant(tenant, agent, AdmissionActions.CapabilityInvoke));
             var definition = compiled.Nodes.OfType<AgentDefinitionCsm>().FirstOrDefault(a => a.Name == name);
             foreach (var rule in definition?.EffectiveAutonomy ?? [])
             {
@@ -136,6 +142,7 @@ public sealed record Deployment(
         grants.Add(new Grant(tenant, reactor.Id, AdmissionActions.SwitchProfile));
         grants.Add(new Grant(tenant, host.Id, AdmissionActions.RecordBudget));
         grants.Add(new Grant(tenant, host.Id, AdmissionActions.Allocate));
+        grants.Add(new Grant(tenant, host.Id, AdmissionActions.DefineSpace));
         var profiles = compiled.Nodes.OfType<AgentDefinitionCsm>()
             .SelectMany(agent => agent.Profiles.Select(profile => new DeclaredProfile(agent.Name, profile.Name)))
             .ToList();
@@ -151,6 +158,9 @@ public sealed record Deployment(
             warnings.Add($"quality gate '{item.AcceptContract}' of work item '{item.WorkItemName}' runs only its citation criterion; its other criteria are not run yet");
         }
 
+        var spaces = compiled.Nodes.OfType<ApplicationVersionCsm>().FirstOrDefault()?.Spaces
+            ?.Select(space => new SpaceDefinition(space.Name, space.Pattern, space.Members)).ToArray() ?? [];
+
         return new Deployment(
             application.Name,
             tenant,
@@ -160,6 +170,7 @@ public sealed record Deployment(
             warnings)
         {
             ThresholdSwitches = switches,
+            Spaces = spaces,
             Models = ModelNeeds.From(compiled, plan),
         };
     }
@@ -289,7 +300,8 @@ public sealed record Deployment(
 
         // A qualified allow is narrower than its bare key, so installing it as the key would widen it (ADR-0005).
         var qualified = where is not null || action.Split(' ', StringSplitOptions.RemoveEmptyEntries).Length > 1;
-        if (verdict == AutonomyVerdict.Allow && qualified)
+        // A recipient-keyed allow is exact unless it also names a condition, which the key cannot express.
+        if (verdict == AutonomyVerdict.Allow && qualified && (where is not null || !resolved.Key!.Contains(':', StringComparison.Ordinal)))
         {
             return false;
         }
