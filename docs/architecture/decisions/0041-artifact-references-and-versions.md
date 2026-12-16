@@ -49,7 +49,7 @@ ADR-0009 leaves several things open, which this record decides: the reference's 
 ## Built
 
 - **Versions and hashes.** `PublishArtifact` takes a version (default 1). A version that already exists is refused with `artifact-exists`; one that skips a number is refused with `artifact-version-out-of-order`. The kernel stores each version's SHA-256 (lowercase hex over the UTF-8 content).
-- **Hash checks on read.** The runner verifies a version's hash before using it as an input. A mismatch throws and the step does not run. The failure is not yet recorded as an event, which the decision asked for.
+- **Hash checks on read.** The runner verifies a version's hash before using it as an input. A mismatch is recorded as an `Artifact.IntegrityFailed` event, which the kernel accepts only when the stored content really fails its hash, and the execution then fails. The step does not run.
 - **Model calls record what they read.** `BeginModelCall` carries the versions it reads. Admission refuses a read of a version that is not published with the stated hash (`input-mismatch`). The journal keeps the inputs, so a trace can show what each call read.
 - **Storage.** Migration `0012_artifact_versions.sql` adds the version and hash to the artifact table, moves its key to include the version, backfills hashes of existing rows, and adds an inputs column to model calls.
 - **Tests.** Kernel: versions, ordering, duplicates, input checks, hash verification. PostgreSQL: versions, hashes and inputs survive a reopen. Runtime: the Market Brief run records that `compose` read `gather` version 1 with its hash.

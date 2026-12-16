@@ -40,6 +40,7 @@ public static class CommandTypes
     public const string DefineSpace = "DefineSpace";
     public const string PostInteraction = "PostInteraction";
     public const string RecordQualityVerdict = "RecordQualityVerdict";
+    public const string RecordArtifactIntegrityFailure = "RecordArtifactIntegrityFailure";
 }
 
 public static class EventTypes
@@ -64,6 +65,7 @@ public static class EventTypes
     public const string SpaceDefined = "Space.Defined";
     public const string SpaceInteractionPosted = "Space.InteractionPosted";
     public const string QualityVerdictRecorded = "Quality.VerdictRecorded";
+    public const string ArtifactIntegrityFailed = "Artifact.IntegrityFailed";
 }
 
 public abstract record CommandPayload;
@@ -138,6 +140,13 @@ public sealed record PostInteractionPayload(string SpaceName, string Sender, str
 /// <see cref="ValidIds"/> the finding ids the check accepted.
 /// </summary>
 public sealed record RecordQualityVerdictPayload(string WorkItemName, int Draft, string Criterion, bool Passed, int Factual, IReadOnlyList<string> Uncited, IReadOnlyList<string> ValidIds) : CommandPayload;
+
+/// <summary>
+/// Records that a read found a stored version whose content no longer hashes to its reference (ADR-0041). The kernel
+/// checks the claim against what it stores: <see cref="ObservedHash"/> must be the hash of the stored content, and it must
+/// differ from <see cref="ExpectedHash"/>, the hash the version carries.
+/// </summary>
+public sealed record RecordArtifactIntegrityFailurePayload(string WorkItemName, int Version, string ExpectedHash, string ObservedHash) : CommandPayload;
 
 /// <summary>Opens the one step for a work item. A later begin of the same item is rejected; recovery continues this step.</summary>
 public sealed record BeginStepPayload(string WorkItemName, int StepNumber) : CommandPayload;

@@ -170,6 +170,17 @@ public sealed class LocalWorkRunner
             return failed.Accepted ? refused.Result with { State = failed.State } : refused.Result;
         }
 
+        // A version that fails its hash ends the execution with the recorded evidence; its content is never used (ADR-0041).
+        var tampered = byItem.FirstOrDefault(entry => entry.Result.IntegrityFailed);
+        if (tampered.Result is not null)
+        {
+            var failed = await _sender.SendAsync(ExecutionCommand(
+                tenant, issuer, executionId, correlationId, "fail", CommandTypes.FailExecution, revision,
+                new FailExecutionPayload(StandardLoop.Shorten(tampered.Result.Failure ?? $"Work item '{tampered.WorkItemName}' read a version that fails its content hash."))),
+                cancellationToken).ConfigureAwait(false);
+            return failed.Accepted ? tampered.Result with { State = failed.State } : tampered.Result;
+        }
+
         var gaveUp = byItem.FirstOrDefault(entry => entry.Result.ModelCallGaveUp || entry.Result.Infeasible);
         if (gaveUp.Result is not null)
         {
@@ -243,6 +254,17 @@ public sealed class LocalWorkRunner
             }
         }
 
+        // The input is read before any allocation or call. A version whose content fails its hash is recorded and the item stops here (ADR-0041).
+        WorkInput workInput;
+        try
+        {
+            workInput = WorkInputs.Resolve(item.ArgumentSources, item.DependsOn, started.Input, published);
+        }
+        catch (ArtifactIntegrityException integrity)
+        {
+            return await RecordIntegrityFailureAsync(tenant, issuer, executionId, correlationId, latest, integrity, cancellationToken).ConfigureAwait(false);
+        }
+
         // A journaled call keeps the offering it was sent to; a profile changes only work not started yet (ADR-0029).
         var offering = latest.ModelCallOf(item.WorkItemName)?.OfferingId
             ?? (latest.ProfileOf(item.Assignee) is { } profile && item.ProfileOfferings?.GetValueOrDefault(profile) is { } mapped
@@ -262,7 +284,6 @@ public sealed class LocalWorkRunner
         var offeredTools = _tools is null
             ? Array.Empty<string>()
             : (item.AgentUses ?? []).Where(name => _tools.Routes.ContainsKey(name)).ToArray();
-        var workInput = WorkInputs.Resolve(item.ArgumentSources, item.DependsOn, started.Input, published);
         var ran = await _loop.RunAsync(
             tenant,
             issuer,
@@ -284,6 +305,22 @@ public sealed class LocalWorkRunner
             opening,
             cancellationToken).ConfigureAwait(false);
         return await ReactAsync(tenant, issuer, executionId, correlationId, item.ApplicationName, ran, thresholdSwitches, cancellationToken).ConfigureAwait(false);
+    }
+
+    /// <summary>Records a stored version that fails its hash, so the execution can be failed with that evidence (ADR-0041).</summary>
+    private async Task<LocalRunResult> RecordIntegrityFailureAsync(
+        TenantId tenant, Principal issuer, ExecutionId executionId, CorrelationId correlationId,
+        ExecutionState state, ArtifactIntegrityException integrity, CancellationToken cancellationToken)
+    {
+        var recorded = await _sender.SendAsync(ExecutionCommand(
+            tenant, issuer, executionId, correlationId, "integrity-" + integrity.WorkItemName + "-" + integrity.Version,
+            CommandTypes.RecordArtifactIntegrityFailure, state.Revision,
+            new RecordArtifactIntegrityFailurePayload(integrity.WorkItemName, integrity.Version, integrity.ExpectedHash, integrity.ObservedHash)),
+            cancellationToken).ConfigureAwait(false);
+        // Only a recorded failure ends the execution. A refused record is reported as it is, with nothing recorded to end it on.
+        return recorded.Accepted
+            ? new LocalRunResult(false, recorded, null, null, StandardLoop.Shorten(integrity.Message), recorded.State, IntegrityFailed: true)
+            : new LocalRunResult(false, recorded, null, null, StandardLoop.Shorten(recorded.Message), recorded.State);
     }
 
     /// <summary>

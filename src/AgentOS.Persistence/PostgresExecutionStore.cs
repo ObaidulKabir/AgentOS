@@ -318,6 +318,15 @@ public sealed class PostgresExecutionStore : IExecutionStore, IDisposable, IAsyn
                 await AdvanceAsync(connection, tx, answer, answering.Phase, answering.Revision + 1, ct).ConfigureAwait(false);
                 return await CommittedAsync(connection, tx, answer, ct).ConfigureAwait(false);
 
+            case RecordArtifactIntegrityFailureCommit integrityCommit:
+                var integrityLocked = await LockExecutionAsync(connection, tx, integrityCommit.ExecutionId, ct).ConfigureAwait(false);
+                if (integrityLocked is null || integrityLocked.Tenant != integrityCommit.Tenant || integrityLocked.Revision != integrityCommit.ExpectedRevision
+                    || integrityLocked.Phase != ExecutionPhase.Running)
+                    return new CommitOutcome(CommitOutcomeKind.Conflict, null, null);
+
+                await AdvanceAsync(connection, tx, integrityCommit, integrityLocked.Phase, integrityLocked.Revision + 1, ct).ConfigureAwait(false);
+                return await CommittedAsync(connection, tx, integrityCommit, ct).ConfigureAwait(false);
+
             case RecordQualityVerdictCommit verdictCommit:
                 var judging = await LockExecutionAsync(connection, tx, verdictCommit.ExecutionId, ct).ConfigureAwait(false);
                 if (judging is null || judging.Tenant != verdictCommit.Tenant || judging.Revision != verdictCommit.ExpectedRevision

@@ -49,7 +49,8 @@ public sealed record LocalRunResult(
     ExecutionState? State = null,
     AdmissionResult? Rejection = null,
     bool ModelCallGaveUp = false,
-    bool Infeasible = false);
+    bool Infeasible = false,
+    bool IntegrityFailed = false);
 
 /// <summary>
 /// The T0 reasoning loop for one work item. It admits a step, journals the model call before

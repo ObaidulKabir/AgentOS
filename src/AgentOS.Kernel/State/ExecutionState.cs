@@ -21,11 +21,28 @@ public static class ArtifactHash
     /// <summary>Refuses content whose stored hash does not match it, so a changed artifact is never used as an input.</summary>
     public static void Verify(PublishedArtifact artifact)
     {
-        if (Of(artifact.Content) != artifact.ContentHash)
+        var observed = Of(artifact.Content);
+        if (observed != artifact.ContentHash)
         {
-            throw new InvalidOperationException($"Artifact '{artifact.WorkItemName}' version {artifact.Version} fails its content hash and is not used.");
+            throw new ArtifactIntegrityException(artifact, observed);
         }
     }
+}
+
+/// <summary>
+/// A stored version whose content no longer hashes to the hash it carries (ADR-0041). The content is not used; the
+/// read is recorded so the failure has evidence.
+/// </summary>
+public sealed class ArtifactIntegrityException(PublishedArtifact artifact, string observedHash) : InvalidOperationException(
+    $"Artifact '{artifact.WorkItemName}' version {artifact.Version} fails its content hash and is not used.")
+{
+    public string WorkItemName { get; } = artifact.WorkItemName;
+
+    public int Version { get; } = artifact.Version;
+
+    public string ExpectedHash { get; } = artifact.ContentHash;
+
+    public string ObservedHash { get; } = observedHash;
 }
 
 /// <summary>
