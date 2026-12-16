@@ -409,7 +409,7 @@ public class CliTests
             var (exitCode, _, stderr) = await RunWithTempFile(
                 source, "run", "--local", "--offering", "pinned-1", "--input", "hello world", "--recording", recording);
             Assert.Equal(0, exitCode);
-            Assert.Contains("warning: budget limit 'money <= 10 USD' is not enforced yet", stderr);
+            Assert.DoesNotContain("money <= 10 USD", stderr);
         }
         finally
         {
@@ -481,7 +481,7 @@ public class CliTests
             ], store);
 
             Assert.Equal(0, exitCode);
-            Assert.Contains("warning: budget limit 'money <= 10 USD' is not enforced yet", stderr);
+            Assert.DoesNotContain("money <= 10 USD", stderr);
             Assert.Contains("warning: budget limit 'wallTime <= deadline' is not enforced yet", stderr);
             Assert.DoesNotContain("run failed", stderr);
             Assert.Contains("work gather by Researcher", stdout);

@@ -292,8 +292,9 @@ public class LocalWorkRunnerTests
         Assert.Null(compiled.Error);
         var deployment = compiled.Deployment!;
         Assert.Equal(["gather", "compose"], deployment.Plan.Select(item => item.WorkItemName).ToArray());
-        Assert.Contains("budget limit 'money <= 10 USD' is not enforced yet", deployment.Warnings);
+        Assert.DoesNotContain(deployment.Warnings, warning => warning.Contains("money <= 10 USD", StringComparison.Ordinal));
         Assert.Contains("budget limit 'wallTime <= deadline' is not enforced yet", deployment.Warnings);
+        Assert.Equal(5m, deployment.PlanWith("pinned-1")[0].ReserveUsd);
 
         var gateway = new RecordingGateway();
         var store = new InMemoryExecutionStore();
@@ -381,7 +382,7 @@ public class LocalWorkRunnerTests
                 "autonomy rule 'deny delegate' of agent 'Summarizer' is not enforced yet: no admitted command is checked as 'coordination.delegate'",
                 "autonomy rule 'deny message' of agent 'Summarizer' is not enforced yet: no admitted command is checked as 'coordination.message'",
                 "autonomy rule 'allow split depth <= 1' of agent 'Summarizer' is not enforced yet: no admitted command is checked as 'work.split'",
-                "autonomy rule 'allow spend <= 2 USD per assignment' of agent 'Summarizer' is a spend limit, which only budgets enforce, and money budgets are not enforced yet",
+                "autonomy rule 'allow spend <= 2 USD per assignment' of agent 'Summarizer' is a spend limit for one agent, which is not enforced yet: only the application's money budget is",
                 "autonomy rule 'deny teleport' of agent 'Summarizer' names no known action and is ignored",
                 "policy rule 'deny allocate' of application 'SummarizeOnce' is not enforced yet: no admitted command is checked as 'resource.allocate'",
             ],

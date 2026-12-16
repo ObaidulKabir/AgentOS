@@ -26,7 +26,7 @@ public sealed class PostgresExecutionStore : IExecutionStore, IDisposable, IAsyn
 
     /// <summary>
     /// Opens a store, first bringing the kernel schema up to date: <c>0002</c> on an empty
-    /// database, then <c>0003</c>, <c>0004</c> and <c>0005</c> when what they add is missing. A migration
+    /// database, then <c>0003</c> through <c>0006</c> when what they add is missing. A migration
     /// runner replaces this bootstrap later (db/migrations/README.md).
     /// </summary>
     public static async Task<PostgresExecutionStore> OpenAsync(string connectionString, CancellationToken cancellationToken = default)
@@ -48,6 +48,11 @@ public sealed class PostgresExecutionStore : IExecutionStore, IDisposable, IAsyn
             "select 1 from information_schema.columns where table_schema = 'kernel' and table_name = 'execution' and column_name = 'input'";
         if (await ScalarAsync(connection, inputColumn, cancellationToken).ConfigureAwait(false) is null)
             await RunMigrationAsync(connection, "0004_execution_input.sql", cancellationToken).ConfigureAwait(false);
+
+        const string moneyColumn =
+            "select 1 from information_schema.columns where table_schema = 'kernel' and table_name = 'model_call' and column_name = 'reserved_usd'";
+        if (await ScalarAsync(connection, moneyColumn, cancellationToken).ConfigureAwait(false) is null)
+            await RunMigrationAsync(connection, "0006_model_call_money.sql", cancellationToken).ConfigureAwait(false);
 
         const string failureColumn =
             "select 1 from information_schema.columns where table_schema = 'kernel' and table_name = 'model_call' and column_name = 'failed_attempts'";
@@ -209,10 +214,10 @@ public sealed class PostgresExecutionStore : IExecutionStore, IDisposable, IAsyn
 
                 await ExecuteAsync(connection, tx, ct,
                     """
-                    insert into kernel.model_call (execution_id, ordinal, work_item_name, offering_id, idempotency_key, content)
-                    values ($1, $2, $3, $4, $5, $6)
+                    insert into kernel.model_call (execution_id, ordinal, work_item_name, offering_id, idempotency_key, content, reserved_usd)
+                    values ($1, $2, $3, $4, $5, $6, $7)
                     """,
-                    begin.ExecutionId.Value, beginning.ModelCalls.Count + 1, begin.Call.WorkItemName, begin.Call.OfferingId, begin.Call.IdempotencyKey, begin.Call.Content).ConfigureAwait(false);
+                    begin.ExecutionId.Value, beginning.ModelCalls.Count + 1, begin.Call.WorkItemName, begin.Call.OfferingId, begin.Call.IdempotencyKey, begin.Call.Content, begin.Call.ReservedUsd).ConfigureAwait(false);
                 await AdvanceAsync(connection, tx, begin, beginning.Phase, beginning.Revision + 1, ct).ConfigureAwait(false);
                 return await CommittedAsync(connection, tx, begin, ct).ConfigureAwait(false);
 
@@ -224,8 +229,8 @@ public sealed class PostgresExecutionStore : IExecutionStore, IDisposable, IAsyn
                     return new CommitOutcome(CommitOutcomeKind.Conflict, null, null);
 
                 await ExecuteAsync(connection, tx, ct,
-                    "update kernel.model_call set content = $1 where execution_id = $2 and work_item_name = $3",
-                    complete.Content, complete.ExecutionId.Value, complete.WorkItemName).ConfigureAwait(false);
+                    "update kernel.model_call set content = $1, actual_usd = $2 where execution_id = $3 and work_item_name = $4",
+                    complete.Content, complete.ActualUsd, complete.ExecutionId.Value, complete.WorkItemName).ConfigureAwait(false);
                 await AdvanceAsync(connection, tx, complete, completing.Phase, completing.Revision + 1, ct).ConfigureAwait(false);
                 return await CommittedAsync(connection, tx, complete, ct).ConfigureAwait(false);
 
@@ -434,7 +439,7 @@ public sealed class PostgresExecutionStore : IExecutionStore, IDisposable, IAsyn
     {
         await using var command = new NpgsqlCommand(
             """
-            select work_item_name, offering_id, idempotency_key, content, failed_attempts, last_failure
+            select work_item_name, offering_id, idempotency_key, content, failed_attempts, last_failure, reserved_usd, actual_usd
             from kernel.model_call where execution_id = $1 order by ordinal
             """,
             connection, tx);
@@ -447,7 +452,9 @@ public sealed class PostgresExecutionStore : IExecutionStore, IDisposable, IAsyn
                 reader.GetString(0), reader.GetString(1), reader.GetString(2),
                 await reader.IsDBNullAsync(3, ct).ConfigureAwait(false) ? null : reader.GetString(3),
                 reader.GetInt32(4),
-                await reader.IsDBNullAsync(5, ct).ConfigureAwait(false) ? null : reader.GetString(5)));
+                await reader.IsDBNullAsync(5, ct).ConfigureAwait(false) ? null : reader.GetString(5),
+                await reader.IsDBNullAsync(6, ct).ConfigureAwait(false) ? null : reader.GetDecimal(6),
+                await reader.IsDBNullAsync(7, ct).ConfigureAwait(false) ? null : reader.GetDecimal(7)));
         }
         return items.ToArray();
     }

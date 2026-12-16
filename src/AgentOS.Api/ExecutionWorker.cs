@@ -9,7 +9,7 @@ using AgentOS.Runtime.Services;
 namespace AgentOS.Api;
 
 /// <summary>The application this host runs, the gateway its model calls go through, and the offering pinned for them.</summary>
-public sealed record HostedApplication(Deployment Deployment, IInferenceGateway Gateway, string PinnedOfferingId);
+public sealed record HostedApplication(Deployment Deployment, IInferenceGateway Gateway, string PinnedOfferingId, decimal? ReserveUsd = null);
 
 /// <summary>One execution to run. <see cref="Opening"/> is the caller's start command, re-sent to join the execution.</summary>
 public sealed record ExecutionRun(ExecutionId ExecutionId, CorrelationId CorrelationId, string Input, ExecutionStart Opening);
@@ -90,7 +90,7 @@ public sealed class ExecutionWorker : BackgroundService
                 deployment.Host,
                 run.ExecutionId,
                 run.CorrelationId,
-                deployment.PlanWith(_application.PinnedOfferingId),
+                deployment.PlanWith(_application.PinnedOfferingId, _application.ReserveUsd),
                 run.Input,
                 run.Opening,
                 stoppingToken).ConfigureAwait(false);

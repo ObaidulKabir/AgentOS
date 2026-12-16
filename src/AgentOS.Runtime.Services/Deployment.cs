@@ -102,8 +102,15 @@ public sealed record Deployment(
         }
 
         var modelCalls = new List<ModelCallBudgetRule>();
+        var money = new List<MoneyBudgetRule>();
         foreach (var limit in application.BudgetLimits.Where(limit => limit.IsUpperBound))
         {
+            if (limit.Dimension == "money")
+            {
+                money.Add(new MoneyBudgetRule(ParseUsd(limit.LimitSource)));
+                continue;
+            }
+
             if (limit.Dimension != "modelCalls")
             {
                 warnings.Add($"budget limit '{limit.Dimension} <= {limit.LimitSource}' is not enforced yet");
@@ -119,13 +126,16 @@ public sealed record Deployment(
             tenant,
             host,
             plan,
-            new AdmissionCatalog(known.Distinct(), grants, autonomy, policies, modelCalls),
+            new AdmissionCatalog(known.Distinct(), grants, autonomy, policies, modelCalls, money),
             warnings);
     }
 
     /// <summary>The plan with one pinned offering for every model call (M1/M2: no model selection yet).</summary>
-    public IReadOnlyList<PlannedWork> PlanWith(string pinnedOfferingId) =>
-        Plan.Select(item => new PlannedWork(
+    /// <param name="reserveUsd">The most each model call may cost, reserved before it is sent. When omitted and the application has a readable money limit, each call reserves an equal share of that limit.</param>
+    public IReadOnlyList<PlannedWork> PlanWith(string pinnedOfferingId, decimal? reserveUsd = null)
+    {
+        var reserve = reserveUsd ?? ShareOfMoneyLimit();
+        return Plan.Select(item => new PlannedWork(
             item.ApplicationName,
             item.WorkItemName,
             item.Assignee,
@@ -133,7 +143,34 @@ public sealed record Deployment(
             item.ArtifactType,
             pinnedOfferingId,
             item.DependsOn,
-            item.ArgumentSources)).ToArray();
+            item.ArgumentSources,
+            reserve)).ToArray();
+    }
+
+    private decimal? ShareOfMoneyLimit()
+    {
+        var hard = Catalog.SmallestMoneyHardLimit;
+        if (hard is null || Plan.Count == 0)
+        {
+            return null;
+        }
+
+        return decimal.Round(hard.Value / Plan.Count, 2, MidpointRounding.ToZero);
+    }
+
+    /// <summary>Reads a money limit written as a non-negative amount in USD (for example "10 USD"); anything else is null.</summary>
+    public static decimal? ParseUsd(string source)
+    {
+        var text = source.Trim();
+        if (!text.EndsWith(" USD", StringComparison.Ordinal))
+        {
+            return null;
+        }
+
+        return decimal.TryParse(text[..^4].Trim(), NumberStyles.AllowDecimalPoint, CultureInfo.InvariantCulture, out var usd) && usd >= 0
+            ? usd
+            : null;
+    }
 
     /// <summary>
     /// Installs a rule only when admission enforces its action (ADR-0037). A rule that is accepted
@@ -154,7 +191,7 @@ public sealed record Deployment(
         switch (resolved.Enforcement)
         {
             case VerbEnforcement.Budget:
-                warnings.Add($"{rule} is a spend limit, which only budgets enforce, and money budgets are not enforced yet");
+                warnings.Add($"{rule} is a spend limit for one agent, which is not enforced yet: only the application's money budget is");
                 return false;
             case VerbEnforcement.NotYet:
                 warnings.Add($"{rule} is not enforced yet: no admitted command is checked as '{resolved.Key}'");

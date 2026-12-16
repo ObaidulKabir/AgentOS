@@ -163,6 +163,51 @@ public sealed class AdmissionPipeline
             trace.Add(new StageTrace(AdmissionStage.Budget, "no-reservation", StageOutcome.Passed));
         }
 
+        if (command.Type == CommandTypes.BeginModelCall && _catalog.HasMoneyLimit)
+        {
+            var reservation = (BeginModelCallPayload)command.Payload;
+            var committed = (visible?.ModelCalls ?? []).Sum(call => call.ActualUsd ?? call.ReservedUsd ?? 0m);
+            switch (_catalog.ReserveMoney(committed, reservation.ReserveUsd))
+            {
+                case ModelCallBudgetDecision.Unevaluable:
+                    return await RejectAsync(
+                        epoch,
+                        command,
+                        AdmissionStage.Budget,
+                        "budget-unevaluable",
+                        "budget",
+                        "The money budget cannot be checked: the call names no cost reservation, or the limit cannot be read.",
+                        trace,
+                        appendToExecution: true,
+                        cancellationToken).ConfigureAwait(false);
+                case ModelCallBudgetDecision.Exhausted:
+                    return await RejectAsync(
+                        epoch,
+                        command,
+                        AdmissionStage.Budget,
+                        "money-exhausted",
+                        "budget",
+                        "The call's reservation would exceed the money budget.",
+                        trace,
+                        appendToExecution: true,
+                        cancellationToken).ConfigureAwait(false);
+                case ModelCallBudgetDecision.Reserve:
+                    trace.Add(new StageTrace(AdmissionStage.Budget, "money-reserved", StageOutcome.Passed));
+                    break;
+            }
+        }
+        else if (command.Type == CommandTypes.CompleteModelCall && _catalog.HasMoneyLimit)
+        {
+            // The money is already spent, so settling is never refused: that would discard a paid response and
+            // leave its cost unrecorded. An overrun counts toward the limit and stops the next reservation.
+            var done = (CompleteModelCallPayload)command.Payload;
+            var calls = visible?.ModelCalls ?? [];
+            var open = calls.FirstOrDefault(call => call.WorkItemName == done.WorkItemName);
+            var spentByOthers = calls.Where(call => call.WorkItemName != done.WorkItemName).Sum(call => call.ActualUsd ?? call.ReservedUsd ?? 0m);
+            var overrun = _catalog.ReserveMoney(spentByOthers, done.ActualUsd ?? open?.ReservedUsd) == ModelCallBudgetDecision.Exhausted;
+            trace.Add(new StageTrace(AdmissionStage.Budget, overrun ? "money-overrun" : "money-settled", StageOutcome.Passed));
+        }
+
         trace.Add(new StageTrace(AdmissionStage.ApprovalRouting, "no-approval-required", StageOutcome.Passed));
 
         return await ApplyAsync(epoch, command, trace, cancellationToken).ConfigureAwait(false);
@@ -198,7 +243,7 @@ public sealed class AdmissionPipeline
                     idempotencyKey = begin.IdempotencyKey,
                 })),
                 command.ExpectedRevision ?? throw new InvalidOperationException("State stage requires a revision."),
-                new ModelCallJournal(begin.WorkItemName, begin.OfferingId, begin.IdempotencyKey, Content: null)),
+                new ModelCallJournal(begin.WorkItemName, begin.OfferingId, begin.IdempotencyKey, Content: null, ReservedUsd: begin.ReserveUsd)),
             CompleteModelCallPayload done => new CompleteModelCallCommit(
                 command.Tenant,
                 command.ExecutionId,
@@ -212,7 +257,8 @@ public sealed class AdmissionPipeline
                 command.ExpectedRevision ?? throw new InvalidOperationException("State stage requires a revision."),
                 done.WorkItemName,
                 done.OfferingId,
-                done.Content),
+                done.Content,
+                done.ActualUsd),
             RecordModelCallFailurePayload failed => new RecordModelCallFailureCommit(
                 command.Tenant,
                 command.ExecutionId,
@@ -380,10 +426,22 @@ public sealed class AdmissionPipeline
             case CommandTypes.CancelExecution when command.Payload is CancelExecutionPayload cancel:
                 return CheckText(cancel.Reason, "reason", "Cancel reason", MaxReasonLength, out problem);
             case CommandTypes.BeginModelCall when command.Payload is BeginModelCallPayload begin:
+                if (begin.ReserveUsd is < 0)
+                {
+                    problem = new CheckProblem("reservation", "A cost reservation cannot be negative.");
+                    return false;
+                }
+
                 return CheckText(begin.WorkItemName, "work-item-name", "Work item name", MaxNameLength, out problem)
                     && CheckText(begin.OfferingId, "offering-id", "Offering id", MaxNameLength, out problem)
                     && CheckText(begin.IdempotencyKey, "idempotency-key", "Model call idempotency key", MaxIdempotencyKeyLength, out problem);
             case CommandTypes.CompleteModelCall when command.Payload is CompleteModelCallPayload done:
+                if (done.ActualUsd is < 0)
+                {
+                    problem = new CheckProblem("actual-cost", "An actual cost cannot be negative.");
+                    return false;
+                }
+
                 return CheckText(done.WorkItemName, "work-item-name", "Work item name", MaxNameLength, out problem)
                     && CheckText(done.OfferingId, "offering-id", "Offering id", MaxNameLength, out problem)
                     && CheckText(done.Content, "content", "Model response", MaxPayloadChars, out problem);

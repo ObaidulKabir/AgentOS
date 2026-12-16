@@ -90,7 +90,8 @@ public sealed record CompleteModelCallCommit(
     long ExpectedRevision,
     string WorkItemName,
     string OfferingId,
-    string Content) : CommitRequest(Tenant, ExecutionId, Idempotency, Event);
+    string Content,
+    decimal? ActualUsd = null) : CommitRequest(Tenant, ExecutionId, Idempotency, Event);
 
 public sealed record RecordModelCallFailureCommit(
     TenantId Tenant,

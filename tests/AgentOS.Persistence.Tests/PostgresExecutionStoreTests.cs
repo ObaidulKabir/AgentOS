@@ -209,6 +209,62 @@ public class PostgresExecutionStoreTests : IAsyncLifetime
         Assert.Single(retried.State!.Steps);
     }
 
+    [Fact]
+    public async Task ReservedAndActualCostSurviveReopening()
+    {
+        var execution = new ExecutionId("exec-money");
+        using (var store = new PostgresExecutionStore(ConnectionString))
+        {
+            var pipeline = Pipeline(store);
+            var started = await pipeline.SubmitAsync(Start(execution));
+            var begun = await pipeline.SubmitAsync(ModelCall(
+                execution, "begin", CommandTypes.BeginModelCall, started.State!.Revision, new BeginModelCallPayload("summarize", "pinned-1", "model:summarize", 0.50m)));
+            Assert.True(begun.Accepted, begun.Message);
+            var done = await pipeline.SubmitAsync(ModelCall(
+                execution, "done", CommandTypes.CompleteModelCall, begun.State!.Revision, new CompleteModelCallPayload("summarize", "pinned-1", "a summary", 0.000123m)));
+            Assert.True(done.Accepted, done.Message);
+        }
+
+        using var reopened = new PostgresExecutionStore(ConnectionString);
+        var call = Assert.Single((await reopened.FindExecutionAsync(execution))!.ModelCalls);
+        Assert.Equal(0.50m, call.ReservedUsd);
+        Assert.Equal(0.000123m, call.ActualUsd);
+    }
+
+    [Fact]
+    public async Task OpeningADatabaseFromBeforeTheMoneyColumnsAddsThem()
+    {
+        await using (var dataSource = Npgsql.NpgsqlDataSource.Create(ConnectionString))
+        await using (var drop = dataSource.CreateCommand("alter table kernel.model_call drop column reserved_usd, drop column actual_usd"))
+        {
+            await drop.ExecuteNonQueryAsync();
+        }
+
+        using var upgraded = await PostgresExecutionStore.OpenAsync(ConnectionString);
+        var execution = new ExecutionId("exec-after-0006");
+        var pipeline = Pipeline(upgraded);
+        var started = await pipeline.SubmitAsync(Start(execution));
+        var begun = await pipeline.SubmitAsync(ModelCall(
+            execution, "begin", CommandTypes.BeginModelCall, started.State!.Revision, new BeginModelCallPayload("summarize", "pinned-1", "model:summarize", 0.25m)));
+
+        Assert.True(begun.Accepted, begun.Message);
+        Assert.Equal(0.25m, Assert.Single((await upgraded.FindExecutionAsync(execution))!.ModelCalls).ReservedUsd);
+    }
+
+    private static CommandEnvelope ModelCall(ExecutionId execution, string key, string type, long revision, CommandPayload payload) => new(
+        new CommandId("cmd-" + key),
+        key,
+        type,
+        1,
+        new SubjectRef(SubjectKinds.Execution, execution.Value),
+        revision,
+        Operator,
+        Acme,
+        execution,
+        new CorrelationId("corr-1"),
+        null,
+        payload);
+
     private static CommandEnvelope BeginStep(ExecutionId execution, string key, long revision) => new(
         new CommandId("cmd-step"),
         key,

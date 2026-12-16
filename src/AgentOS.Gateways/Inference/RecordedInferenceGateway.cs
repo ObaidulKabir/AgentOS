@@ -6,7 +6,8 @@ namespace AgentOS.Gateways.Inference;
 /// </summary>
 public sealed record InferenceRequest(string OfferingId, string WorkItemName, string Instruction, string InputText, string IdempotencyKey);
 
-public sealed record InferenceResponse(string OfferingId, string Content);
+/// <summary><see cref="CostUsd"/> is what the provider reported for the call, or null when it reported none.</summary>
+public sealed record InferenceResponse(string OfferingId, string Content, decimal? CostUsd = null);
 
 public sealed class InferenceException(string message) : Exception(message);
 

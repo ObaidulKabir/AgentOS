@@ -13,7 +13,8 @@ public sealed record WorkStep(
     string Instruction,
     string InputText,
     string ArtifactType,
-    string PinnedOfferingId);
+    string PinnedOfferingId,
+    decimal? ReserveUsd = null);
 
 /// <summary>
 /// The command that opens the execution. Every run re-sends it with the same key, which the
@@ -205,7 +206,7 @@ public sealed class StandardLoop
                 key: "begin:" + callKey,
                 type: CommandTypes.BeginModelCall,
                 revision: state.Revision,
-                payload: new BeginModelCallPayload(step.WorkItemName, step.PinnedOfferingId, callKey),
+                payload: new BeginModelCallPayload(step.WorkItemName, step.PinnedOfferingId, callKey, step.ReserveUsd),
                 cancellationToken).ConfigureAwait(false);
             if (!begun.Accepted || begun.State is null)
             {
@@ -269,7 +270,7 @@ public sealed class StandardLoop
             key: "complete:" + callKey,
             type: CommandTypes.CompleteModelCall,
             revision: state.Revision,
-            payload: new CompleteModelCallPayload(step.WorkItemName, inference.OfferingId, inference.Content),
+            payload: new CompleteModelCallPayload(step.WorkItemName, inference.OfferingId, inference.Content, inference.CostUsd),
             cancellationToken).ConfigureAwait(false);
         if (!completed.Accepted || completed.State is null)
         {

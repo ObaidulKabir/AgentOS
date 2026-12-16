@@ -65,8 +65,11 @@ public sealed record CancelExecutionPayload(string Reason) : CommandPayload;
 /// </summary>
 public sealed record PublishArtifactPayload(string WorkItemName, string ArtifactType, string OfferingId, string Content) : CommandPayload;
 
-/// <summary>Records that a model call is about to be sent. The call itself happens only after this commits (ADR-0014).</summary>
-public sealed record BeginModelCallPayload(string WorkItemName, string OfferingId, string IdempotencyKey) : CommandPayload;
+/// <summary>
+/// Records that a model call is about to be sent. The call itself happens only after this commits (ADR-0014).
+/// <see cref="ReserveUsd"/> is the most the call may cost, reserved before it is sent. Null means the call names no reservation.
+/// </summary>
+public sealed record BeginModelCallPayload(string WorkItemName, string OfferingId, string IdempotencyKey, decimal? ReserveUsd = null) : CommandPayload;
 
 /// <summary>
 /// Records that an attempt at a journaled model call failed, so the count of failed attempts
@@ -76,8 +79,12 @@ public sealed record BeginModelCallPayload(string WorkItemName, string OfferingI
 /// </summary>
 public sealed record RecordModelCallFailurePayload(string WorkItemName, string OfferingId, int Attempt, string Reason) : CommandPayload;
 
-/// <summary>Records the model response for a call whose intent is already journaled. Recovery reuses this instead of calling again.</summary>
-public sealed record CompleteModelCallPayload(string WorkItemName, string OfferingId, string Content) : CommandPayload;
+/// <summary>
+/// Records the model response for a call whose intent is already journaled. Recovery reuses this instead of calling again.
+/// <see cref="ActualUsd"/> is what the call actually cost, which replaces its reservation. Null when the provider reports no cost:
+/// the reservation then stands as the spend, which is conservative.
+/// </summary>
+public sealed record CompleteModelCallPayload(string WorkItemName, string OfferingId, string Content, decimal? ActualUsd = null) : CommandPayload;
 
 /// <summary>Opens the one step for a work item. A later begin of the same item is rejected; recovery continues this step.</summary>
 public sealed record BeginStepPayload(string WorkItemName, int StepNumber) : CommandPayload;

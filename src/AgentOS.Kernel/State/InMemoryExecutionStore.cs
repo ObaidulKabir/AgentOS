@@ -160,7 +160,7 @@ public sealed class InMemoryExecutionStore : IExecutionStore
                     var finished = completing with
                     {
                         ModelCalls = completing.ModelCalls
-                            .Select(c => c.WorkItemName == complete.WorkItemName ? c with { Content = complete.Content } : c)
+                            .Select(c => c.WorkItemName == complete.WorkItemName ? c with { Content = complete.Content, ActualUsd = complete.ActualUsd } : c)
                             .ToArray(),
                         Revision = completing.Revision + 1,
                     };

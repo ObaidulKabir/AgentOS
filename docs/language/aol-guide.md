@@ -252,10 +252,9 @@ The reference application is [`samples/MarketBrief/MarketBrief.aol`](../../sampl
 dotnet run --project src/AgentOS.Cli -- run --local samples/MarketBrief/MarketBrief.aol --offering pinned-1 --input "EU payments" --recording pinned.txt --execution market-brief
 ```
 
-The money and wall-time limits are reported on the error stream:
+The wall-time limit is reported on the error stream. The money limit is enforced: each planned call reserves an equal share of it before the call is sent, and a call is refused when its share no longer fits. After the call, its real cost replaces the reservation when the provider connection gives a price (see [Call a real model](#call-a-real-model)); otherwise the reservation counts as the cost. A call that costs more than was left keeps its response, and the next call is refused. The per-agent `spend` rules are not enforced yet.
 
 ```text
-aos: warning: budget limit 'money <= 10 USD' is not enforced yet
 aos: warning: budget limit 'wallTime <= deadline' is not enforced yet
 ```
 
@@ -349,6 +348,8 @@ OPENROUTER_API_KEY=<your key> dotnet run --project src/AgentOS.Cli -- run --loca
 ```
 
 The work item's instruction becomes the system message and its input the user message. The key travels only over https, or plain http to this machine. A missing key, or an offering the file does not name, stops the run before it starts. A call that fails, times out or cannot reach the provider is recorded as a failed attempt and leaves the execution running, so the same `--execution` resumes it; after the third failed attempt the execution fails instead. A response already journaled is never requested again. For the API, set `AGENTOS_PROVIDERS` to the file instead of `AGENTOS_RECORDING`.
+
+To record what each call costs, add the provider's price to the offering as `usdPerMillionInputTokens` and `usdPerMillionOutputTokens`. Give both or neither. The cost comes from the token counts the provider returns. Without a price or token counts, the money budget counts the reservation instead. A failed attempt records no cost, even if the provider charged for it.
 
 `apiBaseUrl` and `modelId` are the two fields ModelLattice reports as an offering's connection, so a connections file can be filled from ModelLattice's catalog. ModelLattice itself never calls the provider.
 

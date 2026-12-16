@@ -12,7 +12,8 @@ public sealed record PublishedArtifact(string WorkItemName, string ArtifactType,
 /// ends its execution instead of being retried on every resume; <see cref="LastFailure"/> says why.
 /// </summary>
 public sealed record ModelCallJournal(
-    string WorkItemName, string OfferingId, string IdempotencyKey, string? Content, int FailedAttempts = 0, string? LastFailure = null);
+    string WorkItemName, string OfferingId, string IdempotencyKey, string? Content, int FailedAttempts = 0, string? LastFailure = null,
+    decimal? ReservedUsd = null, decimal? ActualUsd = null);
 
 /// <summary>
 /// One step of a work item. <see cref="Outcome"/> is null while the step is open.

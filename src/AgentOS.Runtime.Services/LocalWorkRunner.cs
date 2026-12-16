@@ -208,7 +208,8 @@ public sealed class LocalWorkRunner
                 item.Instruction,
                 WorkInputs.For(item.ArgumentSources, item.DependsOn, applicationInput, published),
                 item.ArtifactType,
-                item.PinnedOfferingId),
+                item.PinnedOfferingId,
+                item.ReserveUsd),
             opening,
             cancellationToken).ConfigureAwait(false);
     }
@@ -223,7 +224,8 @@ public sealed record PlannedWork(
     string ArtifactType,
     string PinnedOfferingId,
     IReadOnlyList<string> DependsOn,
-    IReadOnlyList<string> ArgumentSources);
+    IReadOnlyList<string> ArgumentSources,
+    decimal? ReserveUsd = null);
 
 public static class WorkInputs
 {
