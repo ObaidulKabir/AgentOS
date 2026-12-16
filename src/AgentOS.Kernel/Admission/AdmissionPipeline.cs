@@ -246,7 +246,7 @@ public sealed class AdmissionPipeline
                     idempotencyKey = begin.IdempotencyKey,
                 })),
                 command.ExpectedRevision ?? throw new InvalidOperationException("State stage requires a revision."),
-                new ModelCallJournal(begin.WorkItemName, begin.OfferingId, begin.IdempotencyKey, Content: null, ReservedUsd: begin.ReserveUsd)),
+                new ModelCallJournal(begin.WorkItemName, begin.OfferingId, begin.IdempotencyKey, Content: null, ReservedUsd: begin.ReserveUsd, Turn: begin.Turn)),
             CompleteModelCallPayload done => new CompleteModelCallCommit(
                 command.Tenant,
                 command.ExecutionId,
@@ -261,7 +261,39 @@ public sealed class AdmissionPipeline
                 done.WorkItemName,
                 done.OfferingId,
                 done.Content,
-                done.ActualUsd),
+                done.ActualUsd,
+                done.ToolRequests),
+            InvokeCapabilityPayload invoke => new InvokeCapabilityCommit(
+                command.Tenant,
+                command.ExecutionId,
+                record,
+                EventFor(command, EventTypes.CapabilityInvocationRecorded, JsonSerializer.Serialize(new
+                {
+                    workItemName = invoke.WorkItemName,
+                    capability = invoke.Capability,
+                    effectClass = invoke.EffectClass,
+                    idempotencyKey = invoke.IdempotencyKey,
+                })),
+                command.ExpectedRevision ?? throw new InvalidOperationException("State stage requires a revision."),
+                new CapabilityCallJournal(invoke.WorkItemName, invoke.Capability, invoke.EffectClass, invoke.IdempotencyKey)),
+            CompleteCapabilityInvocationPayload answer => new CompleteCapabilityInvocationCommit(
+                command.Tenant,
+                command.ExecutionId,
+                record,
+                EventFor(command, EventTypes.CapabilityInvocationCompleted, JsonSerializer.Serialize(new
+                {
+                    workItemName = answer.WorkItemName,
+                    capability = answer.Capability,
+                    idempotencyKey = answer.IdempotencyKey,
+                    status = answer.Status,
+                    body = answer.Body,
+                })),
+                command.ExpectedRevision ?? throw new InvalidOperationException("State stage requires a revision."),
+                answer.WorkItemName,
+                answer.Capability,
+                answer.IdempotencyKey,
+                answer.Status,
+                answer.Body),
             RecordModelCallFailurePayload failed => new RecordModelCallFailureCommit(
                 command.Tenant,
                 command.ExecutionId,
@@ -320,6 +352,23 @@ public sealed class AdmissionPipeline
                 EventFor(command, EventTypes.ExecutionCompleted, "{}"),
                 ExecutionPhase.Completed,
                 command.ExpectedRevision ?? throw new InvalidOperationException("State stage requires a revision.")),
+            AllocatePayload allocate => new AllocationCommit(
+                command.Tenant,
+                command.ExecutionId,
+                record,
+                EventFor(
+                    command,
+                    allocate.OfferingId is null ? EventTypes.AllocationInfeasible : EventTypes.AllocationMade,
+                    JsonSerializer.Serialize(new
+                    {
+                        workItemName = allocate.WorkItemName,
+                        agentName = allocate.AgentName,
+                        profile = allocate.Profile,
+                        offeringId = allocate.OfferingId,
+                        record = allocate.Explanation,
+                    })),
+                command.ExpectedRevision ?? throw new InvalidOperationException("State stage requires a revision."),
+                allocate.OfferingId is null ? null : new WorkAllocation(allocate.WorkItemName, allocate.Profile, allocate.OfferingId)),
             RecordBudgetThresholdPayload => new BudgetThresholdCommit(
                 command.Tenant,
                 command.ExecutionId,
@@ -446,6 +495,12 @@ public sealed class AdmissionPipeline
             case CommandTypes.CancelExecution when command.Payload is CancelExecutionPayload cancel:
                 return CheckText(cancel.Reason, "reason", "Cancel reason", MaxReasonLength, out problem);
             case CommandTypes.BeginModelCall when command.Payload is BeginModelCallPayload begin:
+                if (begin.Turn < 1)
+                {
+                    problem = new CheckProblem("turn", "A model call turn is counted from 1.");
+                    return false;
+                }
+
                 if (begin.ReserveUsd is < 0)
                 {
                     problem = new CheckProblem("reservation", "A cost reservation cannot be negative.");
@@ -464,7 +519,8 @@ public sealed class AdmissionPipeline
 
                 return CheckText(done.WorkItemName, "work-item-name", "Work item name", MaxNameLength, out problem)
                     && CheckText(done.OfferingId, "offering-id", "Offering id", MaxNameLength, out problem)
-                    && CheckText(done.Content, "content", "Model response", MaxPayloadChars, out problem);
+                    && CheckText(done.Content, "content", "Model response", MaxPayloadChars, out problem)
+                    && CheckToolRequests(done.ToolRequests, out problem);
             case CommandTypes.RecordModelCallFailure when command.Payload is RecordModelCallFailurePayload failed:
                 if (failed.Attempt < 1)
                 {
@@ -475,6 +531,27 @@ public sealed class AdmissionPipeline
                 return CheckText(failed.WorkItemName, "work-item-name", "Work item name", MaxNameLength, out problem)
                     && CheckText(failed.OfferingId, "offering-id", "Offering id", MaxNameLength, out problem)
                     && CheckText(failed.Reason, "reason", "Failure reason", MaxReasonLength, out problem);
+            case CommandTypes.InvokeCapability when command.Payload is InvokeCapabilityPayload invoke:
+                if (!CapabilityEffects.All.Contains(invoke.EffectClass))
+                {
+                    problem = new CheckProblem("effect-class", $"'{invoke.EffectClass}' is not an effect class.");
+                    return false;
+                }
+
+                return CheckText(invoke.WorkItemName, "work-item-name", "Work item name", MaxNameLength, out problem)
+                    && CheckText(invoke.Capability, "capability", "Capability name", MaxNameLength, out problem)
+                    && CheckText(invoke.IdempotencyKey, "idempotency-key", "Capability call idempotency key", MaxIdempotencyKeyLength, out problem);
+            case CommandTypes.CompleteCapabilityInvocation when command.Payload is CompleteCapabilityInvocationPayload answer:
+                if (answer.Status is < 100 or > 599)
+                {
+                    problem = new CheckProblem("status", "A tool's status must be an HTTP status code.");
+                    return false;
+                }
+
+                return CheckText(answer.WorkItemName, "work-item-name", "Work item name", MaxNameLength, out problem)
+                    && CheckText(answer.Capability, "capability", "Capability name", MaxNameLength, out problem)
+                    && CheckText(answer.IdempotencyKey, "idempotency-key", "Capability call idempotency key", MaxIdempotencyKeyLength, out problem)
+                    && CheckText(answer.Body, "body", "Tool response", MaxPayloadChars, out problem);
             case CommandTypes.BeginStep when command.Payload is BeginStepPayload begin:
                 if (begin.StepNumber != 1)
                 {
@@ -496,6 +573,12 @@ public sealed class AdmissionPipeline
             case CommandTypes.SwitchAgentProfile when command.Payload is SwitchAgentProfilePayload switched:
                 return CheckText(switched.AgentName, "agent-name", "Agent name", MaxNameLength, out problem)
                     && CheckText(switched.Profile, "profile", "Profile", MaxNameLength, out problem);
+            case CommandTypes.Allocate when command.Payload is AllocatePayload allocate:
+                return CheckText(allocate.WorkItemName, "work-item-name", "Work item name", MaxNameLength, out problem)
+                    && CheckText(allocate.AgentName, "agent-name", "Agent name", MaxNameLength, out problem)
+                    && (allocate.Profile is null || CheckText(allocate.Profile, "profile", "Profile", MaxNameLength, out problem))
+                    && (allocate.OfferingId is null || CheckText(allocate.OfferingId, "offering-id", "Offering id", MaxNameLength, out problem))
+                    && CheckText(allocate.Explanation, "explanation", "Allocation record", MaxPayloadChars, out problem);
             case CommandTypes.PublishArtifact when command.Payload is PublishArtifactPayload publish:
                 return CheckText(publish.WorkItemName, "work-item-name", "Work item name", MaxNameLength, out problem)
                     && CheckText(publish.ArtifactType, "artifact-type", "Artifact type", MaxNameLength, out problem)
@@ -513,12 +596,30 @@ public sealed class AdmissionPipeline
             case CommandTypes.FailExecution:
             case CommandTypes.RecordBudgetThreshold:
             case CommandTypes.SwitchAgentProfile:
+            case CommandTypes.InvokeCapability:
+            case CommandTypes.CompleteCapabilityInvocation:
+            case CommandTypes.Allocate:
                 problem = new CheckProblem("payload-type-mismatch", "Payload does not match the command type.");
                 return false;
             default:
                 problem = new CheckProblem("unknown-command-type", $"Command type '{command.Type}' is not known.");
                 return false;
         }
+    }
+
+    private static bool CheckToolRequests(IReadOnlyList<ModelToolRequest>? requests, out CheckProblem problem)
+    {
+        foreach (var request in requests ?? [])
+        {
+            if (string.IsNullOrWhiteSpace(request.Id) || string.IsNullOrWhiteSpace(request.Name) || string.IsNullOrWhiteSpace(request.ArgumentsJson))
+            {
+                problem = new CheckProblem("tool-request", "A tool request needs an id, a name and arguments.");
+                return false;
+            }
+        }
+
+        problem = default;
+        return true;
     }
 
     private static bool CheckText(string? value, string emptyRule, string label, int maxField, out CheckProblem problem)
@@ -579,8 +680,14 @@ public sealed class AdmissionPipeline
             case BeginModelCallPayload when command.ExpectedRevision != visible.Revision:
                 problem = new CheckProblem("revision-mismatch", "Expected revision does not match the execution.");
                 return false;
-            case BeginModelCallPayload begin when visible.ModelCalls.Any(c => c.WorkItemName == begin.WorkItemName):
-                problem = new CheckProblem("model-call-exists", "This work item already has a model call.");
+            case BeginModelCallPayload begin when visible.ModelCallOf(begin.WorkItemName) is { } prior && begin.Turn <= prior.Turn:
+                problem = new CheckProblem("model-call-exists", "This model call turn is already journaled.");
+                return false;
+            case BeginModelCallPayload begin when visible.ModelCallOf(begin.WorkItemName) is { Content: null }:
+                problem = new CheckProblem("model-call-open", "The previous model call has no recorded response yet.");
+                return false;
+            case BeginModelCallPayload begin when !visible.AcceptsTurn(begin.WorkItemName, begin.Turn):
+                problem = new CheckProblem("turn-out-of-order", "Model call turns start at 1 and each follows the answered turn before it.");
                 return false;
             case CompleteModelCallPayload when visible is null:
                 problem = new CheckProblem("execution-missing", "Execution does not exist.");
@@ -594,13 +701,13 @@ public sealed class AdmissionPipeline
             case CompleteModelCallPayload when command.ExpectedRevision != visible.Revision:
                 problem = new CheckProblem("revision-mismatch", "Expected revision does not match the execution.");
                 return false;
-            case CompleteModelCallPayload done when visible.ModelCalls.FirstOrDefault(c => c.WorkItemName == done.WorkItemName) is null:
+            case CompleteModelCallPayload done when visible.ModelCallOf(done.WorkItemName) is null:
                 problem = new CheckProblem("model-call-missing", "This work item has no model call to complete.");
                 return false;
-            case CompleteModelCallPayload done when visible.ModelCalls.First(c => c.WorkItemName == done.WorkItemName).OfferingId != done.OfferingId:
+            case CompleteModelCallPayload done when visible.ModelCallOf(done.WorkItemName)!.OfferingId != done.OfferingId:
                 problem = new CheckProblem("offering-mismatch", "The offering does not match the journaled model call.");
                 return false;
-            case CompleteModelCallPayload done when visible.ModelCalls.First(c => c.WorkItemName == done.WorkItemName).Content is not null:
+            case CompleteModelCallPayload done when visible.ModelCallOf(done.WorkItemName)!.Content is not null:
                 problem = new CheckProblem("model-call-completed", "This model call already has a recorded response.");
                 return false;
             case RecordModelCallFailurePayload when visible is null:
@@ -615,17 +722,53 @@ public sealed class AdmissionPipeline
             case RecordModelCallFailurePayload when command.ExpectedRevision != visible.Revision:
                 problem = new CheckProblem("revision-mismatch", "Expected revision does not match the execution.");
                 return false;
-            case RecordModelCallFailurePayload failed when visible.ModelCalls.FirstOrDefault(c => c.WorkItemName == failed.WorkItemName) is null:
+            case RecordModelCallFailurePayload failed when visible.ModelCallOf(failed.WorkItemName) is null:
                 problem = new CheckProblem("model-call-missing", "This work item has no model call to record a failure for.");
                 return false;
-            case RecordModelCallFailurePayload failed when visible.ModelCalls.First(c => c.WorkItemName == failed.WorkItemName).OfferingId != failed.OfferingId:
+            case RecordModelCallFailurePayload failed when visible.ModelCallOf(failed.WorkItemName)!.OfferingId != failed.OfferingId:
                 problem = new CheckProblem("offering-mismatch", "The offering does not match the journaled model call.");
                 return false;
-            case RecordModelCallFailurePayload failed when visible.ModelCalls.First(c => c.WorkItemName == failed.WorkItemName).Content is not null:
+            case RecordModelCallFailurePayload failed when visible.ModelCallOf(failed.WorkItemName)!.Content is not null:
                 problem = new CheckProblem("model-call-completed", "This model call already has a recorded response.");
                 return false;
-            case RecordModelCallFailurePayload failed when visible.ModelCalls.First(c => c.WorkItemName == failed.WorkItemName).FailedAttempts + 1 != failed.Attempt:
+            case RecordModelCallFailurePayload failed when visible.ModelCallOf(failed.WorkItemName)!.FailedAttempts + 1 != failed.Attempt:
                 problem = new CheckProblem("attempt-out-of-order", "Failed attempts are recorded one at a time, in order.");
+                return false;
+            case InvokeCapabilityPayload when visible is null:
+                problem = new CheckProblem("execution-missing", "Execution does not exist.");
+                return false;
+            case InvokeCapabilityPayload when visible.Phase != ExecutionPhase.Running:
+                problem = new CheckProblem("phase-disallows", "Execution is not running.");
+                return false;
+            case InvokeCapabilityPayload when command.ExpectedRevision is null:
+                problem = new CheckProblem("revision-required", "InvokeCapability requires the expected revision.");
+                return false;
+            case InvokeCapabilityPayload when command.ExpectedRevision != visible.Revision:
+                problem = new CheckProblem("revision-mismatch", "Expected revision does not match the execution.");
+                return false;
+            case InvokeCapabilityPayload invoke when visible.CapabilityCallOf(invoke.WorkItemName, invoke.IdempotencyKey) is not null:
+                problem = new CheckProblem("capability-call-exists", "This capability call is already journaled.");
+                return false;
+            case CompleteCapabilityInvocationPayload when visible is null:
+                problem = new CheckProblem("execution-missing", "Execution does not exist.");
+                return false;
+            case CompleteCapabilityInvocationPayload when visible.Phase != ExecutionPhase.Running:
+                problem = new CheckProblem("phase-disallows", "Execution is not running.");
+                return false;
+            case CompleteCapabilityInvocationPayload when command.ExpectedRevision is null:
+                problem = new CheckProblem("revision-required", "CompleteCapabilityInvocation requires the expected revision.");
+                return false;
+            case CompleteCapabilityInvocationPayload when command.ExpectedRevision != visible.Revision:
+                problem = new CheckProblem("revision-mismatch", "Expected revision does not match the execution.");
+                return false;
+            case CompleteCapabilityInvocationPayload answer when visible.CapabilityCallOf(answer.WorkItemName, answer.IdempotencyKey) is not { } journaled:
+                problem = new CheckProblem("capability-call-missing", "No capability call is journaled under this key.");
+                return false;
+            case CompleteCapabilityInvocationPayload answer when visible.CapabilityCallOf(answer.WorkItemName, answer.IdempotencyKey)!.Capability != answer.Capability:
+                problem = new CheckProblem("capability-mismatch", "The capability does not match the journaled call.");
+                return false;
+            case CompleteCapabilityInvocationPayload answer when visible.CapabilityCallOf(answer.WorkItemName, answer.IdempotencyKey)!.Status is not null:
+                problem = new CheckProblem("capability-call-completed", "This capability call already has a recorded answer.");
                 return false;
             case PublishArtifactPayload when visible is null:
                 problem = new CheckProblem("execution-missing", "Execution does not exist.");
@@ -718,7 +861,14 @@ public sealed class AdmissionPipeline
     private bool TryCheckReaction(CommandEnvelope command, ExecutionState? visible, out CheckProblem problem)
     {
         problem = default;
-        if (command.Payload is not (RecordBudgetThresholdPayload or SwitchAgentProfilePayload))
+        if (command.Payload is BeginModelCallPayload call
+            && visible?.AllocationOf(call.WorkItemName) is { } allocation && allocation.OfferingId != call.OfferingId)
+        {
+            problem = new CheckProblem("allocation-mismatch", "The offering is not the one allocated to this work item.");
+            return false;
+        }
+
+        if (command.Payload is not (RecordBudgetThresholdPayload or SwitchAgentProfilePayload or AllocatePayload))
         {
             return true;
         }
@@ -756,6 +906,11 @@ public sealed class AdmissionPipeline
             {
                 problem = new CheckProblem("profile-unchanged", "The agent already uses that profile.");
             }
+        }
+
+        else if (command.Payload is AllocatePayload allocate && visible.ModelCalls.Any(c => c.WorkItemName == allocate.WorkItemName))
+        {
+            problem = new CheckProblem("model-call-exists", "A journaled call keeps its offering; it cannot be reallocated.");
         }
 
         return problem.Rule is null;
@@ -902,6 +1057,9 @@ public sealed class AdmissionPipeline
         CommandTypes.FailExecution => AdmissionActions.FailExecution,
         CommandTypes.RecordBudgetThreshold => AdmissionActions.RecordBudget,
         CommandTypes.SwitchAgentProfile => AdmissionActions.SwitchProfile,
+        CommandTypes.Allocate => AdmissionActions.Allocate,
+        CommandTypes.InvokeCapability => AdmissionActions.CapabilityInvoke,
+        CommandTypes.CompleteCapabilityInvocation => AdmissionActions.CapabilityInvoke,
         _ => type,
     };
 

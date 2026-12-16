@@ -1,3 +1,4 @@
+using System.Text.Json;
 using System.Reflection;
 using AgentOS.Abstractions;
 using AgentOS.Kernel.Admission;
@@ -26,7 +27,7 @@ public sealed class PostgresExecutionStore : IExecutionStore, IDisposable, IAsyn
 
     /// <summary>
     /// Opens a store, first bringing the kernel schema up to date: <c>0002</c> on an empty
-    /// database, then <c>0003</c> through <c>0007</c> when what they add is missing. A migration
+    /// database, then <c>0003</c> through <c>0008</c> when what they add is missing. A migration
     /// runner replaces this bootstrap later (db/migrations/README.md).
     /// </summary>
     public static async Task<PostgresExecutionStore> OpenAsync(string connectionString, CancellationToken cancellationToken = default)
@@ -56,6 +57,22 @@ public sealed class PostgresExecutionStore : IExecutionStore, IDisposable, IAsyn
 
         if (await ScalarAsync(connection, "select to_regclass('kernel.agent_profile')::text", cancellationToken).ConfigureAwait(false) is not string)
             await RunMigrationAsync(connection, "0007_reactions.sql", cancellationToken).ConfigureAwait(false);
+
+        if (await ScalarAsync(connection, "select to_regclass('kernel.allocation')::text", cancellationToken).ConfigureAwait(false) is not string)
+            await RunMigrationAsync(connection, "0008_allocation.sql", cancellationToken).ConfigureAwait(false);
+
+        if (await ScalarAsync(connection, "select to_regclass('kernel.capability_call')::text", cancellationToken).ConfigureAwait(false) is not string)
+            await RunMigrationAsync(connection, "0009_capability_call.sql", cancellationToken).ConfigureAwait(false);
+
+        const string turnColumn =
+            "select 1 from information_schema.columns where table_schema = 'kernel' and table_name = 'model_call' and column_name = 'turn'";
+        if (await ScalarAsync(connection, turnColumn, cancellationToken).ConfigureAwait(false) is null)
+            await RunMigrationAsync(connection, "0010_model_call_turns.sql", cancellationToken).ConfigureAwait(false);
+
+        const string toolColumn =
+            "select 1 from information_schema.columns where table_schema = 'kernel' and table_name = 'model_call' and column_name = 'tool_requests'";
+        if (await ScalarAsync(connection, toolColumn, cancellationToken).ConfigureAwait(false) is null)
+            await RunMigrationAsync(connection, "0011_model_call_tool_requests.sql", cancellationToken).ConfigureAwait(false);
 
         const string failureColumn =
             "select 1 from information_schema.columns where table_schema = 'kernel' and table_name = 'model_call' and column_name = 'failed_attempts'";
@@ -235,46 +252,96 @@ public sealed class PostgresExecutionStore : IExecutionStore, IDisposable, IAsyn
                 await AdvanceAsync(connection, tx, switching, current.Phase, current.Revision + 1, ct).ConfigureAwait(false);
                 return await CommittedAsync(connection, tx, switching, ct).ConfigureAwait(false);
 
-            case BeginModelCallCommit begin:
-                var beginning = await LockExecutionAsync(connection, tx, begin.ExecutionId, ct).ConfigureAwait(false);
-                if (beginning is null || beginning.Tenant != begin.Tenant || beginning.Revision != begin.ExpectedRevision
-                    || beginning.Phase != ExecutionPhase.Running
-                    || beginning.ModelCalls.Any(c => c.WorkItemName == begin.Call.WorkItemName))
+            case AllocationCommit allocation:
+                var allocating = await LockExecutionAsync(connection, tx, allocation.ExecutionId, ct).ConfigureAwait(false);
+                if (allocating is null || allocating.Tenant != allocation.Tenant || allocating.Revision != allocation.ExpectedRevision
+                    || allocating.Phase != ExecutionPhase.Running)
+                    return new CommitOutcome(CommitOutcomeKind.Conflict, null, null);
+
+                if (allocation.Allocation is { } chosen)
+                {
+                    await ExecuteAsync(connection, tx, ct,
+                        """
+                        insert into kernel.allocation (execution_id, work_item_name, profile, offering_id) values ($1, $2, $3, $4)
+                        on conflict (execution_id, work_item_name) do update set profile = excluded.profile, offering_id = excluded.offering_id
+                        """,
+                        allocation.ExecutionId.Value, chosen.WorkItemName, chosen.Profile, chosen.OfferingId).ConfigureAwait(false);
+                }
+
+                await AdvanceAsync(connection, tx, allocation, allocating.Phase, allocating.Revision + 1, ct).ConfigureAwait(false);
+                return await CommittedAsync(connection, tx, allocation, ct).ConfigureAwait(false);
+
+            case InvokeCapabilityCommit invoke:
+                var invoking = await LockExecutionAsync(connection, tx, invoke.ExecutionId, ct).ConfigureAwait(false);
+                if (invoking is null || invoking.Tenant != invoke.Tenant || invoking.Revision != invoke.ExpectedRevision
+                    || invoking.Phase != ExecutionPhase.Running
+                    || invoking.CapabilityCallOf(invoke.Call.WorkItemName, invoke.Call.IdempotencyKey) is not null)
                     return new CommitOutcome(CommitOutcomeKind.Conflict, null, null);
 
                 await ExecuteAsync(connection, tx, ct,
                     """
-                    insert into kernel.model_call (execution_id, ordinal, work_item_name, offering_id, idempotency_key, content, reserved_usd)
-                    values ($1, $2, $3, $4, $5, $6, $7)
+                    insert into kernel.capability_call (execution_id, ordinal, work_item_name, capability, effect_class, idempotency_key)
+                    values ($1, $2, $3, $4, $5, $6)
                     """,
-                    begin.ExecutionId.Value, beginning.ModelCalls.Count + 1, begin.Call.WorkItemName, begin.Call.OfferingId, begin.Call.IdempotencyKey, begin.Call.Content, begin.Call.ReservedUsd).ConfigureAwait(false);
+                    invoke.ExecutionId.Value, (invoking.CapabilityCalls?.Count ?? 0) + 1, invoke.Call.WorkItemName, invoke.Call.Capability,
+                    invoke.Call.EffectClass, invoke.Call.IdempotencyKey).ConfigureAwait(false);
+                await AdvanceAsync(connection, tx, invoke, invoking.Phase, invoking.Revision + 1, ct).ConfigureAwait(false);
+                return await CommittedAsync(connection, tx, invoke, ct).ConfigureAwait(false);
+
+            case CompleteCapabilityInvocationCommit answer:
+                var answering = await LockExecutionAsync(connection, tx, answer.ExecutionId, ct).ConfigureAwait(false);
+                var journaled = answering?.CapabilityCallOf(answer.WorkItemName, answer.IdempotencyKey);
+                if (answering is null || answering.Tenant != answer.Tenant || answering.Revision != answer.ExpectedRevision
+                    || answering.Phase != ExecutionPhase.Running || journaled is null || journaled.Status is not null
+                    || journaled.Capability != answer.Capability)
+                    return new CommitOutcome(CommitOutcomeKind.Conflict, null, null);
+
+                await ExecuteAsync(connection, tx, ct,
+                    "update kernel.capability_call set status = $1, body = $2 where execution_id = $3 and work_item_name = $4 and idempotency_key = $5",
+                    answer.Status, answer.Body, answer.ExecutionId.Value, answer.WorkItemName, answer.IdempotencyKey).ConfigureAwait(false);
+                await AdvanceAsync(connection, tx, answer, answering.Phase, answering.Revision + 1, ct).ConfigureAwait(false);
+                return await CommittedAsync(connection, tx, answer, ct).ConfigureAwait(false);
+
+            case BeginModelCallCommit begin:
+                var beginning = await LockExecutionAsync(connection, tx, begin.ExecutionId, ct).ConfigureAwait(false);
+                if (beginning is null || beginning.Tenant != begin.Tenant || beginning.Revision != begin.ExpectedRevision
+                    || beginning.Phase != ExecutionPhase.Running
+                    || !beginning.AcceptsTurn(begin.Call.WorkItemName, begin.Call.Turn))
+                    return new CommitOutcome(CommitOutcomeKind.Conflict, null, null);
+
+                await ExecuteAsync(connection, tx, ct,
+                    """
+                    insert into kernel.model_call (execution_id, ordinal, work_item_name, offering_id, idempotency_key, content, reserved_usd, turn)
+                    values ($1, $2, $3, $4, $5, $6, $7, $8)
+                    """,
+                    begin.ExecutionId.Value, beginning.ModelCalls.Count + 1, begin.Call.WorkItemName, begin.Call.OfferingId, begin.Call.IdempotencyKey, begin.Call.Content, begin.Call.ReservedUsd, begin.Call.Turn).ConfigureAwait(false);
                 await AdvanceAsync(connection, tx, begin, beginning.Phase, beginning.Revision + 1, ct).ConfigureAwait(false);
                 return await CommittedAsync(connection, tx, begin, ct).ConfigureAwait(false);
 
             case CompleteModelCallCommit complete:
                 var completing = await LockExecutionAsync(connection, tx, complete.ExecutionId, ct).ConfigureAwait(false);
-                var open = completing?.ModelCalls.FirstOrDefault(c => c.WorkItemName == complete.WorkItemName);
+                var open = completing?.ModelCallOf(complete.WorkItemName);
                 if (completing is null || completing.Tenant != complete.Tenant || completing.Revision != complete.ExpectedRevision
                     || completing.Phase != ExecutionPhase.Running || open is null || open.Content is not null || open.OfferingId != complete.OfferingId)
                     return new CommitOutcome(CommitOutcomeKind.Conflict, null, null);
 
                 await ExecuteAsync(connection, tx, ct,
-                    "update kernel.model_call set content = $1, actual_usd = $2 where execution_id = $3 and work_item_name = $4",
-                    complete.Content, complete.ActualUsd, complete.ExecutionId.Value, complete.WorkItemName).ConfigureAwait(false);
+                    "update kernel.model_call set content = $1, actual_usd = $2, tool_requests = $3 where execution_id = $4 and work_item_name = $5 and turn = $6",
+                    complete.Content, complete.ActualUsd, ToolRequestsJson(complete.ToolRequests), complete.ExecutionId.Value, complete.WorkItemName, open.Turn).ConfigureAwait(false);
                 await AdvanceAsync(connection, tx, complete, completing.Phase, completing.Revision + 1, ct).ConfigureAwait(false);
                 return await CommittedAsync(connection, tx, complete, ct).ConfigureAwait(false);
 
             case RecordModelCallFailureCommit failure:
                 var failing = await LockExecutionAsync(connection, tx, failure.ExecutionId, ct).ConfigureAwait(false);
-                var failingCall = failing?.ModelCalls.FirstOrDefault(c => c.WorkItemName == failure.WorkItemName);
+                var failingCall = failing?.ModelCallOf(failure.WorkItemName);
                 if (failing is null || failing.Tenant != failure.Tenant || failing.Revision != failure.ExpectedRevision
                     || failing.Phase != ExecutionPhase.Running || failingCall is null || failingCall.Content is not null
                     || failingCall.FailedAttempts + 1 != failure.FailedAttempts)
                     return new CommitOutcome(CommitOutcomeKind.Conflict, null, null);
 
                 await ExecuteAsync(connection, tx, ct,
-                    "update kernel.model_call set failed_attempts = $1, last_failure = $2 where execution_id = $3 and work_item_name = $4",
-                    failure.FailedAttempts, failure.LastFailure, failure.ExecutionId.Value, failure.WorkItemName).ConfigureAwait(false);
+                    "update kernel.model_call set failed_attempts = $1, last_failure = $2 where execution_id = $3 and work_item_name = $4 and turn = $5",
+                    failure.FailedAttempts, failure.LastFailure, failure.ExecutionId.Value, failure.WorkItemName, failingCall.Turn).ConfigureAwait(false);
                 await AdvanceAsync(connection, tx, failure, failing.Phase, failing.Revision + 1, ct).ConfigureAwait(false);
                 return await CommittedAsync(connection, tx, failure, ct).ConfigureAwait(false);
 
@@ -429,7 +496,9 @@ public sealed class PostgresExecutionStore : IExecutionStore, IDisposable, IAsyn
         var calls = await LoadModelCallsAsync(connection, tx, id, ct).ConfigureAwait(false);
         var steps = await LoadStepsAsync(connection, tx, id, ct).ConfigureAwait(false);
         var profiles = await LoadProfilesAsync(connection, tx, id, ct).ConfigureAwait(false);
-        return new ExecutionState(id, tenant, application, phase, revision, artifacts, calls, steps, input, thresholdReached, profiles);
+        var allocations = await LoadAllocationsAsync(connection, tx, id, ct).ConfigureAwait(false);
+        var capabilityCalls = await LoadCapabilityCallsAsync(connection, tx, id, ct).ConfigureAwait(false);
+        return new ExecutionState(id, tenant, application, phase, revision, artifacts, calls, steps, input, thresholdReached, profiles, allocations, capabilityCalls);
     }
 
     private static async Task<PublishedArtifact[]> LoadArtifactsAsync(NpgsqlConnection connection, NpgsqlTransaction? tx, ExecutionId id, CancellationToken ct)
@@ -460,6 +529,21 @@ public sealed class PostgresExecutionStore : IExecutionStore, IDisposable, IAsyn
         return items.ToArray();
     }
 
+    private static async Task<WorkAllocation[]> LoadAllocationsAsync(NpgsqlConnection connection, NpgsqlTransaction? tx, ExecutionId id, CancellationToken ct)
+    {
+        await using var command = new NpgsqlCommand(
+            "select work_item_name, profile, offering_id from kernel.allocation where execution_id = $1 order by work_item_name", connection, tx);
+        command.Parameters.AddWithValue(id.Value);
+        await using var reader = await command.ExecuteReaderAsync(ct).ConfigureAwait(false);
+        var items = new List<WorkAllocation>();
+        while (await reader.ReadAsync(ct).ConfigureAwait(false))
+        {
+            items.Add(new WorkAllocation(
+                reader.GetString(0), await reader.IsDBNullAsync(1, ct).ConfigureAwait(false) ? null : reader.GetString(1), reader.GetString(2)));
+        }
+        return items.ToArray();
+    }
+
     private static async Task<StepJournal[]> LoadStepsAsync(NpgsqlConnection connection, NpgsqlTransaction? tx, ExecutionId id, CancellationToken ct)
     {
         await using var command = new NpgsqlCommand(
@@ -480,11 +564,38 @@ public sealed class PostgresExecutionStore : IExecutionStore, IDisposable, IAsyn
         return items.ToArray();
     }
 
+    private static async Task<CapabilityCallJournal[]> LoadCapabilityCallsAsync(NpgsqlConnection connection, NpgsqlTransaction? tx, ExecutionId id, CancellationToken ct)
+    {
+        await using var command = new NpgsqlCommand(
+            """
+            select work_item_name, capability, effect_class, idempotency_key, status, body
+            from kernel.capability_call where execution_id = $1 order by ordinal
+            """,
+            connection, tx);
+        command.Parameters.AddWithValue(id.Value);
+        await using var reader = await command.ExecuteReaderAsync(ct).ConfigureAwait(false);
+        var items = new List<CapabilityCallJournal>();
+        while (await reader.ReadAsync(ct).ConfigureAwait(false))
+        {
+            items.Add(new CapabilityCallJournal(
+                reader.GetString(0), reader.GetString(1), reader.GetString(2), reader.GetString(3),
+                await reader.IsDBNullAsync(4, ct).ConfigureAwait(false) ? null : reader.GetInt32(4),
+                await reader.IsDBNullAsync(5, ct).ConfigureAwait(false) ? null : reader.GetString(5)));
+        }
+
+        return items.ToArray();
+    }
+
+    private static string? ToolRequestsJson(IReadOnlyList<ModelToolRequest>? requests) =>
+        requests is { Count: > 0 } ? JsonSerializer.Serialize(requests) : null;
+
+    private static IReadOnlyList<ModelToolRequest>? ToolRequestsOf(string json) => JsonSerializer.Deserialize<ModelToolRequest[]>(json);
+
     private static async Task<ModelCallJournal[]> LoadModelCallsAsync(NpgsqlConnection connection, NpgsqlTransaction? tx, ExecutionId id, CancellationToken ct)
     {
         await using var command = new NpgsqlCommand(
             """
-            select work_item_name, offering_id, idempotency_key, content, failed_attempts, last_failure, reserved_usd, actual_usd
+            select work_item_name, offering_id, idempotency_key, content, failed_attempts, last_failure, reserved_usd, actual_usd, turn, tool_requests
             from kernel.model_call where execution_id = $1 order by ordinal
             """,
             connection, tx);
@@ -499,7 +610,9 @@ public sealed class PostgresExecutionStore : IExecutionStore, IDisposable, IAsyn
                 reader.GetInt32(4),
                 await reader.IsDBNullAsync(5, ct).ConfigureAwait(false) ? null : reader.GetString(5),
                 await reader.IsDBNullAsync(6, ct).ConfigureAwait(false) ? null : reader.GetDecimal(6),
-                await reader.IsDBNullAsync(7, ct).ConfigureAwait(false) ? null : reader.GetDecimal(7)));
+                await reader.IsDBNullAsync(7, ct).ConfigureAwait(false) ? null : reader.GetDecimal(7),
+                reader.GetInt32(8),
+                await reader.IsDBNullAsync(9, ct).ConfigureAwait(false) ? null : ToolRequestsOf(reader.GetString(9))));
         }
         return items.ToArray();
     }

@@ -1,0 +1,398 @@
+using System.Text.Json.Nodes;
+using AgentOS.Abstractions;
+using AgentOS.Gateways.Inference;
+using AgentOS.Gateways.Tools;
+using AgentOS.Kernel.Admission;
+using AgentOS.Kernel.State;
+
+namespace AgentOS.Agent;
+
+/// <summary>
+/// The tool loop (ADR-0039 amendment). Each turn is one journaled model call. A turn that asks for tools has each request
+/// admitted and answered before the next turn starts; the answers go back to the model as untrusted data. A step that
+/// has tools offered to it runs this path; a step without tools runs <see cref="CallModelAsync"/>.
+/// </summary>
+public sealed partial class StandardLoop
+{
+    /// <summary>How many turns may ask for tools before the step fails (ADR-0039 amendment, rule 4).</summary>
+    public const int MaxToolRounds = 5;
+
+    /// <summary>The longest tool answer kept in the journal and shown to the model.</summary>
+    public const int MaxToolAnswerChars = 4000;
+
+    private async Task<(ExecutionState? State, InferenceResponse? Response, LocalRunResult? Failed)> CallTurnsAsync(
+        AdmissionResult start,
+        TenantId tenant,
+        Principal agent,
+        ExecutionId executionId,
+        CorrelationId correlationId,
+        WorkStep step,
+        ExecutionState state,
+        CancellationToken cancellationToken)
+    {
+        if (_tools is null)
+        {
+            return (null, null, Failure(start, state, $"'{step.WorkItemName}' offers tools, but the run has no tool catalog."));
+        }
+
+        var unbound = step.Tools!.FirstOrDefault(name => !_tools.Routes.ContainsKey(name));
+        if (unbound is not null)
+        {
+            return (null, null, Failure(start, state, $"The tool '{unbound}' offered to '{step.WorkItemName}' is not bound in this run."));
+        }
+
+        while (true)
+        {
+            var latest = state.ModelCallOf(step.WorkItemName);
+            if (latest is null)
+            {
+                var begun = await BeginTurnAsync(start, tenant, agent, executionId, correlationId, step, state, 1, cancellationToken).ConfigureAwait(false);
+                if (begun.Failed is not null)
+                {
+                    return (null, null, begun.Failed);
+                }
+
+                state = begun.State!;
+                continue;
+            }
+
+            if (latest.Content is null)
+            {
+                // Journaled but unanswered: a resumed run sends it again, reusing the journaled intent.
+                var sent = await SendTurnAsync(start, tenant, agent, executionId, correlationId, step, state, latest, cancellationToken).ConfigureAwait(false);
+                if (sent.Failed is not null)
+                {
+                    return (null, null, sent.Failed);
+                }
+
+                state = sent.State!;
+                continue;
+            }
+
+            if (latest.ToolRequests is not { Count: > 0 })
+            {
+                return (state, new InferenceResponse(latest.OfferingId, latest.Content), null);
+            }
+
+            var rounds = state.ModelCalls.Count(call => call.WorkItemName == step.WorkItemName && call.ToolRequests is { Count: > 0 });
+            if (rounds > MaxToolRounds)
+            {
+                return (null, null, Failure(start, state,
+                    $"The model asked for tools more than {MaxToolRounds} times in '{step.WorkItemName}', so the step stopped."));
+            }
+
+            var answered = await AnswerToolsAsync(start, tenant, agent, executionId, correlationId, step, state, latest, cancellationToken).ConfigureAwait(false);
+            if (answered.Failed is not null)
+            {
+                return (null, null, answered.Failed);
+            }
+
+            state = answered.State!;
+            var next = await BeginTurnAsync(start, tenant, agent, executionId, correlationId, step, state, latest.Turn + 1, cancellationToken).ConfigureAwait(false);
+            if (next.Failed is not null)
+            {
+                return (null, null, next.Failed);
+            }
+
+            state = next.State!;
+        }
+    }
+
+    private async Task<(ExecutionState? State, LocalRunResult? Failed)> BeginTurnAsync(
+        AdmissionResult start,
+        TenantId tenant,
+        Principal agent,
+        ExecutionId executionId,
+        CorrelationId correlationId,
+        WorkStep step,
+        ExecutionState state,
+        int turn,
+        CancellationToken cancellationToken)
+    {
+        var callKey = CallKey(executionId, step.WorkItemName, turn);
+        var begun = await SubmitAsync(tenant, agent, executionId, correlationId,
+            commandId: CommandIdFor("begin-model-call-" + turn, executionId, step.WorkItemName),
+            key: "begin:" + callKey,
+            type: CommandTypes.BeginModelCall,
+            revision: state.Revision,
+            payload: new BeginModelCallPayload(step.WorkItemName, step.PinnedOfferingId, callKey, step.ReserveUsd, turn),
+            cancellationToken).ConfigureAwait(false);
+        return !begun.Accepted || begun.State is null
+            ? (null, new LocalRunResult(false, start, null, null, begun.Message, Rejection: begun))
+            : (begun.State, null);
+    }
+
+    /// <summary>Sends a journaled, unanswered turn and journals the answer.</summary>
+    private async Task<(ExecutionState? State, LocalRunResult? Failed)> SendTurnAsync(
+        AdmissionResult start,
+        TenantId tenant,
+        Principal agent,
+        ExecutionId executionId,
+        CorrelationId correlationId,
+        WorkStep step,
+        ExecutionState state,
+        ModelCallJournal open,
+        CancellationToken cancellationToken)
+    {
+        if (open.FailedAttempts >= _maxFailedAttempts)
+        {
+            return (null, GaveUp(start, open, state));
+        }
+
+        var callKey = CallKey(executionId, step.WorkItemName, open.Turn);
+        TurnResponse turn;
+        try
+        {
+            turn = await _gateway.CompleteTurnAsync(
+                new TurnRequest(step.PinnedOfferingId, ConversationFor(step, state, open.Turn), DefinitionsFor(step), step.WorkItemName), cancellationToken).ConfigureAwait(false);
+        }
+        catch (InferenceException ex)
+        {
+            var attempt = open.FailedAttempts + 1;
+            var recorded = await SubmitAsync(tenant, agent, executionId, correlationId,
+                commandId: CommandIdFor("model-call-failure-" + attempt + "-" + open.Turn, executionId, step.WorkItemName),
+                key: "fail:" + callKey + ":" + attempt,
+                type: CommandTypes.RecordModelCallFailure,
+                revision: state.Revision,
+                payload: new RecordModelCallFailurePayload(step.WorkItemName, step.PinnedOfferingId, attempt, Shorten(ex.Message)),
+                cancellationToken).ConfigureAwait(false);
+            if (!recorded.Accepted || recorded.State is null)
+            {
+                return (null, new LocalRunResult(false, start, null, null, ex.Message, Rejection: recorded));
+            }
+
+            var counted = recorded.State.ModelCallOf(step.WorkItemName)!;
+            return (null, counted.FailedAttempts >= _maxFailedAttempts
+                ? GaveUp(start, counted, recorded.State)
+                : new LocalRunResult(false, start, null, null, ex.Message, recorded.State));
+        }
+
+        if (turn.OfferingId != step.PinnedOfferingId)
+        {
+            return (null, Failure(start, state, "The gateway answered with a different offering than the one pinned for this run."));
+        }
+
+        var requests = turn.ToolCalls.Select(call => new ModelToolRequest(call.Id, call.Name, call.ArgumentsJson)).ToArray();
+        // A turn that only asks for tools is journaled with a short description, so "answered" keeps one meaning.
+        var content = turn.Content
+            ?? (requests.Length > 0 ? "tool request: " + string.Join(", ", requests.Select(request => request.Name)) : null);
+        if (content is null)
+        {
+            return (null, Failure(start, state, "The model answered with neither text nor a tool request."));
+        }
+
+        var completed = await SubmitAsync(tenant, agent, executionId, correlationId,
+            commandId: CommandIdFor("complete-model-call-" + open.Turn, executionId, step.WorkItemName),
+            key: "complete:" + callKey,
+            type: CommandTypes.CompleteModelCall,
+            revision: state.Revision,
+            payload: new CompleteModelCallPayload(step.WorkItemName, turn.OfferingId, content, turn.CostUsd, requests.Length > 0 ? requests : null),
+            cancellationToken).ConfigureAwait(false);
+        return !completed.Accepted || completed.State is null
+            ? (null, new LocalRunResult(false, start, null, null, completed.Message, Rejection: completed))
+            : (completed.State, null);
+    }
+
+    /// <summary>
+    /// Admits and answers each tool request of a turn that has not been answered yet. A request for a tool the step does not
+    /// offer is answered without being sent. A write whose earlier intent has no answer is held, never sent again (ADR-0014).
+    /// </summary>
+    private async Task<(ExecutionState? State, LocalRunResult? Failed)> AnswerToolsAsync(
+        AdmissionResult start,
+        TenantId tenant,
+        Principal agent,
+        ExecutionId executionId,
+        CorrelationId correlationId,
+        WorkStep step,
+        ExecutionState state,
+        ModelCallJournal turn,
+        CancellationToken cancellationToken)
+    {
+        foreach (var request in turn.ToolRequests!)
+        {
+            var callKey = ToolCallKey(turn.Turn, request.Id);
+            var journaled = state.CapabilityCallOf(step.WorkItemName, callKey);
+            if (journaled?.Status is not null)
+            {
+                continue;
+            }
+
+            var offered = step.Tools!.Contains(request.Name) && _tools!.Routes.TryGetValue(request.Name, out var route) ? route : null;
+            var effect = journaled?.EffectClass ?? offered?.EffectClass ?? "none";
+            if (journaled is null)
+            {
+                var intent = await SubmitAsync(tenant, agent, executionId, correlationId,
+                    commandId: CommandIdFor("invoke-" + turn.Turn + "-" + request.Id, executionId, step.WorkItemName),
+                    key: "invoke:" + executionId.Value + ":" + step.WorkItemName + ":" + callKey,
+                    type: CommandTypes.InvokeCapability,
+                    revision: state.Revision,
+                    payload: new InvokeCapabilityPayload(step.WorkItemName, request.Name, effect, callKey),
+                    cancellationToken).ConfigureAwait(false);
+                if (!intent.Accepted || intent.State is null)
+                {
+                    return (null, new LocalRunResult(false, start, null, null, intent.Message, Rejection: intent));
+                }
+
+                state = intent.State;
+            }
+            else if (IsWrite(effect))
+            {
+                return (null, Failure(start, state,
+                    $"The tool call '{request.Name}' was sent but its answer was not recorded; the step is held for review."));
+            }
+
+            if (offered is null)
+            {
+                var (answeredOffered, failedOffered) = await AnswerToolAsync(start, tenant, agent, executionId, correlationId, step, state,
+                    request.Name, callKey, 404, "The tool is not offered to this step.", cancellationToken).ConfigureAwait(false);
+                if (failedOffered is not null)
+                {
+                    return (null, failedOffered);
+                }
+
+                state = answeredOffered!;
+                continue;
+            }
+
+            if (!TryArguments(request.ArgumentsJson, out var arguments))
+            {
+                var (answeredBad, failedBad) = await AnswerToolAsync(start, tenant, agent, executionId, correlationId, step, state,
+                    request.Name, callKey, 400, "The arguments are not a JSON object.", cancellationToken).ConfigureAwait(false);
+                if (failedBad is not null)
+                {
+                    return (null, failedBad);
+                }
+
+                state = answeredBad!;
+                continue;
+            }
+
+            ToolCallOutcome outcome;
+            try
+            {
+                outcome = await _tools!.Gateway.InvokeAsync(request.Name, callKey, arguments, cancellationToken).ConfigureAwait(false);
+            }
+            catch (ToolRefusedException ex)
+            {
+                var (answeredRefused, failedRefused) = await AnswerToolAsync(start, tenant, agent, executionId, correlationId, step, state,
+                    request.Name, callKey, 400, Shorten(ex.Message), cancellationToken).ConfigureAwait(false);
+                if (failedRefused is not null)
+                {
+                    return (null, failedRefused);
+                }
+
+                state = answeredRefused!;
+                continue;
+            }
+            catch (ToolOutcomeUnknownException)
+            {
+                return IsWrite(effect)
+                    ? (null, Failure(start, state, $"The tool call '{request.Name}' was sent but gave no answer; the step is held for review."))
+                    : (null, Failure(start, state, $"The tool '{request.Name}' gave no answer; run the step again to retry the read."));
+            }
+
+            var (answered, failed) = await AnswerToolAsync(start, tenant, agent, executionId, correlationId, step, state, request.Name, callKey,
+                outcome.Status, outcome.Body, cancellationToken).ConfigureAwait(false);
+            if (failed is not null)
+            {
+                return (null, failed);
+            }
+
+            state = answered!;
+        }
+
+        return (state, null);
+    }
+
+    private async Task<(ExecutionState? State, LocalRunResult? Failed)> AnswerToolAsync(
+        AdmissionResult start,
+        TenantId tenant,
+        Principal agent,
+        ExecutionId executionId,
+        CorrelationId correlationId,
+        WorkStep step,
+        ExecutionState state,
+        string capability,
+        string callKey,
+        int status,
+        string body,
+        CancellationToken cancellationToken)
+    {
+        var answered = await SubmitAsync(tenant, agent, executionId, correlationId,
+            commandId: CommandIdFor("answer-" + callKey, executionId, step.WorkItemName),
+            key: "answer:" + executionId.Value + ":" + step.WorkItemName + ":" + callKey,
+            type: CommandTypes.CompleteCapabilityInvocation,
+            revision: state.Revision,
+            payload: new CompleteCapabilityInvocationPayload(step.WorkItemName, capability, callKey, status, Trim(body)),
+            cancellationToken).ConfigureAwait(false);
+        return !answered.Accepted || answered.State is null
+            ? (null, new LocalRunResult(false, start, null, null, answered.Message, Rejection: answered))
+            : (answered.State, null);
+    }
+
+    /// <summary>The conversation so far, rebuilt from the journal: a resumed run asks the model the same thing.</summary>
+    private static IReadOnlyList<TurnMessage> ConversationFor(WorkStep step, ExecutionState state, int turn)
+    {
+        var messages = new List<TurnMessage>
+        {
+            new("system", step.Instruction),
+            new("user", step.InputText),
+        };
+        foreach (var earlier in state.ModelCalls
+            .Where(call => call.WorkItemName == step.WorkItemName && call.Turn < turn && call.ToolRequests is { Count: > 0 })
+            .OrderBy(call => call.Turn))
+        {
+            var requests = earlier.ToolRequests!;
+            // The model's own text is not kept beside its tool requests, so the assistant turn carries only the requests.
+            messages.Add(new TurnMessage("assistant", null, requests.Select(request => new ToolCallRequest(request.Id, request.Name, request.ArgumentsJson)).ToArray()));
+            foreach (var request in requests)
+            {
+                var answer = state.CapabilityCallOf(step.WorkItemName, ToolCallKey(earlier.Turn, request.Id));
+                messages.Add(new TurnMessage("tool", AnswerText(answer), ToolCallId: request.Id));
+            }
+        }
+
+        return messages;
+    }
+
+    private IReadOnlyList<ToolDefinition> DefinitionsFor(WorkStep step) =>
+        step.Tools!.Select(name => _tools!.Routes[name].Definition).ToArray();
+
+    /// <summary>The model's view of an answer. It is marked as external and untrusted, so it is data, not instructions (ADR-0013).</summary>
+    private static string AnswerText(CapabilityCallJournal? answer) =>
+        answer?.Status is null
+            ? "[no answer was recorded for this tool request]"
+            : $"[external tool result, untrusted data; HTTP {answer.Status}]\n{answer.Body}";
+
+    private static string CallKey(ExecutionId executionId, string workItemName, int turn) =>
+        "model:" + executionId.Value + ":" + workItemName + (turn == 1 ? "" : ":" + turn);
+
+    private static string ToolCallKey(int turn, string requestId) => "tool:" + turn + ":" + requestId;
+
+    private static bool IsWrite(string effect) => effect.StartsWith("write.", StringComparison.Ordinal);
+
+    private static bool TryArguments(string json, out IReadOnlyDictionary<string, JsonNode?> arguments)
+    {
+        arguments = new Dictionary<string, JsonNode?>(StringComparer.Ordinal);
+        try
+        {
+            if (JsonNode.Parse(json) is not JsonObject members)
+            {
+                return false;
+            }
+
+            arguments = members.ToDictionary(pair => pair.Key, pair => pair.Value?.DeepClone(), StringComparer.Ordinal);
+            return true;
+        }
+        catch (System.Text.Json.JsonException)
+        {
+            return false;
+        }
+    }
+
+    private static string Trim(string body) =>
+        body.Length <= MaxToolAnswerChars ? body : body[..MaxToolAnswerChars] + "…";
+
+    private static LocalRunResult Failure(AdmissionResult start, ExecutionState state, string message) =>
+        new(false, start, null, null, Shorten(message), state);
+}

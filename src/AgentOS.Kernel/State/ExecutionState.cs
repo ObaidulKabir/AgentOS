@@ -13,7 +13,14 @@ public sealed record PublishedArtifact(string WorkItemName, string ArtifactType,
 /// </summary>
 public sealed record ModelCallJournal(
     string WorkItemName, string OfferingId, string IdempotencyKey, string? Content, int FailedAttempts = 0, string? LastFailure = null,
-    decimal? ReservedUsd = null, decimal? ActualUsd = null);
+    decimal? ReservedUsd = null, decimal? ActualUsd = null, int Turn = 1, IReadOnlyList<ModelToolRequest>? ToolRequests = null);
+
+/// <summary>
+/// A capability (tool) call for one work item. <see cref="Status"/> and <see cref="Body"/> are null until the
+/// answer is recorded. Recovery reuses a recorded answer and does not send the call again (ADR-0014, ADR-0039).
+/// </summary>
+public sealed record CapabilityCallJournal(
+    string WorkItemName, string Capability, string EffectClass, string IdempotencyKey, int? Status = null, string? Body = null);
 
 /// <summary>
 /// One step of a work item. <see cref="Outcome"/> is null while the step is open.
@@ -39,11 +46,31 @@ public sealed record ExecutionState(
     IReadOnlyList<StepJournal> Steps,
     string Input,
     bool BudgetThresholdReached = false,
-    IReadOnlyList<AgentProfileSelection>? Profiles = null)
+    IReadOnlyList<AgentProfileSelection>? Profiles = null,
+    IReadOnlyList<WorkAllocation>? Allocations = null,
+    IReadOnlyList<CapabilityCallJournal>? CapabilityCalls = null)
 {
+    public WorkAllocation? AllocationOf(string workItemName) => Allocations?.FirstOrDefault(a => a.WorkItemName == workItemName);
+
+    /// <summary>The latest model call of a work item. Each turn of a work item is one call (ADR-0039 amendment).</summary>
+    public ModelCallJournal? ModelCallOf(string workItemName) =>
+        ModelCalls.Where(c => c.WorkItemName == workItemName).MaxBy(c => c.Turn);
+
+    /// <summary>
+    /// Whether turn <paramref name="turn"/> may start: the first turn, or the turn after one that has its answer.
+    /// </summary>
+    public bool AcceptsTurn(string workItemName, int turn) =>
+        ModelCallOf(workItemName) is not { } prior ? turn == 1 : prior.Content is not null && turn == prior.Turn + 1;
+
+    public CapabilityCallJournal? CapabilityCallOf(string workItemName, string idempotencyKey) =>
+        CapabilityCalls?.FirstOrDefault(c => c.WorkItemName == workItemName && c.IdempotencyKey == idempotencyKey);
+
     /// <summary>The profile <paramref name="agent"/> was switched to, or null for its default.</summary>
     public string? ProfileOf(string agent) => Profiles?.FirstOrDefault(p => p.Agent == agent)?.Profile;
 }
+
+/// <summary>The offering chosen for a work item, under the profile its agent had then.</summary>
+public sealed record WorkAllocation(string WorkItemName, string? Profile, string OfferingId);
 
 /// <summary>An agent's profile for the rest of one execution.</summary>
 public sealed record AgentProfileSelection(string Agent, string Profile);

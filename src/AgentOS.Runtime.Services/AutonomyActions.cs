@@ -18,7 +18,11 @@ public enum VerbEnforcement
     Unknown,
 }
 
-public sealed record AutonomyAction(string Verb, string? Key, VerbEnforcement Enforcement);
+/// <summary>
+/// One resolved rule. <see cref="Limit"/> says why a <see cref="VerbEnforcement.NotYet"/> rule cannot be installed
+/// under its key, when the key alone would widen or over-restrict it.
+/// </summary>
+public sealed record AutonomyAction(string Verb, string? Key, VerbEnforcement Enforcement, string? Limit = null);
 
 /// <summary>
 /// The ADR-0037 table: the admission action key each AOL autonomy and policy verb is checked
@@ -38,11 +42,11 @@ public static class AutonomyActions
         ["step"] = (AdmissionActions.RecordStep, VerbEnforcement.Admission),
         ["complete"] = (AdmissionActions.CompleteExecution, VerbEnforcement.Admission),
         ["fail"] = (AdmissionActions.FailExecution, VerbEnforcement.Admission),
-        ["tools"] = (CapabilityInvoke, VerbEnforcement.NotYet),
+        ["tools"] = (CapabilityInvoke, VerbEnforcement.Admission),
         ["delegate"] = ("coordination.delegate", VerbEnforcement.NotYet),
         ["message"] = ("coordination.message", VerbEnforcement.NotYet),
         ["split"] = ("work.split", VerbEnforcement.NotYet),
-        ["allocate"] = ("resource.allocate", VerbEnforcement.NotYet),
+        ["allocate"] = ("resource.allocate", VerbEnforcement.Admission),
     };
 
     /// <summary>
@@ -60,9 +64,18 @@ public static class AutonomyActions
             return new AutonomyAction(verb, null, VerbEnforcement.Budget);
         }
 
+        // A bare `tools` covers every capability, so it installs under the key. A named capability or an effect
+        // filter narrows the key, and the kernel cannot narrow a rule yet, so it is reported rather than installed.
         if (verb == "call" && words.Length > 1)
         {
-            return new AutonomyAction(verb, CapabilityInvoke, VerbEnforcement.NotYet);
+            return new AutonomyAction(verb, CapabilityInvoke, VerbEnforcement.NotYet,
+                "the kernel checks capability.invoke for every capability, so a rule for one capability is not installed yet");
+        }
+
+        if (verb == "tools" && words.Length > 1)
+        {
+            return new AutonomyAction(verb, CapabilityInvoke, VerbEnforcement.NotYet,
+                "the kernel does not check effect classes yet, so a rule with an effect filter is not installed");
         }
 
         return Table.TryGetValue(verb, out var entry)

@@ -541,6 +541,182 @@ public class AdmissionPipelineTests
         Assert.Equal("money-exhausted", next.Rule);
     }
 
+    [Fact]
+    public async Task AToolCallIsJournaledBeforeItIsSentAndItsAnswerIsRecorded()
+    {
+        var (pipeline, store) = Harness();
+        var started = await pipeline.SubmitAsync(Start());
+
+        var intent = await pipeline.SubmitAsync(InvokeCall("compose", "cap-1", "search:1", "read.external", started.State!.Revision));
+
+        Assert.True(intent.Accepted);
+        var journaled = Assert.Single(intent.State!.CapabilityCalls!);
+        Assert.Equal("Search", journaled.Capability);
+        Assert.Equal("read.external", journaled.EffectClass);
+        Assert.Null(journaled.Status);
+
+        var answer = await pipeline.SubmitAsync(AnswerCall("compose", "cap-2", "search:1", "Search", 200, "{\"hits\":2}", intent.State.Revision));
+
+        Assert.True(answer.Accepted);
+        var recorded = Assert.Single(answer.State!.CapabilityCalls!);
+        Assert.Equal(200, recorded.Status);
+        Assert.Equal("{\"hits\":2}", recorded.Body);
+        var events = await store.ExecutionEventsAsync(new ExecutionId("exec-1"));
+        Assert.Contains(events, e => e.Type == EventTypes.CapabilityInvocationRecorded);
+        Assert.Contains(events, e => e.Type == EventTypes.CapabilityInvocationCompleted);
+    }
+
+    [Fact]
+    public async Task ACapabilityCallKeyIsJournaledOnlyOnce()
+    {
+        var (pipeline, _) = Harness();
+        var started = await pipeline.SubmitAsync(Start());
+        var first = await pipeline.SubmitAsync(InvokeCall("compose", "cap-1", "search:1", "read.external", started.State!.Revision));
+
+        var second = await pipeline.SubmitAsync(InvokeCall("compose", "cap-2", "search:1", "read.external", first.State!.Revision));
+
+        Assert.False(second.Accepted);
+        Assert.Equal("capability-call-exists", second.Rule);
+    }
+
+    [Fact]
+    public async Task AnAnswerIsRecordedOnce()
+    {
+        var (pipeline, _) = Harness();
+        var started = await pipeline.SubmitAsync(Start());
+        var intent = await pipeline.SubmitAsync(InvokeCall("compose", "cap-1", "search:1", "read.external", started.State!.Revision));
+        var answer = await pipeline.SubmitAsync(AnswerCall("compose", "cap-2", "search:1", "Search", 200, "first", intent.State!.Revision));
+
+        var again = await pipeline.SubmitAsync(AnswerCall("compose", "cap-3", "search:1", "Search", 200, "second", answer.State!.Revision));
+
+        Assert.False(again.Accepted);
+        Assert.Equal("capability-call-completed", again.Rule);
+    }
+
+    [Fact]
+    public async Task AnAnswerMustNameTheCapabilityItAnswers()
+    {
+        var (pipeline, _) = Harness();
+        var started = await pipeline.SubmitAsync(Start());
+        var intent = await pipeline.SubmitAsync(InvokeCall("compose", "cap-1", "search:1", "read.external", started.State!.Revision));
+
+        var wrong = await pipeline.SubmitAsync(AnswerCall("compose", "cap-2", "search:1", "Publish", 200, "x", intent.State!.Revision));
+
+        Assert.False(wrong.Accepted);
+        Assert.Equal("capability-mismatch", wrong.Rule);
+    }
+
+    [Fact]
+    public async Task AnAnswerWithoutAJournaledCallIsRefused()
+    {
+        var (pipeline, _) = Harness();
+        var started = await pipeline.SubmitAsync(Start());
+
+        var orphan = await pipeline.SubmitAsync(AnswerCall("compose", "cap-2", "search:1", "Search", 200, "x", started.State!.Revision));
+
+        Assert.False(orphan.Accepted);
+        Assert.Equal("capability-call-missing", orphan.Rule);
+    }
+
+    [Fact]
+    public async Task AnUnknownEffectClassIsRefusedBeforeItIsJournaled()
+    {
+        var (pipeline, _) = Harness();
+        var started = await pipeline.SubmitAsync(Start());
+
+        var refused = await pipeline.SubmitAsync(InvokeCall("compose", "cap-1", "search:1", "wide.open", started.State!.Revision));
+
+        Assert.False(refused.Accepted);
+        Assert.Equal("effect-class", refused.Rule);
+    }
+
+    [Fact]
+    public async Task ACallNeedsARunningExecution()
+    {
+        var (pipeline, _) = Harness();
+
+        var result = await pipeline.SubmitAsync(InvokeCall("compose", "cap-1", "search:1", "read.external", null));
+
+        Assert.False(result.Accepted);
+        Assert.Equal("execution-missing", result.Rule);
+    }
+
+    private static CommandEnvelope InvokeCall(string workItem, string key, string callKey, string effect, long? revision) =>
+        Build(key, "exec-1", Acme, Operator, "cmd-" + key, revision, CommandTypes.InvokeCapability, 1,
+            new InvokeCapabilityPayload(workItem, "Search", effect, callKey), target: null);
+
+    private static CommandEnvelope AnswerCall(string workItem, string key, string callKey, string capability, int status, string body, long revision) =>
+        Build(key, "exec-1", Acme, Operator, "cmd-" + key, revision, CommandTypes.CompleteCapabilityInvocation, 1,
+            new CompleteCapabilityInvocationPayload(workItem, capability, callKey, status, body), target: null);
+
+    [Fact]
+    public async Task ASecondTurnStartsOnlyAfterTheFirstTurnIsAnswered()
+    {
+        var (pipeline, _) = Harness();
+        var started = await pipeline.SubmitAsync(Start());
+        var first = await pipeline.SubmitAsync(TurnCall("compose", "turn-1", 1, started.State!.Revision));
+        var answered = await pipeline.SubmitAsync(CompleteCall("compose", "answer-1", first.State!.Revision, null));
+
+        var second = await pipeline.SubmitAsync(TurnCall("compose", "turn-2", 2, answered.State!.Revision));
+
+        Assert.True(second.Accepted, second.Message);
+        Assert.Equal([1, 2], second.State!.ModelCalls.Select(c => c.Turn).ToArray());
+        Assert.Null(second.State.ModelCallOf("compose")!.Content);
+    }
+
+    [Fact]
+    public async Task ANewTurnIsRefusedWhileTheLastOneHasNoAnswer()
+    {
+        var (pipeline, _) = Harness();
+        var started = await pipeline.SubmitAsync(Start());
+        var first = await pipeline.SubmitAsync(TurnCall("compose", "turn-1", 1, started.State!.Revision));
+
+        var early = await pipeline.SubmitAsync(TurnCall("compose", "turn-2", 2, first.State!.Revision));
+
+        Assert.False(early.Accepted);
+        Assert.Equal("model-call-open", early.Rule);
+    }
+
+    [Fact]
+    public async Task ATurnMustFollowTheTurnBeforeIt()
+    {
+        var (pipeline, _) = Harness();
+        var started = await pipeline.SubmitAsync(Start());
+        var first = await pipeline.SubmitAsync(TurnCall("compose", "turn-1", 1, started.State!.Revision));
+        var answered = await pipeline.SubmitAsync(CompleteCall("compose", "answer-1", first.State!.Revision, null));
+
+        var skipped = await pipeline.SubmitAsync(TurnCall("compose", "turn-3", 3, answered.State!.Revision));
+
+        Assert.False(skipped.Accepted);
+        Assert.Equal("turn-out-of-order", skipped.Rule);
+    }
+
+    [Fact]
+    public async Task AnAlreadyJournaledTurnIsNotJournaledAgain()
+    {
+        var (pipeline, _) = Harness();
+        var started = await pipeline.SubmitAsync(Start());
+        var first = await pipeline.SubmitAsync(TurnCall("compose", "turn-1", 1, started.State!.Revision));
+
+        var again = await pipeline.SubmitAsync(TurnCall("compose", "turn-1-again", 1, first.State!.Revision));
+
+        Assert.False(again.Accepted);
+        Assert.Equal("model-call-exists", again.Rule);
+    }
+
+    private static CommandEnvelope TurnCall(string workItem, string key, int turn, long revision) =>
+        Build(
+            key,
+            "exec-1",
+            Acme,
+            Operator,
+            "cmd-" + key,
+            revision,
+            CommandTypes.BeginModelCall,
+            1,
+            new BeginModelCallPayload(workItem, "pinned-1", "model:" + workItem + ":" + turn, Turn: turn),
+            target: null);
+
     private static (AdmissionPipeline Pipeline, InMemoryExecutionStore Store) MoneyPipeline(params MoneyBudgetRule[] rules)
     {
         var store = new InMemoryExecutionStore();
@@ -839,6 +1015,7 @@ public class AdmissionPipelineTests
             new Grant(Acme, Operator.Id, AdmissionActions.RecordStep),
             new Grant(Acme, Operator.Id, AdmissionActions.CompleteExecution),
             new Grant(Acme, Operator.Id, AdmissionActions.FailExecution),
+            new Grant(Acme, Operator.Id, AdmissionActions.CapabilityInvoke),
         ],
         modelCalls: modelCalls,
         money: money);

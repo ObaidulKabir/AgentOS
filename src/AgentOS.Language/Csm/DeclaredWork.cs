@@ -18,7 +18,8 @@ public sealed record DeclaredWorkItem(
     string CapabilityId,
     IReadOnlyList<string> DependsOn,
     IReadOnlyList<string> ArgumentSources,
-    string? AcceptContract = null);
+    string? AcceptContract = null,
+    IReadOnlyList<string>? AgentUses = null);
 
 public static class DeclaredWork
 {
@@ -68,7 +69,8 @@ public static class DeclaredWork
                 work.CapabilityId,
                 work.DependsOn,
                 work.ArgumentSources,
-                work.AcceptContractSource);
+                work.AcceptContractSource,
+                agent?.Uses);
         }).ToList();
     }
 

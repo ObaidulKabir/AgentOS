@@ -134,6 +134,15 @@ public static class AdmissionActions
     public const string FailExecution = "execution.fail";
     public const string RecordBudget = "budget.record";
     public const string SwitchProfile = "agent.switch-profile";
+    public const string Allocate = "resource.allocate";
+    public const string CapabilityInvoke = "capability.invoke";
+}
+
+/// <summary>The effect classes a capability may declare (AOL §4.3; ADR-0039).</summary>
+public static class CapabilityEffects
+{
+    public static readonly IReadOnlyList<string> All =
+        ["none", "read.internal", "read.external", "write.internal", "write.external"];
 }
 
 public enum AutonomyDecision

@@ -15,6 +15,10 @@ public sealed class InferenceException(string message) : Exception(message);
 public interface IInferenceGateway
 {
     Task<InferenceResponse> CompleteAsync(InferenceRequest request, CancellationToken cancellationToken = default);
+
+    /// <summary>One turn in which the model may ask for tools (ADR-0039 amendment). Gateways that cannot do this refuse.</summary>
+    Task<TurnResponse> CompleteTurnAsync(TurnRequest request, CancellationToken cancellationToken = default) =>
+        throw new NotSupportedException("This gateway does not answer tool turns.");
 }
 
 /// <summary>

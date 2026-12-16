@@ -1,0 +1,11 @@
+{
+  "offerings": {
+    "OpenRouter/openai/gpt-6-luna": "standard",
+    "OpenRouter/openai/gpt-6.2-sol": "advanced",
+    "OpenRouter/openai/gpt-6.3-astra": "premium",
+    "OpenRouter/anthropic/claude-sonnet-5.5": "advanced"
+  },
+  "apiKeyEnv": {
+    "OpenRouter": "OPENROUTER_API_KEY"
+  }
+}

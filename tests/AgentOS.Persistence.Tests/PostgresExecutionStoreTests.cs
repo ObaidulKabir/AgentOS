@@ -288,6 +288,134 @@ public class PostgresExecutionStoreTests : IAsyncLifetime
         Assert.Equal("fast", state.ProfileOf("Writer"));
     }
 
+    [Fact]
+    public async Task AnAllocationSurvivesReopeningAndBindsTheCall()
+    {
+        var execution = new ExecutionId("exec-allocation");
+        var catalog = new AdmissionCatalog(
+            [Operator.Id],
+            [
+                new Grant(Acme, Operator.Id, AdmissionActions.StartExecution),
+                new Grant(Acme, Operator.Id, AdmissionActions.ModelCall),
+                new Grant(Acme, Operator.Id, AdmissionActions.Allocate),
+            ]);
+        using (var store = new PostgresExecutionStore(ConnectionString))
+        {
+            var pipeline = new AdmissionPipeline(store, catalog);
+            var started = await pipeline.SubmitAsync(Start(execution));
+            var allocated = await pipeline.SubmitAsync(ModelCall(
+                execution, "alloc", CommandTypes.Allocate, started.State!.Revision, new AllocatePayload("compose", "Writer", null, "small", "{}")));
+            Assert.True(allocated.Accepted, allocated.Message);
+        }
+
+        using var reopened = new PostgresExecutionStore(ConnectionString);
+        var state = (await reopened.FindExecutionAsync(execution))!;
+        Assert.Equal(new WorkAllocation("compose", null, "small"), state.AllocationOf("compose"));
+        var other = await new AdmissionPipeline(reopened, catalog).SubmitAsync(ModelCall(
+            execution, "begin", CommandTypes.BeginModelCall, state.Revision, new BeginModelCallPayload("compose", "big", "model:compose")));
+        Assert.Equal("allocation-mismatch", other.Rule);
+    }
+
+    [Fact]
+    public async Task ACapabilityAnswerSurvivesReopeningAndTheCallIsNotJournaledTwice()
+    {
+        var execution = new ExecutionId("exec-capability");
+        var catalog = new AdmissionCatalog(
+            [Operator.Id],
+            [
+                new Grant(Acme, Operator.Id, AdmissionActions.StartExecution),
+                new Grant(Acme, Operator.Id, AdmissionActions.CapabilityInvoke),
+            ]);
+        using (var store = new PostgresExecutionStore(ConnectionString))
+        {
+            var pipeline = new AdmissionPipeline(store, catalog);
+            var started = await pipeline.SubmitAsync(Start(execution));
+            var intent = await pipeline.SubmitAsync(ModelCall(execution, "invoke", CommandTypes.InvokeCapability, started.State!.Revision,
+                new InvokeCapabilityPayload("compose", "Search", "read.external", "search:1")));
+            Assert.True(intent.Accepted, intent.Message);
+            var answer = await pipeline.SubmitAsync(ModelCall(execution, "answer", CommandTypes.CompleteCapabilityInvocation, intent.State!.Revision,
+                new CompleteCapabilityInvocationPayload("compose", "Search", "search:1", 200, "{\"hits\":2}")));
+            Assert.True(answer.Accepted, answer.Message);
+        }
+
+        using var reopened = new PostgresExecutionStore(ConnectionString);
+        var state = (await reopened.FindExecutionAsync(execution))!;
+        var recorded = Assert.Single(state.CapabilityCalls!);
+        Assert.Equal(200, recorded.Status);
+        Assert.Equal("{\"hits\":2}", recorded.Body);
+        var pipelineAfterReopen = new AdmissionPipeline(reopened, catalog);
+        var again = await pipelineAfterReopen.SubmitAsync(ModelCall(execution, "invoke-again", CommandTypes.InvokeCapability, state.Revision,
+            new InvokeCapabilityPayload("compose", "Search", "read.external", "search:1")));
+        Assert.Equal("capability-call-exists", again.Rule);
+        // A rejected command is logged on the execution, so its revision has moved on.
+        var current = (await reopened.FindExecutionAsync(execution))!;
+        var answeredAgain = await pipelineAfterReopen.SubmitAsync(ModelCall(execution, "answer-again", CommandTypes.CompleteCapabilityInvocation, current.Revision,
+            new CompleteCapabilityInvocationPayload("compose", "Search", "search:1", 200, "second")));
+        Assert.Equal("capability-call-completed", answeredAgain.Rule);
+    }
+
+    [Fact]
+    public async Task ModelCallTurnsSurviveReopeningAndTheSecondTurnWaitsForTheFirst()
+    {
+        var execution = new ExecutionId("exec-turns");
+        var catalog = new AdmissionCatalog(
+            [Operator.Id],
+            [
+                new Grant(Acme, Operator.Id, AdmissionActions.StartExecution),
+                new Grant(Acme, Operator.Id, AdmissionActions.ModelCall),
+            ]);
+        using (var store = new PostgresExecutionStore(ConnectionString))
+        {
+            var pipeline = new AdmissionPipeline(store, catalog);
+            var started = await pipeline.SubmitAsync(Start(execution));
+            var first = await pipeline.SubmitAsync(ModelCall(execution, "turn-1", CommandTypes.BeginModelCall, started.State!.Revision,
+                new BeginModelCallPayload("compose", "pinned-1", "model:compose:1", Turn: 1)));
+            Assert.True(first.Accepted, first.Message);
+            var answered = await pipeline.SubmitAsync(ModelCall(execution, "answer-1", CommandTypes.CompleteModelCall, first.State!.Revision,
+                new CompleteModelCallPayload("compose", "pinned-1", "{\"call\":1}")));
+            Assert.True(answered.Accepted, answered.Message);
+            var second = await pipeline.SubmitAsync(ModelCall(execution, "turn-2", CommandTypes.BeginModelCall, answered.State!.Revision,
+                new BeginModelCallPayload("compose", "pinned-1", "model:compose:2", Turn: 2)));
+            Assert.True(second.Accepted, second.Message);
+        }
+
+        using var reopened = new PostgresExecutionStore(ConnectionString);
+        var state = (await reopened.FindExecutionAsync(execution))!;
+        Assert.Equal([1, 2], state.ModelCalls.Select(c => c.Turn).ToArray());
+        Assert.Equal("{\"call\":1}", state.ModelCalls[0].Content);
+        Assert.Null(state.ModelCallOf("compose")!.Content);
+    }
+
+    [Fact]
+    public async Task ATurnsToolRequestsSurviveReopening()
+    {
+        var execution = new ExecutionId("exec-tool-requests");
+        var catalog = new AdmissionCatalog(
+            [Operator.Id],
+            [
+                new Grant(Acme, Operator.Id, AdmissionActions.StartExecution),
+                new Grant(Acme, Operator.Id, AdmissionActions.ModelCall),
+            ]);
+        using (var store = new PostgresExecutionStore(ConnectionString))
+        {
+            var pipeline = new AdmissionPipeline(store, catalog);
+            var started = await pipeline.SubmitAsync(Start(execution));
+            var begun = await pipeline.SubmitAsync(ModelCall(execution, "turn-1", CommandTypes.BeginModelCall, started.State!.Revision,
+                new BeginModelCallPayload("compose", "pinned-1", "model:compose", Turn: 1)));
+            var asked = await pipeline.SubmitAsync(ModelCall(execution, "asked-1", CommandTypes.CompleteModelCall, begun.State!.Revision,
+                new CompleteModelCallPayload("compose", "pinned-1", "tool request: Search",
+                    ToolRequests: [new ModelToolRequest("call-1", "Search", "{\"q\":\"EU\"}")])));
+            Assert.True(asked.Accepted, asked.Message);
+        }
+
+        using var reopened = new PostgresExecutionStore(ConnectionString);
+        var turn = Assert.Single((await reopened.FindExecutionAsync(execution))!.ModelCalls);
+        var request = Assert.Single(turn.ToolRequests!);
+        Assert.Equal("call-1", request.Id);
+        Assert.Equal("Search", request.Name);
+        Assert.Equal("{\"q\":\"EU\"}", request.ArgumentsJson);
+    }
+
     private static CommandEnvelope ModelCall(ExecutionId execution, string key, string type, long revision, CommandPayload payload) => new(
         new CommandId("cmd-" + key),
         key,

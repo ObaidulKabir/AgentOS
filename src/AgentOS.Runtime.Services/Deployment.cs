@@ -25,6 +25,9 @@ public sealed record Deployment(
     /// <summary>The profile switches the application makes when spend crosses its soft threshold.</summary>
     public IReadOnlyList<ProfileSwitch> ThresholdSwitches { get; init; } = [];
 
+    /// <summary>What the application needs from a model, used when offerings are selected rather than pinned.</summary>
+    public ModelNeeds? Models { get; init; }
+
     /// <summary>Who the application's reactions act as. They pass admission like any other command (AOL-07).</summary>
     public static Principal Reactor(string applicationName) =>
         new(new PrincipalId("application:" + applicationName), CommandOrigin.Application);
@@ -132,6 +135,7 @@ public sealed record Deployment(
         known.Add(reactor.Id);
         grants.Add(new Grant(tenant, reactor.Id, AdmissionActions.SwitchProfile));
         grants.Add(new Grant(tenant, host.Id, AdmissionActions.RecordBudget));
+        grants.Add(new Grant(tenant, host.Id, AdmissionActions.Allocate));
         var profiles = compiled.Nodes.OfType<AgentDefinitionCsm>()
             .SelectMany(agent => agent.Profiles.Select(profile => new DeclaredProfile(agent.Name, profile.Name)))
             .ToList();
@@ -156,6 +160,7 @@ public sealed record Deployment(
             warnings)
         {
             ThresholdSwitches = switches,
+            Models = ModelNeeds.From(compiled, plan),
         };
     }
 
@@ -225,7 +230,7 @@ public sealed record Deployment(
             item.ArgumentSources,
             reserve,
             profileOfferings?.Where(entry => entry.Key.Agent == item.Assignee)
-                .ToDictionary(entry => entry.Key.Profile, entry => entry.Value, StringComparer.Ordinal))).ToArray();
+                .ToDictionary(entry => entry.Key.Profile, entry => entry.Value, StringComparer.Ordinal), item.AgentUses)).ToArray();
     }
 
     private decimal? ShareOfMoneyLimit()
@@ -275,7 +280,7 @@ public sealed record Deployment(
                 warnings.Add($"{rule} is a spend limit for one agent, which is not enforced yet: only the application's money budget is");
                 return false;
             case VerbEnforcement.NotYet:
-                warnings.Add($"{rule} is not enforced yet: no admitted command is checked as '{resolved.Key}'");
+                warnings.Add($"{rule} is not enforced yet: {resolved.Limit ?? $"no admitted command is checked as '{resolved.Key}'"}");
                 return false;
             case VerbEnforcement.Unknown:
                 warnings.Add($"{rule} names no known action and is ignored");

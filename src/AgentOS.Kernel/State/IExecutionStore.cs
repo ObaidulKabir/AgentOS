@@ -91,7 +91,8 @@ public sealed record CompleteModelCallCommit(
     string WorkItemName,
     string OfferingId,
     string Content,
-    decimal? ActualUsd = null) : CommitRequest(Tenant, ExecutionId, Idempotency, Event);
+    decimal? ActualUsd = null,
+    IReadOnlyList<ModelToolRequest>? ToolRequests = null) : CommitRequest(Tenant, ExecutionId, Idempotency, Event);
 
 public sealed record RecordModelCallFailureCommit(
     TenantId Tenant,
@@ -102,6 +103,26 @@ public sealed record RecordModelCallFailureCommit(
     string WorkItemName,
     int FailedAttempts,
     string LastFailure) : CommitRequest(Tenant, ExecutionId, Idempotency, Event);
+
+public sealed record InvokeCapabilityCommit(
+    TenantId Tenant,
+    ExecutionId ExecutionId,
+    IdempotencyRecord Idempotency,
+    PendingEvent Event,
+    long ExpectedRevision,
+    CapabilityCallJournal Call) : CommitRequest(Tenant, ExecutionId, Idempotency, Event);
+
+public sealed record CompleteCapabilityInvocationCommit(
+    TenantId Tenant,
+    ExecutionId ExecutionId,
+    IdempotencyRecord Idempotency,
+    PendingEvent Event,
+    long ExpectedRevision,
+    string WorkItemName,
+    string Capability,
+    string IdempotencyKey,
+    int Status,
+    string Body) : CommitRequest(Tenant, ExecutionId, Idempotency, Event);
 
 public sealed record BeginStepCommit(
     TenantId Tenant,
@@ -163,3 +184,12 @@ public sealed record SwitchAgentProfileCommit(
     PendingEvent Event,
     long ExpectedRevision,
     AgentProfileSelection Selection) : CommitRequest(Tenant, ExecutionId, Idempotency, Event);
+
+/// <summary>A null <paramref name="Allocation"/> records only the event: nothing was feasible.</summary>
+public sealed record AllocationCommit(
+    TenantId Tenant,
+    ExecutionId ExecutionId,
+    IdempotencyRecord Idempotency,
+    PendingEvent Event,
+    long ExpectedRevision,
+    WorkAllocation? Allocation) : CommitRequest(Tenant, ExecutionId, Idempotency, Event);

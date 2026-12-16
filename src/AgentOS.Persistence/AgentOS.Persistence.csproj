@@ -30,6 +30,18 @@
     <EmbeddedResource Include="..\..\db\migrations\0007_reactions.sql">
       <LogicalName>AgentOS.Persistence.0007_reactions.sql</LogicalName>
     </EmbeddedResource>
+    <EmbeddedResource Include="..\..\db\migrations\0008_allocation.sql">
+      <LogicalName>AgentOS.Persistence.0008_allocation.sql</LogicalName>
+    </EmbeddedResource>
+    <EmbeddedResource Include="..\..\db\migrations\0009_capability_call.sql">
+      <LogicalName>AgentOS.Persistence.0009_capability_call.sql</LogicalName>
+    </EmbeddedResource>
+    <EmbeddedResource Include="..\..\db\migrations\0010_model_call_turns.sql">
+      <LogicalName>AgentOS.Persistence.0010_model_call_turns.sql</LogicalName>
+    </EmbeddedResource>
+    <EmbeddedResource Include="..\..\db\migrations\0011_model_call_tool_requests.sql">
+      <LogicalName>AgentOS.Persistence.0011_model_call_tool_requests.sql</LogicalName>
+    </EmbeddedResource>
   </ItemGroup>
 
 </Project>
