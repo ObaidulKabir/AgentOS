@@ -326,7 +326,7 @@ curl -X POST -H "Content-Type: application/json" -H "X-AgentOS-Tenant: local" -H
 curl -N -H "X-AgentOS-Tenant: local" -H "X-AgentOS-Principal: aos-api" http://127.0.0.1:5000/v1/executions/demo0002/events/stream
 ```
 
-The start is admitted, then a background worker runs the work items under the same autonomy, policy and budget rules as `aos run`, and the stream closes after `Execution.Completed` (or `Execution.Failed` when governance refuses a work item). A start naming any other application is refused with 404 before anything is written. Sending the same start again resumes an execution that stopped before finishing, for example because a model call failed; it does nothing to a finished one. The input is stored when the execution is created, so a resuming start needs no input, and an input it does send is ignored.
+The start is admitted, then a background worker runs the work items under the same autonomy, policy and budget rules as `aos run`, and the stream closes after `Execution.Completed` (or `Execution.Failed` when governance refuses a work item). A start naming any other application is refused with 404 before anything is written. Sending the same start again resumes an execution that stopped before finishing, for example because a model call failed; it does nothing to a finished one. A model call gets three failed attempts in all, counted across resumes; the third fails the execution with `Execution.Failed`, naming the work item and the last failure. The input is stored when the execution is created, so a resuming start needs no input, and an input it does send is ignored.
 
 ### Call a real model
 
@@ -348,7 +348,7 @@ The start is admitted, then a background worker runs the work items under the sa
 OPENROUTER_API_KEY=<your key> dotnet run --project src/AgentOS.Cli -- run --local summarize.aol --offering pinned-1 --input "hello world" --providers providers.json
 ```
 
-The work item's instruction becomes the system message and its input the user message. The key travels only over https, or plain http to this machine. A missing key, or an offering the file does not name, stops the run before it starts. A call that fails, times out or cannot reach the provider leaves the execution running, and the same `--execution` resumes it; a response already journaled is never requested again. For the API, set `AGENTOS_PROVIDERS` to the file instead of `AGENTOS_RECORDING`.
+The work item's instruction becomes the system message and its input the user message. The key travels only over https, or plain http to this machine. A missing key, or an offering the file does not name, stops the run before it starts. A call that fails, times out or cannot reach the provider is recorded as a failed attempt and leaves the execution running, so the same `--execution` resumes it; after the third failed attempt the execution fails instead. A response already journaled is never requested again. For the API, set `AGENTOS_PROVIDERS` to the file instead of `AGENTOS_RECORDING`.
 
 `apiBaseUrl` and `modelId` are the two fields ModelLattice reports as an offering's connection, so a connections file can be filled from ModelLattice's catalog. ModelLattice itself never calls the provider.
 

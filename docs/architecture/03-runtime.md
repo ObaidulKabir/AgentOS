@@ -539,14 +539,15 @@ When a kernel node is lost, the new owner loads current state (already durable) 
 - Deadlines, retry back-off, approval timeouts, maintenance-objective checks (`check every 1 day`) and lease expiry are **durable timers** stored with the execution's state and created by commands.
 - A timer service fires due timers as `FireTimer` commands to the owning kernel node, which emits `Timer.Fired` and applies the timer's transition. Timers survive restarts and fire at least once; the receiving transition is idempotent.
 - Time is an explicit input: events carry `occurredAt`, and guards read time from events, never from an ambient clock (AOL §6.1). This keeps admission decisions reproducible during audit.
-- **Retry limit for a stalled step [OPEN — resolve by M3].** A model call that keeps failing today leaves its
-  execution `Running` with an open step forever (design review 2026-11-30, build plan §12; DevWeave
-  `AOS-REQ-RETRY-LIMIT`): nothing currently gives up after a limit. The fix is a durable **retry budget** per
-  step — a bounded count of attempts, backed by the same durable-timer mechanism as backoff — that fires
-  `FailExecution` once the budget is exhausted, so a permanently failing model call ends in the `Failed`
-  phase (Domain Model §12.1) instead of running indefinitely. The limit and its backoff schedule are an
-  admitted, policy-overridable setting (ADR-0004), not a hardcoded constant, so an application can tighten
-  or (within a tenant ceiling) loosen it. Scoped for M3 (Durability); not yet implemented.
+- **Retry limit for a model call [PROPOSED; count implemented 2026-12-16].** A model call that kept failing used to
+  leave its execution `Running` forever, because every resume called the model again (design review 2026-11-30,
+  build plan §12; DevWeave `AOS-REQ-RETRY-LIMIT`). Each failed attempt is now an admitted
+  `RecordModelCallFailure` command: it counts the attempt on the call's journal entry, keeps the last reason, and
+  emits `ModelCall.Failed`. Once the count reaches the limit (default 3), the runner issues `FailExecution`, so the
+  execution ends `Failed` (Domain Model §12.1), and a resume after the last attempt never calls the model again.
+  No timer is needed for this, because AgentOS retries only when a run is resumed, never on a schedule.
+  **Still open:** back-off between *automatic* retries, which needs the durable timers above; and making the limit
+  an admitted, policy-overridable setting (ADR-0004). Today it is a host setting, not declared in AOL.
 
 ---
 
@@ -675,7 +676,7 @@ This set demonstrates every runtime item in the charter's MVP scope (Charter §1
 | Q10 | Exact supervisor RPC protocol and its versioning | Runtime Protocol Specification |
 | Q11 | Maximum cache age and behaviour of the execution plane during long control-plane outages | ADR with security review |
 | Q12 | Data retention defaults for events, journals, model responses and context snapshots, per jurisdiction | Security & Compliance design |
-| Q13 | Retry-budget size and backoff schedule for a stalled step before `FailExecution` fires (§11) | M3 implementation; DevWeave `AOS-REQ-RETRY-LIMIT` |
+| Q13 | How an application declares its model-call retry limit (today a host setting, default 3), and the back-off schedule between automatic retries once durable timers exist (§11) | AOL syntax for the limit; back-off with the timer service (M3); DevWeave `AOS-REQ-RETRY-LIMIT` |
 
 ---
 

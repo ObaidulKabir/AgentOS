@@ -72,6 +72,32 @@ public class PostgresExecutionStoreTests : IAsyncLifetime
     }
 
     [Fact]
+    public async Task FailedAttemptsSurviveReopeningAndStopTheCallAtTheLimit()
+    {
+        var execution = new ExecutionId("exec-failures");
+        var step = new WorkStep("summarize", "summarize", "Summarizer", "You summarize.", "hello", "Text", "pinned-1");
+        var noAnswer = new RecordedInferenceGateway(new Dictionary<string, string>());
+        using (var store = new PostgresExecutionStore(ConnectionString))
+        {
+            var first = await new LocalWorkRunner(Pipeline(store), noAnswer, maxFailedAttempts: 2)
+                .RunAsync(Acme, Operator, execution, new CorrelationId("corr-1"), step);
+            Assert.False(first.ModelCallGaveUp);
+        }
+
+        using var reopened = new PostgresExecutionStore(ConnectionString);
+        var counted = Assert.Single((await reopened.FindExecutionAsync(execution))!.ModelCalls);
+        Assert.Equal(1, counted.FailedAttempts);
+        Assert.Equal("No recording for offering 'pinned-1'.", counted.LastFailure);
+
+        var second = await new LocalWorkRunner(Pipeline(reopened), noAnswer, maxFailedAttempts: 2)
+            .RunAsync(Acme, Operator, execution, new CorrelationId("corr-1"), step);
+
+        Assert.True(second.ModelCallGaveUp);
+        Assert.Equal(2, Assert.Single((await reopened.FindExecutionAsync(execution))!.ModelCalls).FailedAttempts);
+        Assert.Equal(2, (await reopened.ExecutionEventsAsync(execution)).Count(e => e.Type == EventTypes.ModelCallFailed));
+    }
+
+    [Fact]
     public async Task AJournaledResponseSurvivesReopeningAndIsNotCalledAgain()
     {
         var execution = new ExecutionId("exec-journal");
