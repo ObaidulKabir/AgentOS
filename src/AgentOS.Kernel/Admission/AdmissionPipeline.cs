@@ -96,7 +96,9 @@ public sealed class AdmissionPipeline
 
         if (command.Issuer.Origin == CommandOrigin.Agent)
         {
-            var decision = _catalog.AutonomyFor(command.Issuer.Id, action);
+            // A message is checked against its recipient (ADR-0042); every other command against its action.
+            var autonomyAction = command.Payload is PostInteractionPayload posted ? AdmissionActions.MessageTo(posted.Recipient) : action;
+            var decision = _catalog.AutonomyFor(command.Issuer.Id, autonomyAction);
             if (decision != AutonomyDecision.Allow)
             {
                 var (rule, message) = decision switch
@@ -294,6 +296,20 @@ public sealed class AdmissionPipeline
                 answer.IdempotencyKey,
                 answer.Status,
                 answer.Body),
+            DefineSpacePayload define => new DefineSpaceCommit(
+                command.Tenant,
+                command.ExecutionId,
+                record,
+                EventFor(command, EventTypes.SpaceDefined, JsonSerializer.Serialize(new { spaceName = define.SpaceName, pattern = define.Pattern, members = define.Members })),
+                command.ExpectedRevision ?? throw new InvalidOperationException("State stage requires a revision."),
+                new SpaceDefinition(define.SpaceName, define.Pattern, define.Members)),
+            PostInteractionPayload posted => new PostInteractionCommit(
+                command.Tenant,
+                command.ExecutionId,
+                record,
+                EventFor(command, EventTypes.SpaceInteractionPosted, JsonSerializer.Serialize(new { spaceName = posted.SpaceName, sender = posted.Sender, recipient = posted.Recipient, kind = posted.Kind, content = posted.Content })),
+                command.ExpectedRevision ?? throw new InvalidOperationException("State stage requires a revision."),
+                new Interaction(posted.SpaceName, 0, posted.Sender, posted.Recipient, posted.Kind, posted.Content, posted.Artifact)),
             RecordModelCallFailurePayload failed => new RecordModelCallFailureCommit(
                 command.Tenant,
                 command.ExecutionId,
@@ -532,6 +548,52 @@ public sealed class AdmissionPipeline
                 return CheckText(failed.WorkItemName, "work-item-name", "Work item name", MaxNameLength, out problem)
                     && CheckText(failed.OfferingId, "offering-id", "Offering id", MaxNameLength, out problem)
                     && CheckText(failed.Reason, "reason", "Failure reason", MaxReasonLength, out problem);
+            case CommandTypes.DefineSpace when command.Payload is DefineSpacePayload define:
+                if (define.Pattern != "directed")
+                {
+                    problem = new CheckProblem("pattern", "Only the directed pattern is supported.");
+                    return false;
+                }
+
+                if (define.Members.Count == 0 || define.Members.Distinct(StringComparer.Ordinal).Count() != define.Members.Count)
+                {
+                    problem = new CheckProblem("members", "A space needs members, each named once.");
+                    return false;
+                }
+
+                foreach (var member in define.Members)
+                {
+                    if (string.IsNullOrWhiteSpace(member))
+                    {
+                        problem = new CheckProblem("members", "A member needs a name.");
+                        return false;
+                    }
+                }
+
+                return CheckText(define.SpaceName, "space-name", "Space name", MaxNameLength, out problem);
+            case CommandTypes.PostInteraction when command.Payload is PostInteractionPayload posted:
+                if (posted.Kind != "message")
+                {
+                    problem = new CheckProblem("kind", "Only messages are supported in this step.");
+                    return false;
+                }
+
+                if (posted.Content.Length > MaxInteractionChars)
+                {
+                    problem = new CheckProblem("interaction-too-large", $"An interaction may be at most {MaxInteractionChars} characters; attach a larger output as an artifact.");
+                    return false;
+                }
+
+                if (posted.Sender == posted.Recipient)
+                {
+                    problem = new CheckProblem("self-message", "An agent does not message itself.");
+                    return false;
+                }
+
+                return CheckText(posted.SpaceName, "space-name", "Space name", MaxNameLength, out problem)
+                    && CheckText(posted.Sender, "sender", "Sender", MaxNameLength, out problem)
+                    && CheckText(posted.Recipient, "recipient", "Recipient", MaxNameLength, out problem)
+                    && CheckText(posted.Content, "content", "Interaction", MaxPayloadChars, out problem);
             case CommandTypes.InvokeCapability when command.Payload is InvokeCapabilityPayload invoke:
                 if (!CapabilityEffects.All.Contains(invoke.EffectClass))
                 {
@@ -597,6 +659,8 @@ public sealed class AdmissionPipeline
             case CommandTypes.FailExecution:
             case CommandTypes.RecordBudgetThreshold:
             case CommandTypes.SwitchAgentProfile:
+            case CommandTypes.DefineSpace:
+            case CommandTypes.PostInteraction:
             case CommandTypes.InvokeCapability:
             case CommandTypes.CompleteCapabilityInvocation:
             case CommandTypes.Allocate:
@@ -866,9 +930,81 @@ public sealed class AdmissionPipeline
     }
 
     /// <summary>State rules for the two commands reactions rest on; they need the catalog as well as the execution.</summary>
+    private const int MaxInteractionChars = 4_000;
+
+    /// <summary>State rules for spaces and interactions (ADR-0042): the execution runs, the space exists, and both agents are members.</summary>
+    private static bool TryCheckSpace(CommandEnvelope command, ExecutionState? visible, out CheckProblem problem)
+    {
+        problem = default;
+        if (visible is null)
+        {
+            problem = new CheckProblem("execution-missing", "Execution does not exist.");
+            return false;
+        }
+
+        if (visible.Phase != ExecutionPhase.Running)
+        {
+            problem = new CheckProblem("phase-disallows", "Execution is not running.");
+            return false;
+        }
+
+        if (command.ExpectedRevision is null)
+        {
+            problem = new CheckProblem("revision-required", "This command requires the expected revision.");
+            return false;
+        }
+
+        if (command.ExpectedRevision != visible.Revision)
+        {
+            problem = new CheckProblem("revision-mismatch", "Expected revision does not match the execution.");
+            return false;
+        }
+
+        switch (command.Payload)
+        {
+            case DefineSpacePayload define when visible.SpaceNamed(define.SpaceName) is not null:
+                problem = new CheckProblem("space-exists", "This execution already defines a space with this name.");
+                return false;
+            case PostInteractionPayload posted:
+                if (command.Issuer.Id.Value != posted.Sender)
+                {
+                    problem = new CheckProblem("sender-mismatch", "An agent may post only as itself.");
+                    return false;
+                }
+
+                if (visible.SpaceNamed(posted.SpaceName) is not { } space)
+                {
+                    problem = new CheckProblem("space-missing", "This execution defines no space with that name.");
+                    return false;
+                }
+
+                if (!space.Members.Contains(posted.Sender) || !space.Members.Contains(posted.Recipient))
+                {
+                    problem = new CheckProblem("not-a-member", "Sender and recipient must both be members of the space.");
+                    return false;
+                }
+
+                if (posted.Artifact is { } referred && !visible.Artifacts.Any(a => a.WorkItemName == referred.WorkItemName
+                    && a.Version == referred.Version && a.ContentHash == referred.ContentHash))
+                {
+                    problem = new CheckProblem("artifact-mismatch", "A referred artifact must be a published version with the stated hash.");
+                    return false;
+                }
+
+                return true;
+        }
+
+        return true;
+    }
+
     private bool TryCheckReaction(CommandEnvelope command, ExecutionState? visible, out CheckProblem problem)
     {
         problem = default;
+        if (command.Payload is DefineSpacePayload or PostInteractionPayload)
+        {
+            return TryCheckSpace(command, visible, out problem);
+        }
+
         if (command.Payload is BeginModelCallPayload call
             && visible?.AllocationOf(call.WorkItemName) is { } allocation && allocation.OfferingId != call.OfferingId)
         {
@@ -1068,6 +1204,8 @@ public sealed class AdmissionPipeline
         CommandTypes.Allocate => AdmissionActions.Allocate,
         CommandTypes.InvokeCapability => AdmissionActions.CapabilityInvoke,
         CommandTypes.CompleteCapabilityInvocation => AdmissionActions.CapabilityInvoke,
+        CommandTypes.DefineSpace => AdmissionActions.DefineSpace,
+        CommandTypes.PostInteraction => AdmissionActions.Message,
         _ => type,
     };
 

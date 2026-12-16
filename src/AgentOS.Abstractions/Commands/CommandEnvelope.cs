@@ -37,6 +37,8 @@ public static class CommandTypes
     public const string Allocate = "Allocate";
     public const string InvokeCapability = "InvokeCapability";
     public const string CompleteCapabilityInvocation = "CompleteCapabilityInvocation";
+    public const string DefineSpace = "DefineSpace";
+    public const string PostInteraction = "PostInteraction";
 }
 
 public static class EventTypes
@@ -58,6 +60,8 @@ public static class EventTypes
     public const string AllocationInfeasible = "Allocation.Infeasible";
     public const string CapabilityInvocationRecorded = "Capability.InvocationRecorded";
     public const string CapabilityInvocationCompleted = "Capability.InvocationCompleted";
+    public const string SpaceDefined = "Space.Defined";
+    public const string SpaceInteractionPosted = "Space.InteractionPosted";
 }
 
 public abstract record CommandPayload;
@@ -114,6 +118,15 @@ public sealed record InvokeCapabilityPayload(string WorkItemName, string Capabil
 
 /// <summary>Records what the tool answered for a journaled capability call. Recovery reuses this and never sends the call again.</summary>
 public sealed record CompleteCapabilityInvocationPayload(string WorkItemName, string Capability, string IdempotencyKey, int Status, string Body) : CommandPayload;
+
+/// <summary>Opens a directed collaboration space for the execution (ADR-0042). Its members are the agents that may post in it.</summary>
+public sealed record DefineSpacePayload(string SpaceName, string Pattern, IReadOnlyList<string> Members) : CommandPayload;
+
+/// <summary>
+/// Posts one interaction in a space (ADR-0042). <see cref="Sender"/> must be the issuing agent, and the sender's autonomy must
+/// allow <c>message &lt;Recipient&gt;</c>. <see cref="Artifact"/> optionally refers to a published artifact version (ADR-0041).
+/// </summary>
+public sealed record PostInteractionPayload(string SpaceName, string Sender, string Recipient, string Kind, string Content, ArtifactReference? Artifact = null) : CommandPayload;
 
 /// <summary>Opens the one step for a work item. A later begin of the same item is rejected; recovery continues this step.</summary>
 public sealed record BeginStepPayload(string WorkItemName, int StepNumber) : CommandPayload;

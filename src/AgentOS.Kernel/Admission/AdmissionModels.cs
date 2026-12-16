@@ -136,6 +136,12 @@ public static class AdmissionActions
     public const string SwitchProfile = "agent.switch-profile";
     public const string Allocate = "resource.allocate";
     public const string CapabilityInvoke = "capability.invoke";
+    public const string DefineSpace = "space.define";
+    /// <summary>The bare action for posting an interaction: a grant to post at all (ADR-0042).</summary>
+    public const string Message = "coordination.message";
+
+    /// <summary>The autonomy action for messaging one recipient. Autonomy is checked per recipient (ADR-0042).</summary>
+    public static string MessageTo(string recipient) => Message + ":" + recipient;
 }
 
 /// <summary>The effect classes a capability may declare (AOL §4.3; ADR-0039).</summary>

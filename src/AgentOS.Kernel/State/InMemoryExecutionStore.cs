@@ -233,6 +233,51 @@ public sealed class InMemoryExecutionStore : IExecutionStore
                     _idempotency[idemKey] = answer.Idempotency;
                     return new CommitOutcome(CommitOutcomeKind.Committed, answer.Idempotency, answered);
 
+                case DefineSpaceCommit define:
+                    if (!_executions.TryGetValue(define.ExecutionId, out var defining)
+                        || defining.Tenant != define.Tenant
+                        || defining.Revision != define.ExpectedRevision
+                        || defining.Phase != ExecutionPhase.Running
+                        || defining.SpaceNamed(define.Space.Name) is not null)
+                    {
+                        return new CommitOutcome(CommitOutcomeKind.Conflict, null, null);
+                    }
+
+                    var defined = defining with
+                    {
+                        Spaces = (defining.Spaces ?? []).Append(define.Space).ToArray(),
+                        Revision = defining.Revision + 1,
+                    };
+                    AppendExecution(defined, define.Event, defined.Revision);
+                    _executions[defined.Id] = defined;
+                    _idempotency[idemKey] = define.Idempotency;
+                    return new CommitOutcome(CommitOutcomeKind.Committed, define.Idempotency, defined);
+
+                case PostInteractionCommit post:
+                    if (!_executions.TryGetValue(post.ExecutionId, out var posting)
+                        || posting.Tenant != post.Tenant
+                        || posting.Revision != post.ExpectedRevision
+                        || posting.Phase != ExecutionPhase.Running
+                        || posting.SpaceNamed(post.Interaction.Space) is null)
+                    {
+                        return new CommitOutcome(CommitOutcomeKind.Conflict, null, null);
+                    }
+
+                    // The store numbers the interaction within its space, under the same lock as the revision check.
+                    var numbered = post.Interaction with
+                    {
+                        Sequence = (posting.Interactions ?? []).Count(interaction => interaction.Space == post.Interaction.Space) + 1,
+                    };
+                    var posted = posting with
+                    {
+                        Interactions = (posting.Interactions ?? []).Append(numbered).ToArray(),
+                        Revision = posting.Revision + 1,
+                    };
+                    AppendExecution(posted, post.Event, posted.Revision);
+                    _executions[posted.Id] = posted;
+                    _idempotency[idemKey] = post.Idempotency;
+                    return new CommitOutcome(CommitOutcomeKind.Committed, post.Idempotency, posted);
+
                 case BeginModelCallCommit begin:
                     if (!_executions.TryGetValue(begin.ExecutionId, out var beginning)
                         || beginning.Tenant != begin.Tenant

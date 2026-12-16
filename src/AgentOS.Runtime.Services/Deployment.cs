@@ -289,7 +289,8 @@ public sealed record Deployment(
 
         // A qualified allow is narrower than its bare key, so installing it as the key would widen it (ADR-0005).
         var qualified = where is not null || action.Split(' ', StringSplitOptions.RemoveEmptyEntries).Length > 1;
-        if (verdict == AutonomyVerdict.Allow && qualified)
+        // A recipient-keyed allow is exact unless it also names a condition, which the key cannot express.
+        if (verdict == AutonomyVerdict.Allow && qualified && (where is not null || !resolved.Key!.Contains(':', StringComparison.Ordinal)))
         {
             return false;
         }

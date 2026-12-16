@@ -450,6 +450,53 @@ public class PostgresExecutionStoreTests : IAsyncLifetime
         Assert.Equal(new[] { read }, state.ModelCallOf("compose")!.Inputs);
     }
 
+    [Fact]
+    public async Task ASpaceAndItsMessagesSurviveReopening()
+    {
+        var execution = new ExecutionId("exec-space");
+        var researcher = new Principal(new PrincipalId("Researcher"), CommandOrigin.Agent);
+        var catalog = new AdmissionCatalog(
+            [Operator.Id, researcher.Id],
+            [
+                new Grant(Acme, Operator.Id, AdmissionActions.StartExecution),
+                new Grant(Acme, Operator.Id, AdmissionActions.DefineSpace),
+                new Grant(Acme, researcher.Id, AdmissionActions.Message),
+            ],
+            [new AutonomyConstraint(researcher.Id, AdmissionActions.MessageTo("Writer"), AutonomyVerdict.Allow)]);
+        using (var store = new PostgresExecutionStore(ConnectionString))
+        {
+            var pipeline = new AdmissionPipeline(store, catalog);
+            var started = await pipeline.SubmitAsync(Start(execution));
+            var defined = await pipeline.SubmitAsync(SpaceCommand(execution, "define", Operator, CommandTypes.DefineSpace, started.State!.Revision,
+                new DefineSpacePayload("Team", "directed", ["Researcher", "Writer"])));
+            Assert.True(defined.Accepted, defined.Message);
+            var posted = await pipeline.SubmitAsync(SpaceCommand(execution, "post", researcher, CommandTypes.PostInteraction, defined.State!.Revision,
+                new PostInteractionPayload("Team", "Researcher", "Writer", "message", "Two sources agree.")));
+            Assert.True(posted.Accepted, posted.Message);
+        }
+
+        using var reopened = new PostgresExecutionStore(ConnectionString);
+        var state = (await reopened.FindExecutionAsync(execution))!;
+        Assert.Equal(new[] { "Researcher", "Writer" }, state.SpaceNamed("Team")!.Members);
+        var message = Assert.Single(state.InteractionsTo("Writer"));
+        Assert.Equal(1, message.Sequence);
+        Assert.Equal("Two sources agree.", message.Content);
+    }
+
+    private static CommandEnvelope SpaceCommand(ExecutionId execution, string key, Principal issuer, string type, long revision, CommandPayload payload) => new(
+        new CommandId("cmd-" + key),
+        key,
+        type,
+        1,
+        new SubjectRef(SubjectKinds.Execution, execution.Value),
+        revision,
+        issuer,
+        Acme,
+        execution,
+        new CorrelationId("corr-1"),
+        null,
+        payload);
+
     private static CommandEnvelope ModelCall(ExecutionId execution, string key, string type, long revision, CommandPayload payload) => new(
         new CommandId("cmd-" + key),
         key,

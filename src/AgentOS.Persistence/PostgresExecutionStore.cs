@@ -79,6 +79,9 @@ public sealed class PostgresExecutionStore : IExecutionStore, IDisposable, IAsyn
         if (await ScalarAsync(connection, versionColumn, cancellationToken).ConfigureAwait(false) is null)
             await RunMigrationAsync(connection, "0012_artifact_versions.sql", cancellationToken).ConfigureAwait(false);
 
+        if (await ScalarAsync(connection, "select to_regclass('kernel.interaction')::text", cancellationToken).ConfigureAwait(false) is not string)
+            await RunMigrationAsync(connection, "0013_directed_space.sql", cancellationToken).ConfigureAwait(false);
+
         const string failureColumn =
             "select 1 from information_schema.columns where table_schema = 'kernel' and table_name = 'model_call' and column_name = 'failed_attempts'";
         if (await ScalarAsync(connection, failureColumn, cancellationToken).ConfigureAwait(false) is null)
@@ -307,6 +310,36 @@ public sealed class PostgresExecutionStore : IExecutionStore, IDisposable, IAsyn
                 await AdvanceAsync(connection, tx, answer, answering.Phase, answering.Revision + 1, ct).ConfigureAwait(false);
                 return await CommittedAsync(connection, tx, answer, ct).ConfigureAwait(false);
 
+            case DefineSpaceCommit define:
+                var defining = await LockExecutionAsync(connection, tx, define.ExecutionId, ct).ConfigureAwait(false);
+                if (defining is null || defining.Tenant != define.Tenant || defining.Revision != define.ExpectedRevision
+                    || defining.Phase != ExecutionPhase.Running || defining.SpaceNamed(define.Space.Name) is not null)
+                    return new CommitOutcome(CommitOutcomeKind.Conflict, null, null);
+
+                await ExecuteAsync(connection, tx, ct,
+                    "insert into kernel.space (execution_id, name, pattern, members) values ($1, $2, $3, $4)",
+                    define.ExecutionId.Value, define.Space.Name, define.Space.Pattern, JsonSerializer.Serialize(define.Space.Members)).ConfigureAwait(false);
+                await AdvanceAsync(connection, tx, define, defining.Phase, defining.Revision + 1, ct).ConfigureAwait(false);
+                return await CommittedAsync(connection, tx, define, ct).ConfigureAwait(false);
+
+            case PostInteractionCommit post:
+                var posting = await LockExecutionAsync(connection, tx, post.ExecutionId, ct).ConfigureAwait(false);
+                if (posting is null || posting.Tenant != post.Tenant || posting.Revision != post.ExpectedRevision
+                    || posting.Phase != ExecutionPhase.Running || posting.SpaceNamed(post.Interaction.Space) is null)
+                    return new CommitOutcome(CommitOutcomeKind.Conflict, null, null);
+
+                var interactionNumber = (posting.Interactions ?? []).Count(interaction => interaction.Space == post.Interaction.Space) + 1;
+                await ExecuteAsync(connection, tx, ct,
+                    """
+                    insert into kernel.interaction (execution_id, space_name, sequence, sender, recipient, kind, content, artifact_work_item, artifact_version, artifact_hash)
+                    values ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10)
+                    """,
+                    post.ExecutionId.Value, post.Interaction.Space, interactionNumber, post.Interaction.Sender, post.Interaction.Recipient,
+                    post.Interaction.Kind, post.Interaction.Content, post.Interaction.Artifact?.WorkItemName, post.Interaction.Artifact?.Version,
+                    post.Interaction.Artifact?.ContentHash).ConfigureAwait(false);
+                await AdvanceAsync(connection, tx, post, posting.Phase, posting.Revision + 1, ct).ConfigureAwait(false);
+                return await CommittedAsync(connection, tx, post, ct).ConfigureAwait(false);
+
             case BeginModelCallCommit begin:
                 var beginning = await LockExecutionAsync(connection, tx, begin.ExecutionId, ct).ConfigureAwait(false);
                 if (beginning is null || beginning.Tenant != begin.Tenant || beginning.Revision != begin.ExpectedRevision
@@ -505,7 +538,9 @@ public sealed class PostgresExecutionStore : IExecutionStore, IDisposable, IAsyn
         var profiles = await LoadProfilesAsync(connection, tx, id, ct).ConfigureAwait(false);
         var allocations = await LoadAllocationsAsync(connection, tx, id, ct).ConfigureAwait(false);
         var capabilityCalls = await LoadCapabilityCallsAsync(connection, tx, id, ct).ConfigureAwait(false);
-        return new ExecutionState(id, tenant, application, phase, revision, artifacts, calls, steps, input, thresholdReached, profiles, allocations, capabilityCalls);
+        var spaces = await LoadSpacesAsync(connection, tx, id, ct).ConfigureAwait(false);
+        var interactions = await LoadInteractionsAsync(connection, tx, id, ct).ConfigureAwait(false);
+        return new ExecutionState(id, tenant, application, phase, revision, artifacts, calls, steps, input, thresholdReached, profiles, allocations, capabilityCalls, spaces, interactions);
     }
 
     private static async Task<PublishedArtifact[]> LoadArtifactsAsync(NpgsqlConnection connection, NpgsqlTransaction? tx, ExecutionId id, CancellationToken ct)
@@ -588,6 +623,42 @@ public sealed class PostgresExecutionStore : IExecutionStore, IDisposable, IAsyn
                 reader.GetString(0), reader.GetString(1), reader.GetString(2), reader.GetString(3),
                 await reader.IsDBNullAsync(4, ct).ConfigureAwait(false) ? null : reader.GetInt32(4),
                 await reader.IsDBNullAsync(5, ct).ConfigureAwait(false) ? null : reader.GetString(5)));
+        }
+
+        return items.ToArray();
+    }
+
+    private static async Task<SpaceDefinition[]> LoadSpacesAsync(NpgsqlConnection connection, NpgsqlTransaction? tx, ExecutionId id, CancellationToken ct)
+    {
+        await using var command = new NpgsqlCommand(
+            "select name, pattern, members from kernel.space where execution_id = $1 order by name", connection, tx);
+        command.Parameters.AddWithValue(id.Value);
+        await using var reader = await command.ExecuteReaderAsync(ct).ConfigureAwait(false);
+        var items = new List<SpaceDefinition>();
+        while (await reader.ReadAsync(ct).ConfigureAwait(false))
+        {
+            items.Add(new SpaceDefinition(reader.GetString(0), reader.GetString(1), JsonSerializer.Deserialize<string[]>(reader.GetString(2))!));
+        }
+
+        return items.ToArray();
+    }
+
+    private static async Task<Interaction[]> LoadInteractionsAsync(NpgsqlConnection connection, NpgsqlTransaction? tx, ExecutionId id, CancellationToken ct)
+    {
+        await using var command = new NpgsqlCommand(
+            """
+            select space_name, sequence, sender, recipient, kind, content, artifact_work_item, artifact_version, artifact_hash
+            from kernel.interaction where execution_id = $1 order by space_name, sequence
+            """,
+            connection, tx);
+        command.Parameters.AddWithValue(id.Value);
+        await using var reader = await command.ExecuteReaderAsync(ct).ConfigureAwait(false);
+        var items = new List<Interaction>();
+        while (await reader.ReadAsync(ct).ConfigureAwait(false))
+        {
+            items.Add(new Interaction(
+                reader.GetString(0), reader.GetInt32(1), reader.GetString(2), reader.GetString(3), reader.GetString(4), reader.GetString(5),
+                await reader.IsDBNullAsync(6, ct).ConfigureAwait(false) ? null : new ArtifactReference(reader.GetString(6), reader.GetInt32(7), reader.GetString(8))));
         }
 
         return items.ToArray();

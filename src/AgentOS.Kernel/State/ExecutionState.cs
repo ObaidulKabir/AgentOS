@@ -46,6 +46,14 @@ public sealed record ModelCallJournal(
 public sealed record CapabilityCallJournal(
     string WorkItemName, string Capability, string EffectClass, string IdempotencyKey, int? Status = null, string? Body = null);
 
+/// <summary>A collaboration space for one execution: its name, its pattern and its members (ADR-0042).</summary>
+public sealed record SpaceDefinition(string Name, string Pattern, IReadOnlyList<string> Members);
+
+/// <summary>
+/// One interaction in a space's conversation (ADR-0042). <see cref="Sequence"/> counts within its space, from 1.
+/// </summary>
+public sealed record Interaction(string Space, int Sequence, string Sender, string Recipient, string Kind, string Content, ArtifactReference? Artifact = null);
+
 /// <summary>
 /// One step of a work item. <see cref="Outcome"/> is null while the step is open.
 /// A replacement instance continues this step instead of starting another (ADR-0014).
@@ -72,8 +80,17 @@ public sealed record ExecutionState(
     bool BudgetThresholdReached = false,
     IReadOnlyList<AgentProfileSelection>? Profiles = null,
     IReadOnlyList<WorkAllocation>? Allocations = null,
-    IReadOnlyList<CapabilityCallJournal>? CapabilityCalls = null)
+    IReadOnlyList<CapabilityCallJournal>? CapabilityCalls = null,
+    IReadOnlyList<SpaceDefinition>? Spaces = null,
+    IReadOnlyList<Interaction>? Interactions = null)
 {
+    /// <summary>The space with this name, or null when none was defined.</summary>
+    public SpaceDefinition? SpaceNamed(string name) => Spaces?.FirstOrDefault(space => space.Name == name);
+
+    /// <summary>The interactions addressed to an agent, in the order they were posted (ADR-0042 rule 6).</summary>
+    public IReadOnlyList<Interaction> InteractionsTo(string recipient) =>
+        (Interactions ?? []).Where(interaction => interaction.Recipient == recipient).ToArray();
+
     /// <summary>The newest published version of a work item's artifact, or null when it has none.</summary>
     public PublishedArtifact? LatestArtifact(string workItemName) =>
         Artifacts.Where(artifact => artifact.WorkItemName == workItemName).MaxBy(artifact => artifact.Version);

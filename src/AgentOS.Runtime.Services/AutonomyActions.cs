@@ -66,6 +66,12 @@ public static class AutonomyActions
 
         // A bare `tools` covers every capability, so it installs under the key. A named capability or an effect
         // filter narrows the key, and the kernel cannot narrow a rule yet, so it is reported rather than installed.
+        // A rule for one recipient is checked under that recipient's own key, so narrowing it is exact (ADR-0042).
+        if (verb == "message" && words.Length > 1)
+        {
+            return new AutonomyAction(verb, AdmissionActions.MessageTo(words[1]), VerbEnforcement.Admission);
+        }
+
         if (verb == "call" && words.Length > 1)
         {
             return new AutonomyAction(verb, CapabilityInvoke, VerbEnforcement.NotYet,
