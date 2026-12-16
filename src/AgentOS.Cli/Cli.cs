@@ -32,14 +32,17 @@ public static class Cli
                                              canonical JSON (to <path> if given, else stdout).
           aos fmt <file.aol> [-o <path>]     Print the canonical form of a module (parse-only).
           aos test <file.aol>                Check, then run the module's 'test' declarations.
-          aos run --local <file.aol> --offering <id> --input <text> --recording <file> [--execution <id>]
-                                         Run the first achievement objective's work items with a
-                                         pinned, recorded model response (independent items run
-                                         concurrently), complete the execution, then print the
-                                         admitted events. The same --execution resumes that
-                                         execution with the input it was started with. Set
-                                         AGENTOS_POSTGRES to keep the execution after the
-                                         process exits.
+          aos run --local <file.aol> --offering <id> --input <text> (--recording <file> | --providers <file>) [--execution <id>]
+                                         Run the first achievement objective's work items with one
+                                         pinned offering (independent items run concurrently),
+                                         complete the execution, then print the admitted events.
+                                         --recording answers every model call from a file;
+                                         --providers calls a real OpenAI-compatible provider, using
+                                         a JSON file that maps the offering to its apiBaseUrl,
+                                         modelId and apiKeyEnv (the environment variable holding
+                                         the key). The same --execution resumes that execution with
+                                         the input it was started with. Set AGENTOS_POSTGRES to keep
+                                         the execution after the process exits.
           aos --help                        Show this message.
 
         Not yet implemented: publish, deploy, explain.
@@ -165,6 +168,7 @@ public static class Cli
         string? offering = null;
         string? input = null;
         string? recordingPath = null;
+        string? providersPath = null;
         string? execution = null;
         var local = false;
 
@@ -196,6 +200,13 @@ public static class Cli
                         return 2;
                     }
                     break;
+                case "--providers":
+                    if (!TakeValue(args, ref i, out providersPath))
+                    {
+                        stderr.WriteLine("aos: --providers needs a path");
+                        return 2;
+                    }
+                    break;
                 case "--execution":
                     if (!TakeValue(args, ref i, out execution) || string.IsNullOrWhiteSpace(execution))
                     {
@@ -224,9 +235,9 @@ public static class Cli
             stderr.WriteLine("aos: run currently requires --local");
             return 2;
         }
-        if (file is null || offering is null || input is null || recordingPath is null)
+        if (file is null || offering is null || input is null || (recordingPath is null) == (providersPath is null))
         {
-            stderr.WriteLine("aos: run --local needs a file, --offering, --input and --recording");
+            stderr.WriteLine("aos: run --local needs a file, --offering, --input, and either --recording or --providers");
             return 2;
         }
         if (!File.Exists(file))
@@ -234,10 +245,32 @@ public static class Cli
             stderr.WriteLine($"aos: file not found: {file}");
             return 3;
         }
-        if (!File.Exists(recordingPath))
+        var modelSource = recordingPath ?? providersPath!;
+        if (!File.Exists(modelSource))
         {
-            stderr.WriteLine($"aos: file not found: {recordingPath}");
+            stderr.WriteLine($"aos: file not found: {modelSource}");
             return 3;
+        }
+
+        IReadOnlyDictionary<string, ProviderConnection>? connections = null;
+        if (providersPath is not null)
+        {
+            try
+            {
+                connections = ProviderConnections.Parse(
+                    await File.ReadAllTextAsync(providersPath, cancellationToken).ConfigureAwait(false), Environment.GetEnvironmentVariable);
+            }
+            catch (ProviderConfigurationException ex)
+            {
+                stderr.WriteLine($"aos: {providersPath}: {ex.Message}");
+                return 2;
+            }
+
+            if (!connections.ContainsKey(offering))
+            {
+                stderr.WriteLine($"aos: {providersPath} has no connection for offering '{offering}'");
+                return 2;
+            }
         }
 
         var source = File.ReadAllText(file);
@@ -257,6 +290,14 @@ public static class Cli
             stderr.WriteLine($"aos: warning: {warning}");
         }
 
+        using var http = connections is null ? null : OpenAiCompatibleInferenceGateway.CreateHttpClient();
+        IInferenceGateway gateway = connections is null
+            ? new RecordedInferenceGateway(new Dictionary<string, string>
+            {
+                [offering] = await File.ReadAllTextAsync(recordingPath!, cancellationToken).ConfigureAwait(false),
+            })
+            : new OpenAiCompatibleInferenceGateway(connections, http!);
+
         var ownsStore = store is null;
         store ??= await OpenStoreAsync(stderr, cancellationToken).ConfigureAwait(false);
         if (store is null)
@@ -266,7 +307,7 @@ public static class Cli
 
         try
         {
-            return await RunAgainstStoreAsync(store, deployment, offering, input, recordingPath, execution, stdout, stderr, cancellationToken).ConfigureAwait(false);
+            return await RunAgainstStoreAsync(store, deployment, offering, input, gateway, execution, stdout, stderr, cancellationToken).ConfigureAwait(false);
         }
         finally
         {
@@ -282,17 +323,13 @@ public static class Cli
         Deployment deployment,
         string offering,
         string input,
-        string recordingPath,
+        IInferenceGateway gateway,
         string? execution,
         TextWriter stdout,
         TextWriter stderr,
         CancellationToken cancellationToken)
     {
         var pipeline = new AdmissionPipeline(store, deployment.Catalog);
-        var gateway = new RecordedInferenceGateway(new Dictionary<string, string>
-        {
-            [offering] = await File.ReadAllTextAsync(recordingPath, cancellationToken).ConfigureAwait(false),
-        });
         var executionId = new ExecutionId(string.IsNullOrWhiteSpace(execution) ? Guid.NewGuid().ToString("n") : execution);
         var result = await new LocalWorkRunner(pipeline, gateway).RunPlanAsync(
             deployment.Tenant,
