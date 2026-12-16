@@ -243,7 +243,8 @@ public sealed class LocalWorkRunner
                 item.ArtifactType,
                 offering,
                 item.ReserveUsd,
-                offeredTools.Length > 0 ? offeredTools : null),
+                offeredTools.Length > 0 ? offeredTools : null,
+                item.Gated),
             opening,
             cancellationToken).ConfigureAwait(false);
         return await ReactAsync(tenant, issuer, executionId, correlationId, item.ApplicationName, ran, thresholdSwitches, cancellationToken).ConfigureAwait(false);
@@ -345,7 +346,8 @@ public sealed record PlannedWork(
     IReadOnlyList<string> ArgumentSources,
     decimal? ReserveUsd = null,
     IReadOnlyDictionary<string, string>? ProfileOfferings = null,
-    IReadOnlyList<string>? AgentUses = null);
+    IReadOnlyList<string>? AgentUses = null,
+    bool Gated = false);
 
 /// <summary>Choose each work item's offering from <paramref name="Catalog"/> instead of pinning one.</summary>
 public sealed record ModelSelection(AgentOS.Resources.OfferingCatalog Catalog, ModelNeeds Needs);

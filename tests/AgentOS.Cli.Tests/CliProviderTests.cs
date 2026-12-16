@@ -202,7 +202,7 @@ public class CliProviderTests
 
                 var answer = Encoding.UTF8.GetBytes(JsonSerializer.Serialize(new
                 {
-                    choices = new[] { new { message = new { role = "assistant", content = "answer from " + model } } },
+                    choices = new[] { new { message = new { role = "assistant", content = "answer from " + model + " [c1]." } } },
                 }));
                 context.Response.ContentType = "application/json";
                 await context.Response.OutputStream.WriteAsync(answer);
