@@ -1,4 +1,7 @@
+using System.IO.Compression;
+using System.Text;
 using AgentOS.Abstractions;
+using AgentOS.Compiler.Packaging;
 using AgentOS.Kernel.State;
 using Xunit;
 
@@ -139,9 +142,9 @@ public class CliTests
     }
 
     [Fact]
-    public async Task Build_OnCleanModule_PrintsCanonicalJsonToStdout()
+    public async Task Build_WithCsm_PrintsCanonicalJsonToStdout()
     {
-        var (exitCode, stdout, _) = await RunWithTempFile(CleanSource, "build");
+        var (exitCode, stdout, _) = await RunWithTempFile(CleanSource, "build", "--csm");
         Assert.Equal(0, exitCode);
         Assert.Contains("\"ModuleName\":\"m\"", stdout);
         Assert.Contains("\"Kind\":\"type\"", stdout);
@@ -157,12 +160,12 @@ public class CliTests
     }
 
     [Fact]
-    public async Task Build_WithOutputFlag_WritesToFileInsteadOfStdout()
+    public async Task Build_WithCsmAndOutputFlag_WritesTheCsmToFileInsteadOfStdout()
     {
         var outPath = Path.Combine(Path.GetTempPath(), $"aos-cli-test-out-{Guid.NewGuid():N}.json");
         try
         {
-            var (exitCode, stdout, stderr) = await RunWithTempFile(CleanSource, "build", "-o", outPath);
+            var (exitCode, stdout, stderr) = await RunWithTempFile(CleanSource, "build", "--csm", "-o", outPath);
             Assert.Equal(0, exitCode);
             Assert.Empty(stdout);
             Assert.True(File.Exists(outPath));
@@ -466,64 +469,188 @@ public class CliTests
     [Fact]
     public async Task RunLocal_MarketBriefRunsItsCitationGate()
     {
-        var recording = Path.Combine(Path.GetTempPath(), $"aos-cli-test-rec-{Guid.NewGuid():N}.txt");
-        File.WriteAllText(recording, "cited findings [c1].");
-        // The gate runs for real: built-ins bound, Consistency calibrated, and a judge of another family (ADR-0044).
-        var quality = Path.Combine(Path.GetTempPath(), $"aos-cli-test-quality-{Guid.NewGuid():N}.json");
-        File.WriteAllText(quality, """
-            {
-              "evaluators": {
-                "CitationCoverage": { "builtin": "citation-coverage" },
-                "Readability": { "builtin": "max-length", "chars": 4000 }
-              },
-              "calibration": { "Consistency": { "agreementLowerBound": 0.9 } },
-              "version": "test",
-              "offerings": {
-                "pinned-1": { "modelFamily": "acme", "tier": "standard", "contextWindow": 200000 },
-                "judge-1": { "modelFamily": "other", "tier": "advanced", "contextWindow": 200000 }
-              }
-            }
-            """);
-        var judged = Path.Combine(Path.GetTempPath(), $"aos-cli-test-judge-{Guid.NewGuid():N}.json");
-        File.WriteAllText(judged, """{"score": 0.9, "confidence": 0.9, "rationale": "Supported."}""");
+        using var run = new MarketBriefRun();
         var store = new InMemoryExecutionStore();
-        try
-        {
-            var (exitCode, stdout, stderr) = await RunDirect(
-            [
-                "run", "--local", MarketBriefPath(),
-                "--offering", "pinned-1",
-                "--input", "EU payments",
-                "--recording", recording,
-                "--recording", "judge-1=" + judged,
-                "--quality", quality,
-                "--execution", "market-brief",
-            ], store);
 
-            Assert.Equal(0, exitCode);
-            Assert.DoesNotContain("money <= 10 USD", stderr);
-            Assert.Contains("warning: budget limit 'wallTime <= deadline' is not enforced yet", stderr);
-            Assert.DoesNotContain("run failed", stderr);
-            Assert.Contains("work gather by Researcher", stdout);
-            Assert.Contains("work compose by Writer", stdout);
-            Assert.Equal(2, stdout.Split("cited findings").Length - 1);
-            Assert.Contains("event 1 Execution.Started", stdout);
-            // With no model price every reservation counts as spend, so the 80% warning is reached after the gate's judge.
-            Assert.Contains("Budget.ThresholdReached", stdout);
-            Assert.Contains("Agent.ProfileSwitched", stdout);
-            // The gate records each criterion, the judge's call and its verdict before the brief is published.
-            Assert.Contains("Quality.GateDecided", stdout);
-            Assert.Contains("event 21 Execution.Completed", stdout);
-            Assert.DoesNotContain("event 22", stdout);
-            Assert.Contains("remediation step 'escalate model' is not run yet", stderr);
-            Assert.Contains("has no --profile-offering", stderr);
-            Assert.Equal(ExecutionPhase.Completed, (await store.FindExecutionAsync(new ExecutionId("market-brief")))!.Phase);
-        }
-        finally
+        var (exitCode, stdout, stderr) = await RunDirect(run.Args(MarketBriefPath()), store);
+
+        Assert.Equal(0, exitCode);
+        Assert.DoesNotContain("money <= 10 USD", stderr);
+        Assert.Contains("warning: budget limit 'wallTime <= deadline' is not enforced yet", stderr);
+        Assert.DoesNotContain("run failed", stderr);
+        Assert.Contains("work gather by Researcher", stdout);
+        Assert.Contains("work compose by Writer", stdout);
+        Assert.Equal(2, stdout.Split("cited findings").Length - 1);
+        Assert.Contains("event 1 Execution.Started", stdout);
+        // With no model price every reservation counts as spend, so the 80% warning is reached after the gate's judge.
+        Assert.Contains("Budget.ThresholdReached", stdout);
+        Assert.Contains("Agent.ProfileSwitched", stdout);
+        // The gate records each criterion, the judge's call and its verdict before the brief is published.
+        Assert.Contains("Quality.GateDecided", stdout);
+        Assert.Contains("event 21 Execution.Completed", stdout);
+        Assert.DoesNotContain("event 22", stdout);
+        Assert.Contains("remediation step 'escalate model' is not run yet", stderr);
+        Assert.Contains("has no --profile-offering", stderr);
+        Assert.Equal(ExecutionPhase.Completed, (await store.FindExecutionAsync(new ExecutionId("market-brief")))!.Phase);
+    }
+
+    [Fact]
+    public async Task Build_WritesAPackageThatOpens()
+    {
+        using var folder = new TempFolder();
+        var package = Path.Combine(folder.Path, "brief.aopkg");
+
+        var (exitCode, stdout, stderr) = await RunDirect(["build", MarketBriefPath(), "-o", package, "--version", "1.2.0"]);
+
+        Assert.Equal(0, exitCode);
+        Assert.Empty(stdout);
+        Assert.Contains($"wrote {package}: acme.research.brief 1.2.0, package sha256:", stderr);
+        await using var stream = File.OpenRead(package);
+        var opened = ApplicationPackage.Open(stream);
+        Assert.Equal("1.2.0", opened.Manifest.Version);
+        Assert.Equal("MarketBrief", opened.Manifest.Entry);
+        Assert.Contains($"package {opened.Identity}", stderr);
+    }
+
+    [Fact]
+    public async Task Build_RefusesAVersionThatIsNotSemantic()
+    {
+        var (exitCode, _, stderr) = await RunDirect(["build", MarketBriefPath(), "--version", "1.2"]);
+
+        Assert.Equal(2, exitCode);
+        Assert.Contains("--version needs a semantic version", stderr);
+    }
+
+    [Fact]
+    public async Task Build_OfAModuleWithoutAnApplication_WritesNoPackageAndSaysWhy()
+    {
+        using var folder = new TempFolder();
+        var package = Path.Combine(folder.Path, "m.aopkg");
+
+        var (exitCode, _, stderr) = await RunWithTempFile(CleanSource, "build", "-o", package);
+
+        Assert.Equal(1, exitCode);
+        Assert.Contains("declares no application", stderr);
+        Assert.False(File.Exists(package));
+    }
+
+    [Fact]
+    public async Task RunLocal_APackageRunsTheSamePlanAsItsSource()
+    {
+        using var run = new MarketBriefRun();
+        // A clean host: the package alone, in a folder without the sources it was built from.
+        using var host = new TempFolder();
+        var package = Path.Combine(host.Path, "acme.research.brief.aopkg");
+        Assert.Equal(0, (await RunDirect(["build", MarketBriefPath(), "-o", package])).ExitCode);
+        var fromSource = new InMemoryExecutionStore();
+        var fromPackage = new InMemoryExecutionStore();
+
+        var source = await RunDirect(run.Args(MarketBriefPath()), fromSource);
+        var packaged = await RunDirect(run.Args(package), fromPackage);
+
+        Assert.Equal(0, source.ExitCode);
+        Assert.Equal(0, packaged.ExitCode);
+        Assert.Contains("running acme.research.brief 0.0.0-dev, package sha256:", packaged.Stderr);
+        Assert.Equal(source.Stdout, packaged.Stdout);
+        var id = new ExecutionId("market-brief");
+        Assert.Equal(
+            (await fromSource.ExecutionEventsAsync(id)).Select(happened => happened.Type),
+            (await fromPackage.ExecutionEventsAsync(id)).Select(happened => happened.Type));
+    }
+
+    [Fact]
+    public async Task RunLocal_AnAlteredPackageIsRefusedBeforeAnythingRuns()
+    {
+        using var run = new MarketBriefRun();
+        using var host = new TempFolder();
+        var package = Path.Combine(host.Path, "acme.research.brief.aopkg");
+        Assert.Equal(0, (await RunDirect(["build", MarketBriefPath(), "-o", package])).ExitCode);
+        using (var archive = ZipFile.Open(package, ZipArchiveMode.Update))
         {
-            if (File.Exists(recording)) File.Delete(recording);
-            if (File.Exists(quality)) File.Delete(quality);
-            if (File.Exists(judged)) File.Delete(judged);
+            // Raise an agent's spend limit after the package was built.
+            var entry = archive.GetEntry("csm.json")!;
+            string csm;
+            using (var reader = new StreamReader(entry.Open(), Encoding.UTF8))
+            {
+                csm = reader.ReadToEnd();
+            }
+
+            // Canonical JSON escapes '<', so the limit is written as \u003C= in the CSM.
+            const string Limit = "spend \\u003C= 2 USD";
+            Assert.Contains(Limit, csm);
+            entry.Delete();
+            using var writer = new StreamWriter(archive.CreateEntry("csm.json").Open(), new UTF8Encoding(false));
+            writer.Write(csm.Replace(Limit, "spend \\u003C= 200 USD", StringComparison.Ordinal));
+        }
+
+        var store = new InMemoryExecutionStore();
+
+        var (exitCode, stdout, stderr) = await RunDirect(run.Args(package), store);
+
+        Assert.Equal(1, exitCode);
+        Assert.Contains("package refused — entry 'csm.json' does not match the lock", stderr);
+        Assert.Empty(stdout);
+        Assert.Null(await store.FindExecutionAsync(new ExecutionId("market-brief")));
+    }
+
+    /// <summary>The recorded answers, quality setup and arguments every Market Brief run here shares (ADR-0044).</summary>
+    private sealed class MarketBriefRun : IDisposable
+    {
+        private readonly TempFolder _folder = new();
+
+        public MarketBriefRun()
+        {
+            File.WriteAllText(Recording, "cited findings [c1].");
+            // The gate runs for real: built-ins bound, Consistency calibrated, and a judge of another family.
+            File.WriteAllText(Quality, """
+                {
+                  "evaluators": {
+                    "CitationCoverage": { "builtin": "citation-coverage" },
+                    "Readability": { "builtin": "max-length", "chars": 4000 }
+                  },
+                  "calibration": { "Consistency": { "agreementLowerBound": 0.9 } },
+                  "version": "test",
+                  "offerings": {
+                    "pinned-1": { "modelFamily": "acme", "tier": "standard", "contextWindow": 200000 },
+                    "judge-1": { "modelFamily": "other", "tier": "advanced", "contextWindow": 200000 }
+                  }
+                }
+                """);
+            File.WriteAllText(Judged, """{"score": 0.9, "confidence": 0.9, "rationale": "Supported."}""");
+        }
+
+        private string Recording => Path.Combine(_folder.Path, "recording.txt");
+
+        private string Quality => Path.Combine(_folder.Path, "quality.json");
+
+        private string Judged => Path.Combine(_folder.Path, "judge.json");
+
+        public string[] Args(string file) =>
+        [
+            "run", "--local", file,
+            "--offering", "pinned-1",
+            "--input", "EU payments",
+            "--recording", Recording,
+            "--recording", "judge-1=" + Judged,
+            "--quality", Quality,
+            "--execution", "market-brief",
+        ];
+
+        public void Dispose() => _folder.Dispose();
+    }
+
+    private sealed class TempFolder : IDisposable
+    {
+        public TempFolder() => Directory.CreateDirectory(Path);
+
+        public string Path { get; } = System.IO.Path.Combine(System.IO.Path.GetTempPath(), $"aos-cli-test-{Guid.NewGuid():N}");
+
+        public void Dispose()
+        {
+            if (Directory.Exists(Path))
+            {
+                Directory.Delete(Path, recursive: true);
+            }
         }
     }
 

@@ -57,7 +57,21 @@ public sealed record Deployment(
             return new DeploymentCompilation(diagnostics, null, "fix the errors above");
         }
 
-        var compiled = Lowering.Lower(module, checker.Binder);
+        return FromCompiled(Lowering.Lower(module, checker.Binder), tenant, host, callers, quality, diagnostics);
+    }
+
+    /// <summary>
+    /// Compiles the first application of a module that is already lowered, such as one a host read from a package's CSM
+    /// (ADR-0045). Deployment checks it against this environment exactly as it checks one compiled from source.
+    /// </summary>
+    public static DeploymentCompilation FromCompiled(
+        CompiledModule compiled, TenantId tenant, Principal host, IEnumerable<PrincipalId> callers, QualitySetup? quality = null) =>
+        FromCompiled(compiled, tenant, host, callers, quality, new DiagnosticBag());
+
+    private static DeploymentCompilation FromCompiled(
+        CompiledModule compiled, TenantId tenant, Principal host, IEnumerable<PrincipalId> callers, QualitySetup? quality, DiagnosticBag diagnostics)
+    {
+        ArgumentNullException.ThrowIfNull(compiled);
         var plan = DeclaredWork.AchievementPlan(compiled);
         if (plan is null)
         {
