@@ -233,6 +233,25 @@ public sealed class InMemoryExecutionStore : IExecutionStore
                     _idempotency[idemKey] = answer.Idempotency;
                     return new CommitOutcome(CommitOutcomeKind.Committed, answer.Idempotency, answered);
 
+                case ProposeSplitCommit splitCommit:
+                    if (!_executions.TryGetValue(splitCommit.ExecutionId, out var splitting)
+                        || splitting.Tenant != splitCommit.Tenant
+                        || splitting.Revision != splitCommit.ExpectedRevision
+                        || splitting.Phase != ExecutionPhase.Running)
+                    {
+                        return new CommitOutcome(CommitOutcomeKind.Conflict, null, null);
+                    }
+
+                    var splitState = splitting with
+                    {
+                        SplitItems = (splitting.SplitItems ?? []).Concat(splitCommit.Items).ToArray(),
+                        Revision = splitting.Revision + 1,
+                    };
+                    AppendExecution(splitState, splitCommit.Event, splitState.Revision);
+                    _executions[splitState.Id] = splitState;
+                    _idempotency[idemKey] = splitCommit.Idempotency;
+                    return new CommitOutcome(CommitOutcomeKind.Committed, splitCommit.Idempotency, splitState);
+
                 case RecordArtifactIntegrityFailureCommit integrityCommit:
                     if (!_executions.TryGetValue(integrityCommit.ExecutionId, out var failingState)
                         || failingState.Tenant != integrityCommit.Tenant

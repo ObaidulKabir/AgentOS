@@ -79,7 +79,18 @@ public sealed record QualityVerdict(string WorkItemName, int Draft, string Crite
 /// A replacement instance continues this step instead of starting another (ADR-0014).
 /// </summary>
 /// <summary>One step of a work item. <see cref="Inputs"/> are the versions it pinned when it began; a resumed run reads those (ADR-0041).</summary>
-public sealed record StepJournal(string WorkItemName, int Number, string? Outcome, IReadOnlyList<ArtifactReference>? Inputs = null);
+/// <remarks><see cref="Agent"/> is the agent the step runs for; only it may split the step's work item (ADR-0043).</remarks>
+public sealed record StepJournal(string WorkItemName, int Number, string? Outcome, IReadOnlyList<ArtifactReference>? Inputs = null, string? Agent = null);
+
+/// <summary>
+/// A work item created by a split (ADR-0043): its parent, its depth, the agent it runs under, its part of the work, and the
+/// siblings it waits for, by their full names.
+/// </summary>
+public sealed record SplitWorkItem(string WorkItemName, string Parent, int Depth, string Agent, string Instruction, IReadOnlyList<string> After)
+{
+    /// <summary>A split item's name: its parent's name, a slash, and the child's name.</summary>
+    public static string NameOf(string parent, string child) => parent + "/" + child;
+}
 
 /// <summary>
 /// Authoritative condition of one execution. <see cref="Revision"/> is the sequence number of
@@ -104,8 +115,17 @@ public sealed record ExecutionState(
     IReadOnlyList<CapabilityCallJournal>? CapabilityCalls = null,
     IReadOnlyList<SpaceDefinition>? Spaces = null,
     IReadOnlyList<Interaction>? Interactions = null,
-    IReadOnlyList<QualityVerdict>? Verdicts = null)
+    IReadOnlyList<QualityVerdict>? Verdicts = null,
+    IReadOnlyList<SplitWorkItem>? SplitItems = null)
 {
+    /// <summary>The items split off from one work item, in the order they were proposed (ADR-0043).</summary>
+    public IReadOnlyList<SplitWorkItem> SplitItemsOf(string parent) =>
+        (SplitItems ?? []).Where(item => item.Parent == parent).ToArray();
+
+    /// <summary>A work item's depth: 0 when it was declared, its split record's depth when a split created it (ADR-0043).</summary>
+    public int DepthOf(string workItemName) =>
+        SplitItems?.FirstOrDefault(item => item.WorkItemName == workItemName)?.Depth ?? 0;
+
     /// <summary>The verdict recorded for one draft of a work item under one criterion, or null when none was recorded.</summary>
     public QualityVerdict? VerdictOf(string workItemName, int draft, string criterion) =>
         Verdicts?.FirstOrDefault(verdict => verdict.WorkItemName == workItemName && verdict.Draft == draft && verdict.Criterion == criterion);

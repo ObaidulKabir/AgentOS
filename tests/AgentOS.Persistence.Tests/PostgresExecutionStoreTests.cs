@@ -614,6 +614,46 @@ public class PostgresExecutionStoreTests : IAsyncLifetime
         Assert.Equal(pin, Assert.Single(step.Inputs!));
     }
 
+    [Fact]
+    public async Task ASplitAndItsRecordedAnswerSurviveReopening()
+    {
+        var execution = new ExecutionId("exec-split");
+        var writer = new Principal(new PrincipalId("Writer"), CommandOrigin.Agent);
+        var catalog = new AdmissionCatalog(
+            [Operator.Id, writer.Id],
+            [
+                new Grant(Acme, Operator.Id, AdmissionActions.StartExecution),
+                new Grant(Acme, Operator.Id, AdmissionActions.RecordStep),
+                new Grant(Acme, writer.Id, AdmissionActions.WorkSplit),
+            ],
+            [new AutonomyConstraint(writer.Id, AdmissionActions.WorkSplit, AutonomyVerdict.Allow, 1)]);
+        using (var store = new PostgresExecutionStore(ConnectionString))
+        {
+            var pipeline = new AdmissionPipeline(store, catalog);
+            var started = await pipeline.SubmitAsync(Start(execution));
+            var opened = await pipeline.SubmitAsync(ModelCall(execution, "step", CommandTypes.BeginStep, started.State!.Revision,
+                new BeginStepPayload("compose", 1, null, "Writer")));
+            var split = await pipeline.SubmitAsync(new CommandEnvelope(
+                new CommandId("cmd-split"), "split", CommandTypes.ProposeSplit, 1, new SubjectRef(SubjectKinds.Execution, execution.Value),
+                opened.State!.Revision, writer, Acme, execution, new CorrelationId("corr"), null,
+                new ProposeSplitPayload("compose", [new SplitItemProposal("outline", "List the points."), new SplitItemProposal("draft", "Write it.", ["outline"])])));
+            Assert.True(split.Accepted, split.Message);
+            var answered = await pipeline.SubmitAsync(ModelCall(execution, "answer", CommandTypes.RecordToolAnswer, split.State!.Revision,
+                new RecordToolAnswerPayload("compose", "split", "tool:1:a", 200, "Split admitted.")));
+            Assert.True(answered.Accepted, answered.Message);
+        }
+
+        using var reopened = new PostgresExecutionStore(ConnectionString);
+        var state = (await reopened.FindExecutionAsync(execution))!;
+        Assert.Equal("Writer", state.Steps.Single().Agent);
+        var items = state.SplitItemsOf("compose");
+        Assert.Equal(["compose/outline", "compose/draft"], items.Select(item => item.WorkItemName).ToArray());
+        Assert.Equal((1, "Writer", "List the points."), (items[0].Depth, items[0].Agent, items[0].Instruction));
+        Assert.Equal(["compose/outline"], items[1].After);
+        var answer = state.CapabilityCallOf("compose", "tool:1:a")!;
+        Assert.Equal((200, "Split admitted."), (answer.Status, answer.Body));
+    }
+
     private static CommandEnvelope ModelCall(ExecutionId execution, string key, string type, long revision, CommandPayload payload) => new(
         new CommandId("cmd-" + key),
         key,

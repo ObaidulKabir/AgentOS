@@ -97,12 +97,13 @@ public sealed record Deployment(
             grants.Add(new Grant(tenant, agent, AdmissionActions.PublishArtifact));
             grants.Add(new Grant(tenant, agent, AdmissionActions.Message));
             grants.Add(new Grant(tenant, agent, AdmissionActions.CapabilityInvoke));
+            grants.Add(new Grant(tenant, agent, AdmissionActions.WorkSplit));
             var definition = compiled.Nodes.OfType<AgentDefinitionCsm>().FirstOrDefault(a => a.Name == name);
             foreach (var rule in definition?.EffectiveAutonomy ?? [])
             {
-                if (TryGovernedRule(rule.Verdict, rule.Action, rule.WhereSource, quoted => $"autonomy rule {quoted} of agent '{name}'", warnings, out var verdict, out var key))
+                if (TryGovernedRule(rule.Verdict, rule.Action, rule.WhereSource, quoted => $"autonomy rule {quoted} of agent '{name}'", warnings, out var verdict, out var key, out var bound))
                 {
-                    autonomy.Add(new AutonomyConstraint(agent, key, verdict));
+                    autonomy.Add(new AutonomyConstraint(agent, key, verdict, bound));
                 }
             }
         }
@@ -111,7 +112,7 @@ public sealed record Deployment(
         var policies = new List<PolicyConstraint>();
         foreach (var rule in application.Policies.SelectMany(policy => policy.Rules))
         {
-            if (TryGovernedRule(rule.Verdict, rule.Action, rule.WhereSource, quoted => $"policy rule {quoted} of application '{application.Name}'", warnings, out var verdict, out var key))
+            if (TryGovernedRule(rule.Verdict, rule.Action, rule.WhereSource, quoted => $"policy rule {quoted} of application '{application.Name}'", warnings, out var verdict, out var key, out _))
             {
                 policies.Add(new PolicyConstraint(key, verdict));
             }
@@ -241,7 +242,8 @@ public sealed record Deployment(
             item.ArgumentSources,
             reserve,
             profileOfferings?.Where(entry => entry.Key.Agent == item.Assignee)
-                .ToDictionary(entry => entry.Key.Profile, entry => entry.Value, StringComparer.Ordinal), item.AgentUses, item.AcceptContract is not null)).ToArray();
+                .ToDictionary(entry => entry.Key.Profile, entry => entry.Value, StringComparer.Ordinal), item.AgentUses, item.AcceptContract is not null,
+            Catalog.SplitDepthFor(new PrincipalId(item.Assignee)) > 0)).ToArray();
     }
 
     private decimal? ShareOfMoneyLimit()
@@ -275,9 +277,10 @@ public sealed record Deployment(
     /// think it is checked. <paramref name="describe"/> names the quoted rule and its owner.
     /// </summary>
     private static bool TryGovernedRule(
-        string verdictName, string action, string? where, Func<string, string> describe, List<string> warnings, out AutonomyVerdict verdict, out string key)
+        string verdictName, string action, string? where, Func<string, string> describe, List<string> warnings, out AutonomyVerdict verdict, out string key, out int? bound)
     {
         key = "";
+        bound = null;
         if (!Enum.TryParse(verdictName, out verdict))
         {
             return false;
@@ -298,15 +301,25 @@ public sealed record Deployment(
                 return false;
         }
 
+        // A split allow must carry its depth: without one it would allow nothing, so it is reported, not dropped (ADR-0043).
+        if (resolved.Key == AdmissionActions.WorkSplit && verdict == AutonomyVerdict.Allow && resolved.Bound is null)
+        {
+            warnings.Add($"{rule} is not installed: a split needs a depth, written 'allow split depth <= N'");
+            return false;
+        }
+
         // A qualified allow is narrower than its bare key, so installing it as the key would widen it (ADR-0005).
         var qualified = where is not null || action.Split(' ', StringSplitOptions.RemoveEmptyEntries).Length > 1;
-        // A recipient-keyed allow is exact unless it also names a condition, which the key cannot express.
-        if (verdict == AutonomyVerdict.Allow && qualified && (where is not null || !resolved.Key!.Contains(':', StringComparison.Ordinal)))
+        // A recipient-keyed allow is exact unless it also names a condition, which the key cannot express. A bounded allow
+        // carries its narrowing in the bound, so it installs with it.
+        if (verdict == AutonomyVerdict.Allow && qualified
+            && (where is not null || (resolved.Bound is null && !resolved.Key!.Contains(':', StringComparison.Ordinal))))
         {
             return false;
         }
 
         key = resolved.Key!;
+        bound = resolved.Bound;
         return true;
     }
 

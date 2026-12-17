@@ -24,6 +24,19 @@ public static class AutonomyMerge
         return words.Length > 1 && words[0] == "call" ? $"call {words[1]}" : words[0];
     }
 
+    /// <summary>
+    /// The depth of a <c>split depth &lt;= N</c> rule, or null for any other rule. Two split allows merge to the smaller depth,
+    /// and a larger one counts as widening (ADR-0005, ADR-0043). A rule without a depth never compares with one.
+    /// </summary>
+    private static int? SplitDepth(AutonomyRule rule)
+    {
+        var words = rule.Action.Split(' ', StringSplitOptions.RemoveEmptyEntries);
+        return words is ["split", "depth", "<=", var limit]
+            && int.TryParse(limit, System.Globalization.NumberStyles.None, System.Globalization.CultureInfo.InvariantCulture, out var depth)
+            ? depth
+            : null;
+    }
+
     private static int Restrictiveness(AutonomyVerdict v) => v switch
     {
         AutonomyVerdict.Deny => 2,
@@ -39,7 +52,10 @@ public static class AutonomyMerge
             foreach (var rule in rules)
             {
                 var key = ActionKey(rule);
-                if (!byKey.TryGetValue(key, out var existing) || Restrictiveness(rule.Verdict) > Restrictiveness(existing.Verdict))
+                if (!byKey.TryGetValue(key, out var existing)
+                    || Restrictiveness(rule.Verdict) > Restrictiveness(existing.Verdict)
+                    || (Restrictiveness(rule.Verdict) == Restrictiveness(existing.Verdict)
+                        && SplitDepth(rule) is { } narrower && SplitDepth(existing) is { } current && narrower < current))
                     byKey[key] = rule;
             }
         return [.. byKey.Values];
@@ -53,7 +69,10 @@ public static class AutonomyMerge
         foreach (var rule in candidate)
         {
             var key = ActionKey(rule);
-            if (baselineByKey.TryGetValue(key, out var baseRule) && Restrictiveness(rule.Verdict) < Restrictiveness(baseRule.Verdict))
+            if (baselineByKey.TryGetValue(key, out var baseRule)
+                && (Restrictiveness(rule.Verdict) < Restrictiveness(baseRule.Verdict)
+                    || (Restrictiveness(rule.Verdict) == Restrictiveness(baseRule.Verdict)
+                        && SplitDepth(rule) is { } wider && SplitDepth(baseRule) is { } allowed && wider > allowed)))
                 yield return (key, baseRule, rule);
         }
     }

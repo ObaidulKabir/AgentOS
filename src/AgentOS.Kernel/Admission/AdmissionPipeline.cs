@@ -92,6 +92,11 @@ public sealed class AdmissionPipeline
             return await RejectAsync(epoch, command, AdmissionStage.StateValidity, stateProblem.Rule, "conflict", stateProblem.Message, trace, appendToExecution: true, cancellationToken).ConfigureAwait(false);
         }
 
+        if (command.Payload is ProposeSplitPayload sized && !TryCheckSplitLimits(sized, visible!, out var limitProblem))
+        {
+            return await RejectAsync(epoch, command, AdmissionStage.StateValidity, limitProblem.Rule, "conflict", limitProblem.Message, trace, appendToExecution: true, cancellationToken).ConfigureAwait(false);
+        }
+
         trace.Add(new StageTrace(AdmissionStage.StateValidity, "state-allows", StageOutcome.Passed));
 
         if (command.Issuer.Origin == CommandOrigin.Agent)
@@ -108,6 +113,18 @@ public sealed class AdmissionPipeline
                     _ => ("default-deny", "The agent has no allow rule for this action."),
                 };
                 return await RejectAsync(epoch, command, AdmissionStage.Autonomy, rule, "autonomy", message, trace, appendToExecution: true, cancellationToken).ConfigureAwait(false);
+            }
+
+            // A split is also bounded by the depth its agent's rule allows (ADR-0043 decision 3).
+            if (command.Payload is ProposeSplitPayload split && visible is not null)
+            {
+                var depth = visible.DepthOf(split.ParentWorkItem) + 1;
+                var allowed = _catalog.SplitDepthFor(command.Issuer.Id);
+                if (depth > allowed)
+                {
+                    return await RejectAsync(epoch, command, AdmissionStage.Autonomy, "split-too-deep", "autonomy",
+                        $"The split would create items at depth {depth}; the agent's autonomy allows splits to depth {allowed}.", trace, appendToExecution: true, cancellationToken).ConfigureAwait(false);
+                }
             }
 
             trace.Add(new StageTrace(AdmissionStage.Autonomy, "autonomy-allows", StageOutcome.Passed));
@@ -215,11 +232,12 @@ public sealed class AdmissionPipeline
 
         trace.Add(new StageTrace(AdmissionStage.ApprovalRouting, "no-approval-required", StageOutcome.Passed));
 
-        return await ApplyAsync(epoch, command, trace, cancellationToken).ConfigureAwait(false);
+        return await ApplyAsync(epoch, command, trace, visible, cancellationToken).ConfigureAwait(false);
     }
 
-    private async Task<AdmissionResult> ApplyAsync(long epoch, CommandEnvelope command, List<StageTrace> trace, CancellationToken cancellationToken)
+    private async Task<AdmissionResult> ApplyAsync(long epoch, CommandEnvelope command, List<StageTrace> trace, ExecutionState? visible, CancellationToken cancellationToken)
     {
+        var splitItems = command.Payload is ProposeSplitPayload proposed ? SplitItemsFor(command, proposed, visible) : [];
         var record = Remember(command, accepted: true, AdmissionStage.Apply, "applied", rejectionCode: null, "Admitted.");
         CommitRequest request = command.Payload switch
         {
@@ -312,6 +330,31 @@ public sealed class AdmissionPipeline
                 })),
                 command.ExpectedRevision ?? throw new InvalidOperationException("State stage requires a revision."),
                 new QualityVerdict(verdict.WorkItemName, verdict.Draft, verdict.Criterion, verdict.Passed, verdict.Factual, verdict.Uncited, verdict.ValidIds)),
+            ProposeSplitPayload proposal => new ProposeSplitCommit(
+                command.Tenant,
+                command.ExecutionId,
+                record,
+                EventFor(command, EventTypes.WorkItemSplit, JsonSerializer.Serialize(new
+                {
+                    parent = proposal.ParentWorkItem,
+                    callKey = proposal.CallKey,
+                    items = splitItems.Select(item => new { workItemName = item.WorkItemName, depth = item.Depth, after = item.After }),
+                })),
+                command.ExpectedRevision ?? throw new InvalidOperationException("State stage requires a revision."),
+                splitItems),
+            RecordToolAnswerPayload answer => new InvokeCapabilityCommit(
+                command.Tenant,
+                command.ExecutionId,
+                record,
+                EventFor(command, EventTypes.ToolAnswerRecorded, JsonSerializer.Serialize(new
+                {
+                    workItemName = answer.WorkItemName,
+                    tool = answer.Tool,
+                    callKey = answer.CallKey,
+                    status = answer.Status,
+                })),
+                command.ExpectedRevision ?? throw new InvalidOperationException("State stage requires a revision."),
+                new CapabilityCallJournal(answer.WorkItemName, answer.Tool, "none", answer.CallKey, answer.Status, answer.Body)),
             RecordArtifactIntegrityFailurePayload integrity => new RecordArtifactIntegrityFailureCommit(
                 command.Tenant,
                 command.ExecutionId,
@@ -363,7 +406,7 @@ public sealed class AdmissionPipeline
                     stepNumber = step.StepNumber,
                 })),
                 command.ExpectedRevision ?? throw new InvalidOperationException("State stage requires a revision."),
-                new StepJournal(step.WorkItemName, step.StepNumber, Outcome: null, Inputs: step.Inputs)),
+                new StepJournal(step.WorkItemName, step.StepNumber, Outcome: null, Inputs: step.Inputs, Agent: step.Agent)),
             CompleteStepPayload done => new CompleteStepCommit(
                 command.Tenant,
                 command.ExecutionId,
@@ -576,6 +619,20 @@ public sealed class AdmissionPipeline
                 return CheckText(failed.WorkItemName, "work-item-name", "Work item name", MaxNameLength, out problem)
                     && CheckText(failed.OfferingId, "offering-id", "Offering id", MaxNameLength, out problem)
                     && CheckText(failed.Reason, "reason", "Failure reason", MaxReasonLength, out problem);
+            case CommandTypes.ProposeSplit when command.Payload is ProposeSplitPayload proposal:
+                return CheckText(proposal.ParentWorkItem, "work-item-name", "Parent work item", MaxNameLength, out problem)
+                    && TryCheckSplitShape(proposal, out problem);
+            case CommandTypes.RecordToolAnswer when command.Payload is RecordToolAnswerPayload answered:
+                if (answered.Status is < 100 or > 599)
+                {
+                    problem = new CheckProblem("status", "A tool answer's status is an HTTP status code.");
+                    return false;
+                }
+
+                return CheckText(answered.WorkItemName, "work-item-name", "Work item name", MaxNameLength, out problem)
+                    && CheckText(answered.Tool, "tool", "Tool", MaxNameLength, out problem)
+                    && CheckText(answered.CallKey, "call-key", "Call key", MaxIdempotencyKeyLength, out problem)
+                    && CheckText(answered.Body, "body", "Answer body", MaxPayloadChars, out problem);
             case CommandTypes.RecordArtifactIntegrityFailure when command.Payload is RecordArtifactIntegrityFailurePayload integrity:
                 if (integrity.Version < 1)
                 {
@@ -710,12 +767,230 @@ public sealed class AdmissionPipeline
             case CommandTypes.InvokeCapability:
             case CommandTypes.CompleteCapabilityInvocation:
             case CommandTypes.Allocate:
+            case CommandTypes.RecordArtifactIntegrityFailure:
+            case CommandTypes.ProposeSplit:
+            case CommandTypes.RecordToolAnswer:
                 problem = new CheckProblem("payload-type-mismatch", "Payload does not match the command type.");
                 return false;
             default:
                 problem = new CheckProblem("unknown-command-type", $"Command type '{command.Type}' is not known.");
                 return false;
         }
+    }
+
+    /// <summary>The shape of a split, before any state is read (ADR-0043 decisions 5 and 6).</summary>
+    private static bool TryCheckSplitShape(ProposeSplitPayload split, out CheckProblem problem)
+    {
+        problem = default;
+        if (split.Items is not { Count: > 0 })
+        {
+            problem = new CheckProblem("split-empty", "A split needs at least one item.");
+            return false;
+        }
+
+        var names = new HashSet<string>(StringComparer.Ordinal);
+        foreach (var item in split.Items)
+        {
+            if (!CheckText(item.Name, "split-item-name", "Split item name", MaxNameLength, out problem)
+                || !CheckText(item.Instruction, "split-item-instruction", "Split item instruction", MaxPayloadChars, out problem))
+            {
+                return false;
+            }
+
+            if (item.Name.Contains('/', StringComparison.Ordinal))
+            {
+                problem = new CheckProblem("split-item-name", "A split item's name may not contain '/'.");
+                return false;
+            }
+
+            if (SplitWorkItem.NameOf(split.ParentWorkItem, item.Name).Length > MaxNameLength)
+            {
+                problem = new CheckProblem("field-too-long", $"A split item's full name exceeds {MaxNameLength} characters.");
+                return false;
+            }
+
+            if (!names.Add(item.Name))
+            {
+                problem = new CheckProblem("split-duplicate", $"The split names '{item.Name}' twice.");
+                return false;
+            }
+        }
+
+        foreach (var item in split.Items)
+        {
+            var unknown = (item.After ?? []).FirstOrDefault(name => name == item.Name || !names.Contains(name));
+            if (unknown is not null)
+            {
+                problem = new CheckProblem("split-unknown-dependency", $"'{item.Name}' may wait only for other items of the same split, not '{unknown}'.");
+                return false;
+            }
+        }
+
+        if (SplitOrder(split.Items.Select(item => (item.Name, (IReadOnlyList<string>)(item.After ?? []))).ToArray()) is null)
+        {
+            problem = new CheckProblem("split-cycle", "The split's items wait for each other in a cycle.");
+            return false;
+        }
+
+        return true;
+    }
+
+    /// <summary>The items' names in an order where each comes after the items it waits for, or null when they form a cycle.</summary>
+    public static IReadOnlyList<string>? SplitOrder(IReadOnlyList<(string Name, IReadOnlyList<string> After)> items)
+    {
+        var order = new List<string>();
+        var placed = new HashSet<string>(StringComparer.Ordinal);
+        while (order.Count < items.Count)
+        {
+            var next = items.FirstOrDefault(item => !placed.Contains(item.Name) && item.After.All(placed.Contains));
+            if (next.Name is null)
+            {
+                return null;
+            }
+
+            order.Add(next.Name);
+            placed.Add(next.Name);
+        }
+
+        return order;
+    }
+
+    /// <summary>
+    /// State rules for a split (ADR-0043 decisions 2 and 5): the execution runs, the parent's step is open, the issuer is the
+    /// agent that step runs for, and no new name is already in use.
+    /// </summary>
+    private static bool TryCheckSplit(CommandEnvelope command, ExecutionState? visible, ProposeSplitPayload split, out CheckProblem problem)
+    {
+        problem = default;
+        if (!TryCheckRunning(command, visible, out problem))
+        {
+            return false;
+        }
+
+        var parent = visible!.Steps.FirstOrDefault(step => step.WorkItemName == split.ParentWorkItem);
+        if (parent is null || parent.Outcome is not null)
+        {
+            problem = new CheckProblem("parent-not-open", "A split needs its parent's step to be open.");
+            return false;
+        }
+
+        if (parent.Agent is null || parent.Agent != command.Issuer!.Id.Value)
+        {
+            problem = new CheckProblem("split-not-assignee", "Only the agent working on a work item may split it.");
+            return false;
+        }
+
+        var taken = split.Items.Select(item => SplitWorkItem.NameOf(split.ParentWorkItem, item.Name)).FirstOrDefault(name => NameInUse(visible, name));
+        if (taken is not null)
+        {
+            problem = new CheckProblem("split-name-taken", $"The execution already has a work item named '{taken}'.");
+            return false;
+        }
+
+        return true;
+    }
+
+    private static bool NameInUse(ExecutionState state, string name) =>
+        state.Steps.Any(step => step.WorkItemName == name)
+        || (state.SplitItems ?? []).Any(item => item.WorkItemName == name)
+        || state.Artifacts.Any(artifact => artifact.WorkItemName == name)
+        || state.ModelCalls.Any(call => call.WorkItemName == name);
+
+    /// <summary>The split size limits in this deployment's catalog (ADR-0043 decision 10).</summary>
+    private bool TryCheckSplitLimits(ProposeSplitPayload split, ExecutionState visible, out CheckProblem problem)
+    {
+        problem = default;
+        var limits = _catalog.Splits;
+        if (split.Items.Count > limits.MaxItemsPerSplit)
+        {
+            problem = new CheckProblem("split-limit", $"A split may create at most {limits.MaxItemsPerSplit} items.");
+            return false;
+        }
+
+        if ((visible.SplitItems?.Count ?? 0) + split.Items.Count > limits.MaxItemsPerExecution)
+        {
+            problem = new CheckProblem("split-limit", $"An execution may hold at most {limits.MaxItemsPerExecution} split items.");
+            return false;
+        }
+
+        return true;
+    }
+
+    /// <summary>The split's items as the kernel records them: full names, depth one below the parent, and the proposer as agent.</summary>
+    private static IReadOnlyList<SplitWorkItem> SplitItemsFor(CommandEnvelope command, ProposeSplitPayload split, ExecutionState? visible)
+    {
+        var depth = (visible?.DepthOf(split.ParentWorkItem) ?? 0) + 1;
+        return split.Items.Select(item => new SplitWorkItem(
+            SplitWorkItem.NameOf(split.ParentWorkItem, item.Name),
+            split.ParentWorkItem,
+            depth,
+            command.Issuer!.Id.Value,
+            item.Instruction,
+            (item.After ?? []).Select(name => SplitWorkItem.NameOf(split.ParentWorkItem, name)).ToArray())).ToArray();
+    }
+
+    /// <summary>
+    /// State rules for a recorded tool answer (ADR-0043 decision 9): only a built-in tool whose effect is an admitted command, for an
+    /// open step, and once per call.
+    /// </summary>
+    private static bool TryCheckToolAnswer(CommandEnvelope command, ExecutionState? visible, RecordToolAnswerPayload answer, out CheckProblem problem)
+    {
+        problem = default;
+        if (!TryCheckRunning(command, visible, out problem))
+        {
+            return false;
+        }
+
+        if (!BuiltInTools.AnswersByRecord(answer.Tool))
+        {
+            problem = new CheckProblem("tool-not-recorded", "Only built-in tools whose effect is an admitted command have their answers recorded this way.");
+            return false;
+        }
+
+        if (!visible!.Steps.Any(step => step.WorkItemName == answer.WorkItemName && step.Outcome is null))
+        {
+            problem = new CheckProblem("step-not-open", "A tool answer belongs to an open step.");
+            return false;
+        }
+
+        if (visible.CapabilityCallOf(answer.WorkItemName, answer.CallKey) is not null)
+        {
+            problem = new CheckProblem("tool-answer-exists", "This tool call already has a recorded answer.");
+            return false;
+        }
+
+        return true;
+    }
+
+    /// <summary>The common state rules: the execution exists, runs, and is at the expected revision.</summary>
+    private static bool TryCheckRunning(CommandEnvelope command, ExecutionState? visible, out CheckProblem problem)
+    {
+        problem = default;
+        if (visible is null)
+        {
+            problem = new CheckProblem("execution-missing", "Execution does not exist.");
+            return false;
+        }
+
+        if (visible.Phase != ExecutionPhase.Running)
+        {
+            problem = new CheckProblem("phase-disallows", "Execution is not running.");
+            return false;
+        }
+
+        if (command.ExpectedRevision is null)
+        {
+            problem = new CheckProblem("revision-required", "This command requires the expected revision.");
+            return false;
+        }
+
+        if (command.ExpectedRevision != visible.Revision)
+        {
+            problem = new CheckProblem("revision-mismatch", "Expected revision does not match the execution.");
+            return false;
+        }
+
+        return true;
     }
 
     private static bool CheckToolRequests(IReadOnlyList<ModelToolRequest>? requests, out CheckProblem problem)
@@ -959,6 +1234,9 @@ public sealed class AdmissionPipeline
             case CompleteExecutionPayload when command.ExpectedRevision != visible.Revision:
                 problem = new CheckProblem("revision-mismatch", "Expected revision does not match the execution.");
                 return false;
+            case CompleteExecutionPayload when (visible.SplitItems ?? []).Any(item => !visible.Steps.Any(s => s.WorkItemName == item.WorkItemName && s.Outcome is not null)):
+                problem = new CheckProblem("split-unfinished", "A split item has not completed, so the execution cannot finish (ADR-0043).");
+                return false;
             case CompleteExecutionPayload when visible.Steps.Any(s => s.Outcome is null):
                 problem = new CheckProblem("step-open", "An execution completes only after every step completes.");
                 return false;
@@ -1157,6 +1435,16 @@ public sealed class AdmissionPipeline
     private bool TryCheckReaction(CommandEnvelope command, ExecutionState? visible, out CheckProblem problem)
     {
         problem = default;
+        if (command.Payload is ProposeSplitPayload proposedSplit)
+        {
+            return TryCheckSplit(command, visible, proposedSplit, out problem);
+        }
+
+        if (command.Payload is RecordToolAnswerPayload toolAnswer)
+        {
+            return TryCheckToolAnswer(command, visible, toolAnswer, out problem);
+        }
+
         if (command.Payload is RecordArtifactIntegrityFailurePayload integrity)
         {
             return TryCheckIntegrity(command, visible, integrity, out problem);
@@ -1375,6 +1663,8 @@ public sealed class AdmissionPipeline
         CommandTypes.PostInteraction => AdmissionActions.Message,
         CommandTypes.RecordQualityVerdict => AdmissionActions.PublishArtifact,
         CommandTypes.RecordArtifactIntegrityFailure => AdmissionActions.FailExecution,
+        CommandTypes.ProposeSplit => AdmissionActions.WorkSplit,
+        CommandTypes.RecordToolAnswer => AdmissionActions.RecordStep,
         _ => type,
     };
 
