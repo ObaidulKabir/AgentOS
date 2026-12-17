@@ -18,7 +18,8 @@ public sealed record WorkStep(
     IReadOnlyList<string>? Tools = null,
     bool Gated = false,
     IReadOnlyList<ArtifactReference>? Inputs = null,
-    string? Space = null);
+    string? Space = null,
+    bool MaySplit = false);
 
 /// <summary>
 /// The command that opens the execution. Every run re-sends it with the same key, which the
@@ -50,7 +51,8 @@ public sealed record LocalRunResult(
     AdmissionResult? Rejection = null,
     bool ModelCallGaveUp = false,
     bool Infeasible = false,
-    bool IntegrityFailed = false);
+    bool IntegrityFailed = false,
+    bool SplitPending = false);
 
 /// <summary>
 /// The T0 reasoning loop for one work item. It admits a step, journals the model call before
@@ -138,7 +140,7 @@ public sealed partial class StandardLoop
                 key: "begin:step:" + executionId.Value + ":" + step.WorkItemName,
                 type: CommandTypes.BeginStep,
                 revision: state.Revision,
-                payload: new BeginStepPayload(step.WorkItemName, 1, step.Inputs),
+                payload: new BeginStepPayload(step.WorkItemName, 1, step.Inputs, step.Assignee),
                 cancellationToken).ConfigureAwait(false);
             if (!opened.Accepted || opened.State is null)
             {
@@ -158,11 +160,11 @@ public sealed partial class StandardLoop
         else
         {
             var agent = new Principal(new PrincipalId(step.Assignee), CommandOrigin.Agent);
-            var (called, response, failed) = step.Tools is { Count: > 0 } || step.Space is not null
+            var (called, response, failed) = TakesTurns(step)
                 ? await CallTurnsAsync(start, tenant, agent, issuer, executionId, correlationId, step, state, cancellationToken).ConfigureAwait(false)
                 : await CallModelAsync(start, tenant, agent, executionId, correlationId, step, state, cancellationToken).ConfigureAwait(false);
             // A gated plain draft is judged here: a pass is recorded, and a failure goes to the turn path, which reads the journal (ADR-0032).
-            if (failed is null && called is not null && response is not null && step.Gated && step.Tools is not { Count: > 0 })
+            if (failed is null && called is not null && response is not null && step.Gated && !TakesTurns(step))
             {
                 if (CitationCheck.Evaluate(response.Content, step.InputText).Passed)
                 {

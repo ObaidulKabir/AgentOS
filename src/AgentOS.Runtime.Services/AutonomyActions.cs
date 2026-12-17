@@ -1,3 +1,4 @@
+using System.Globalization;
 using AgentOS.Kernel.Admission;
 
 namespace AgentOS.Runtime.Services;
@@ -22,7 +23,9 @@ public enum VerbEnforcement
 /// One resolved rule. <see cref="Limit"/> says why a <see cref="VerbEnforcement.NotYet"/> rule cannot be installed
 /// under its key, when the key alone would widen or over-restrict it.
 /// </summary>
-public sealed record AutonomyAction(string Verb, string? Key, VerbEnforcement Enforcement, string? Limit = null);
+/// <param name="Limit">Why a rule is not enforced, when it is not.</param>
+/// <param name="Bound">A numeric bound the rule carries, such as the depth of <c>split depth &lt;= 1</c> (ADR-0043).</param>
+public sealed record AutonomyAction(string Verb, string? Key, VerbEnforcement Enforcement, string? Limit = null, int? Bound = null);
 
 /// <summary>
 /// The ADR-0037 table: the admission action key each AOL autonomy and policy verb is checked
@@ -45,7 +48,7 @@ public static class AutonomyActions
         ["tools"] = (CapabilityInvoke, VerbEnforcement.Admission),
         ["delegate"] = ("coordination.delegate", VerbEnforcement.NotYet),
         ["message"] = ("coordination.message", VerbEnforcement.NotYet),
-        ["split"] = ("work.split", VerbEnforcement.NotYet),
+        ["split"] = (AdmissionActions.WorkSplit, VerbEnforcement.Admission),
         ["allocate"] = ("resource.allocate", VerbEnforcement.Admission),
     };
 
@@ -70,6 +73,15 @@ public static class AutonomyActions
         if (verb == "message" && words.Length > 1)
         {
             return new AutonomyAction(verb, AdmissionActions.MessageTo(words[1]), VerbEnforcement.Admission);
+        }
+
+        // A split rule reads 'split depth <= N' (AOL §2); the depth is its bound. A bare 'split' carries none (ADR-0043).
+        if (verb == "split" && words.Length > 1)
+        {
+            return words.Length == 4 && words[1] == "depth" && words[2] == "<="
+                && int.TryParse(words[3], NumberStyles.None, CultureInfo.InvariantCulture, out var depth)
+                ? new AutonomyAction(verb, AdmissionActions.WorkSplit, VerbEnforcement.Admission, null, depth)
+                : new AutonomyAction(verb, AdmissionActions.WorkSplit, VerbEnforcement.NotYet, "a split rule reads 'split depth <= N'");
         }
 
         if (verb == "call" && words.Length > 1)

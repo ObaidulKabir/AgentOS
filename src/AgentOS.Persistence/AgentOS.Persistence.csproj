@@ -57,6 +57,9 @@
     <EmbeddedResource Include="..\..\db\migrations\0016_step_inputs.sql">
       <LogicalName>AgentOS.Persistence.0016_step_inputs.sql</LogicalName>
     </EmbeddedResource>
+    <EmbeddedResource Include="..\..\db\migrations\0017_work_splits.sql">
+      <LogicalName>AgentOS.Persistence.0017_work_splits.sql</LogicalName>
+    </EmbeddedResource>
   </ItemGroup>
 
 </Project>

@@ -45,7 +45,7 @@ public sealed class LocalWorkRunner
 
     public Task<LocalRunResult> RunAsync(
         TenantId tenant, Principal issuer, ExecutionId executionId, CorrelationId correlationId, WorkStep step, CancellationToken cancellationToken = default) =>
-        _loop.RunAsync(tenant, issuer, executionId, correlationId, step, cancellationToken: cancellationToken);
+        RunWithSplitsAsync(tenant, issuer, executionId, correlationId, step, null, cancellationToken);
 
     /// <summary>
     /// Runs every work item of <paramref name="plan"/> on one execution, then completes the
@@ -286,27 +286,127 @@ public sealed class LocalWorkRunner
         var offeredTools = _tools is null
             ? Array.Empty<string>()
             : (item.AgentUses ?? []).Where(name => _tools.Routes.ContainsKey(name)).ToArray();
-        var ran = await _loop.RunAsync(
-            tenant,
-            issuer,
-            executionId,
-            correlationId,
-            new WorkStep(
-                item.ApplicationName,
-                item.WorkItemName,
-                item.Assignee,
-                item.Instruction,
-                workInput.Text,
-                item.ArtifactType,
-                offering,
-                item.ReserveUsd,
-                offeredTools.Length > 0 ? offeredTools : null,
-                item.Gated,
-                workInput.Sources,
-                spaceName),
-            opening,
-            cancellationToken).ConfigureAwait(false);
+        var workStep = new WorkStep(
+            item.ApplicationName,
+            item.WorkItemName,
+            item.Assignee,
+            item.Instruction,
+            workInput.Text,
+            item.ArtifactType,
+            offering,
+            item.ReserveUsd,
+            offeredTools.Length > 0 ? offeredTools : null,
+            item.Gated,
+            workInput.Sources,
+            spaceName,
+            item.MaySplit);
+        var ran = await RunWithSplitsAsync(tenant, issuer, executionId, correlationId, workStep, opening, cancellationToken).ConfigureAwait(false);
         return await ReactAsync(tenant, issuer, executionId, correlationId, item.ApplicationName, ran, thresholdSwitches, cancellationToken).ConfigureAwait(false);
+    }
+
+    /// <summary>The most times one step may split and join before the run stops it (ADR-0043). The model's tool rounds bound it too.</summary>
+    public const int MaxSplitRounds = 5;
+
+    /// <summary>The artifact type a split item publishes: text for its parent to join, not the parent's own artifact (ADR-0043).</summary>
+    public const string SplitArtifactType = "Text";
+
+    /// <summary>
+    /// Runs one step. A step that split comes back waiting: its items run first, in dependency order, and then the step runs again to
+    /// join their outputs (ADR-0043 decisions 6 and 7). A split item may split in turn, within the depth its agent allows.
+    /// </summary>
+    private async Task<LocalRunResult> RunWithSplitsAsync(
+        TenantId tenant, Principal issuer, ExecutionId executionId, CorrelationId correlationId, WorkStep step, ExecutionStart? opening, CancellationToken cancellationToken)
+    {
+        for (var round = 0; ; round++)
+        {
+            var ran = await _loop.RunAsync(tenant, issuer, executionId, correlationId, step, opening, cancellationToken).ConfigureAwait(false);
+            if (!ran.SplitPending || ran.State is null)
+            {
+                return ran;
+            }
+
+            if (round >= MaxSplitRounds)
+            {
+                return ran with { SplitPending = false, Failure = $"'{step.WorkItemName}' split more than {MaxSplitRounds} times, so the run stopped it." };
+            }
+
+            var stopped = await RunSplitItemsAsync(tenant, issuer, executionId, correlationId, step, ran.State, opening, cancellationToken).ConfigureAwait(false);
+            if (stopped is not null)
+            {
+                return stopped;
+            }
+        }
+    }
+
+    /// <summary>Runs a step's split items in dependency order. Returns the first one that did not complete, or null when all did.</summary>
+    private async Task<LocalRunResult?> RunSplitItemsAsync(
+        TenantId tenant, Principal issuer, ExecutionId executionId, CorrelationId correlationId, WorkStep parent, ExecutionState state,
+        ExecutionStart? opening, CancellationToken cancellationToken)
+    {
+        var splits = state.SplitItemsOf(parent.WorkItemName);
+        var order = AdmissionPipeline.SplitOrder(splits.Select(item => (item.WorkItemName, item.After)).ToArray())
+            ?? throw new InvalidOperationException($"The split items of '{parent.WorkItemName}' wait for each other in a cycle.");
+        foreach (var name in order)
+        {
+            WorkStep child;
+            try
+            {
+                child = SplitStep(parent, splits.Single(item => item.WorkItemName == name), state);
+            }
+            catch (ArtifactIntegrityException integrity)
+            {
+                return await RecordIntegrityFailureAsync(tenant, issuer, executionId, correlationId, state, integrity, cancellationToken).ConfigureAwait(false);
+            }
+
+            var ran = await RunWithSplitsAsync(tenant, issuer, executionId, correlationId, child, opening, cancellationToken).ConfigureAwait(false);
+            if (!ran.Completed)
+            {
+                return ran;
+            }
+
+            state = ran.State ?? state;
+        }
+
+        return null;
+    }
+
+    /// <summary>
+    /// The step for one split item (ADR-0043 decisions 6 and 8). It reads its siblings' outputs when it waits for any, and otherwise the
+    /// parent's pinned inputs; once begun, it reads what it pinned. It runs under the proposer with the parent's offering and reserve.
+    /// Its part of the plan is the agent's own text, so it goes with the input, never into the instruction.
+    /// </summary>
+    private static WorkStep SplitStep(WorkStep parent, SplitWorkItem split, ExecutionState state)
+    {
+        IReadOnlyList<ArtifactReference> sources = state.Steps.FirstOrDefault(journal => journal.WorkItemName == split.WorkItemName)?.Inputs
+            ?? (split.After.Count > 0
+                ? split.After
+                    .Select(name => state.LatestArtifact(name) ?? throw new InvalidOperationException($"'{name}' completed without a published artifact."))
+                    .Select(artifact => new ArtifactReference(artifact.WorkItemName, artifact.Version, artifact.ContentHash))
+                    .ToArray()
+                : parent.Inputs ?? []);
+        var versions = PinnedVersions(state, sources);
+        var text = sources.Count == 0
+            ? parent.InputText
+            : string.Join("\n\n", sources.Select(reference =>
+            {
+                var artifact = versions[reference.WorkItemName];
+                ArtifactHash.Verify(artifact);
+                return artifact.Content;
+            }));
+        return new WorkStep(
+            parent.ApplicationName,
+            split.WorkItemName,
+            split.Agent,
+            parent.Instruction,
+            text + "\n\nYour part of this work item, from your own plan:\n" + split.Instruction,
+            SplitArtifactType,
+            parent.PinnedOfferingId,
+            parent.ReserveUsd,
+            parent.Tools,
+            Gated: false,
+            Inputs: sources,
+            Space: null,
+            MaySplit: parent.MaySplit);
     }
 
     /// <summary>The versions a step pinned when it began, by work item name (ADR-0041 decision 4).</summary>
@@ -436,7 +536,8 @@ public sealed record PlannedWork(
     decimal? ReserveUsd = null,
     IReadOnlyDictionary<string, string>? ProfileOfferings = null,
     IReadOnlyList<string>? AgentUses = null,
-    bool Gated = false);
+    bool Gated = false,
+    bool MaySplit = false);
 
 /// <summary>Choose each work item's offering from <paramref name="Catalog"/> instead of pinning one.</summary>
 public sealed record ModelSelection(AgentOS.Resources.OfferingCatalog Catalog, ModelNeeds Needs);

@@ -555,7 +555,6 @@ public class LocalWorkRunnerTests
                 "autonomy rule 'allow tools with effects read . *' of agent 'Summarizer' is not enforced yet: the kernel does not check effect classes yet, so a rule with an effect filter is not installed",
                 "autonomy rule 'deny delegate' of agent 'Summarizer' is not enforced yet: no admitted command is checked as 'coordination.delegate'",
                 "autonomy rule 'deny message' of agent 'Summarizer' is not enforced yet: no admitted command is checked as 'coordination.message'",
-                "autonomy rule 'allow split depth <= 1' of agent 'Summarizer' is not enforced yet: no admitted command is checked as 'work.split'",
                 "autonomy rule 'allow spend <= 2 USD per assignment' of agent 'Summarizer' is a spend limit for one agent, which is not enforced yet: only the application's money budget is",
                 "autonomy rule 'deny teleport' of agent 'Summarizer' names no known action and is ignored",
             ],
@@ -563,6 +562,8 @@ public class LocalWorkRunnerTests
         var agent = new PrincipalId("Summarizer");
         Assert.Equal(AutonomyDecision.Allow, deployment.Catalog.AutonomyFor(agent, AdmissionActions.ModelCall));
         Assert.Equal(AutonomyDecision.Allow, deployment.Catalog.AutonomyFor(agent, AdmissionActions.PublishArtifact));
+        // A split with a depth is enforced now, with its depth as the limit (ADR-0043).
+        Assert.Equal(1, deployment.Catalog.SplitDepthFor(agent));
     }
 
     [Theory]
@@ -578,7 +579,9 @@ public class LocalWorkRunnerTests
     [InlineData("fail", AdmissionActions.FailExecution, VerbEnforcement.Admission)]
     [InlineData("delegate", "coordination.delegate", VerbEnforcement.NotYet)]
     [InlineData("message Researcher", "coordination.message:Researcher", VerbEnforcement.Admission)]
-    [InlineData("split depth <= 1", "work.split", VerbEnforcement.NotYet)]
+    [InlineData("split depth <= 1", AdmissionActions.WorkSplit, VerbEnforcement.Admission)]
+    [InlineData("split", AdmissionActions.WorkSplit, VerbEnforcement.Admission)]
+    [InlineData("split depth < 1", AdmissionActions.WorkSplit, VerbEnforcement.NotYet)]
     [InlineData("allocate", "resource.allocate", VerbEnforcement.Admission)]
     [InlineData("spend <= 2 USD per assignment", null, VerbEnforcement.Budget)]
     [InlineData("teleport", null, VerbEnforcement.Unknown)]

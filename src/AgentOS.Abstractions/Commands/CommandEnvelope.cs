@@ -41,6 +41,8 @@ public static class CommandTypes
     public const string PostInteraction = "PostInteraction";
     public const string RecordQualityVerdict = "RecordQualityVerdict";
     public const string RecordArtifactIntegrityFailure = "RecordArtifactIntegrityFailure";
+    public const string ProposeSplit = "ProposeSplit";
+    public const string RecordToolAnswer = "RecordToolAnswer";
 }
 
 public static class EventTypes
@@ -66,6 +68,8 @@ public static class EventTypes
     public const string SpaceInteractionPosted = "Space.InteractionPosted";
     public const string QualityVerdictRecorded = "Quality.VerdictRecorded";
     public const string ArtifactIntegrityFailed = "Artifact.IntegrityFailed";
+    public const string WorkItemSplit = "WorkItem.Split";
+    public const string ToolAnswerRecorded = "Tool.AnswerRecorded";
 }
 
 public abstract record CommandPayload;
@@ -148,9 +152,24 @@ public sealed record RecordQualityVerdictPayload(string WorkItemName, int Draft,
 /// </summary>
 public sealed record RecordArtifactIntegrityFailurePayload(string WorkItemName, int Version, string ExpectedHash, string ObservedHash) : CommandPayload;
 
+/// <summary>One item of a proposed split (ADR-0043): its name under the parent, its part of the work, and the siblings it waits for.</summary>
+public sealed record SplitItemProposal(string Name, string Instruction, IReadOnlyList<string>? After = null);
+
+/// <summary>
+/// Proposes splitting an open work item into dependent items (ADR-0043). Only the agent working on the parent may propose it.
+/// <see cref="CallKey"/> names the tool call that proposed it, when a model did.
+/// </summary>
+public sealed record ProposeSplitPayload(string ParentWorkItem, IReadOnlyList<SplitItemProposal> Items, string? CallKey = null) : CommandPayload;
+
+/// <summary>
+/// Records the answer to a built-in tool whose effect is itself an admitted command, such as <c>split</c> (ADR-0043). The runtime
+/// issues it, so the answer is journaled with the turn like any tool answer, without a capability invocation.
+/// </summary>
+public sealed record RecordToolAnswerPayload(string WorkItemName, string Tool, string CallKey, int Status, string Body) : CommandPayload;
+
 /// <summary>Opens the one step for a work item. A later begin of the same item is rejected; recovery continues this step.</summary>
 /// <summary>Begins a step. <see cref="Inputs"/> are the versions the step pins for its whole run (ADR-0041 decision 4).</summary>
-public sealed record BeginStepPayload(string WorkItemName, int StepNumber, IReadOnlyList<ArtifactReference>? Inputs = null) : CommandPayload;
+public sealed record BeginStepPayload(string WorkItemName, int StepNumber, IReadOnlyList<ArtifactReference>? Inputs = null, string? Agent = null) : CommandPayload;
 
 /// <summary>Closes an open step after its artifact has been published.</summary>
 public sealed record CompleteStepPayload(string WorkItemName) : CommandPayload;

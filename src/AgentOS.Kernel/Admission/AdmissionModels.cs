@@ -75,7 +75,25 @@ public sealed record Grant(TenantId Tenant, PrincipalId Principal, string Action
 /// expression is not represented here: the host must not install an allow it cannot evaluate.
 /// A deny is installed even when it has a condition, because dropping it would widen the boundary.
 /// </summary>
-public sealed record AutonomyConstraint(PrincipalId Agent, string ActionKey, AutonomyVerdict Verdict);
+/// <summary>
+/// One autonomy rule for an agent. <see cref="Limit"/> is a bound the rule carries, such as the depth in
+/// <c>allow split depth &lt;= 1</c> (ADR-0043); a rule without one means what it always meant.
+/// </summary>
+public sealed record AutonomyConstraint(PrincipalId Agent, string ActionKey, AutonomyVerdict Verdict, int? Limit = null);
+
+/// <summary>How large splits may grow (ADR-0043 decision 10). Catalog values, so a deployment can change them.</summary>
+public sealed record SplitLimits(int MaxItemsPerSplit = 10, int MaxItemsPerExecution = 50)
+{
+    public static SplitLimits Default { get; } = new();
+}
+
+/// <summary>Built-in tools whose effect is itself an admitted command, so the runtime records their answers directly (ADR-0043).</summary>
+public static class BuiltInTools
+{
+    public const string Split = "split";
+
+    public static bool AnswersByRecord(string tool) => tool == Split;
+}
 
 /// <summary>
 /// One unconditional application policy rule. Rules from every policy are combined and the
@@ -137,6 +155,8 @@ public static class AdmissionActions
     public const string Allocate = "resource.allocate";
     public const string CapabilityInvoke = "capability.invoke";
     public const string DefineSpace = "space.define";
+    /// <summary>Splitting an agent's own work item (ADR-0037, ADR-0043).</summary>
+    public const string WorkSplit = "work.split";
     /// <summary>The bare action for posting an interaction: a grant to post at all (ADR-0042).</summary>
     public const string Message = "coordination.message";
 
@@ -178,7 +198,8 @@ public sealed class AdmissionCatalog
         IEnumerable<ModelCallBudgetRule>? modelCalls = null,
         IEnumerable<MoneyBudgetRule>? money = null,
         decimal? warnAt = null,
-        IEnumerable<DeclaredProfile>? profiles = null)
+        IEnumerable<DeclaredProfile>? profiles = null,
+        SplitLimits? splits = null)
     {
         ArgumentNullException.ThrowIfNull(knownPrincipals);
         ArgumentNullException.ThrowIfNull(grants);
@@ -190,7 +211,21 @@ public sealed class AdmissionCatalog
         _money = money?.ToList() ?? [];
         _warnAt = warnAt;
         _profiles = profiles?.ToHashSet() ?? [];
+        Splits = splits ?? SplitLimits.Default;
     }
+
+    /// <summary>How large splits may grow in this deployment (ADR-0043).</summary>
+    public SplitLimits Splits { get; }
+
+    /// <summary>
+    /// The deepest level an agent's splits may reach (ADR-0043 decision 4): 0 unless its autonomy allows <c>work.split</c>.
+    /// When several allow rules carry a depth, the smallest wins (ADR-0005). An allow with no depth allows nothing.
+    /// </summary>
+    public int SplitDepthFor(PrincipalId agent) =>
+        AutonomyFor(agent, AdmissionActions.WorkSplit) != AutonomyDecision.Allow
+            ? 0
+            : _autonomy.Where(rule => rule.Agent == agent && rule.ActionKey == AdmissionActions.WorkSplit && rule.Verdict == AutonomyVerdict.Allow)
+                .Select(rule => rule.Limit ?? 0).DefaultIfEmpty(0).Min();
 
     public bool IsKnown(PrincipalId principal) => _known.Contains(principal);
 

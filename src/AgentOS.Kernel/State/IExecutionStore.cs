@@ -141,6 +141,15 @@ public sealed record PostInteractionCommit(
     long ExpectedRevision,
     Interaction Interaction) : CommitRequest(Tenant, ExecutionId, Idempotency, Event);
 
+/// <summary>Records an admitted split: its items join the execution's work (ADR-0043).</summary>
+public sealed record ProposeSplitCommit(
+    TenantId Tenant,
+    ExecutionId ExecutionId,
+    IdempotencyRecord Idempotency,
+    PendingEvent Event,
+    long ExpectedRevision,
+    IReadOnlyList<SplitWorkItem> Items) : CommitRequest(Tenant, ExecutionId, Idempotency, Event);
+
 /// <summary>Records a failed integrity read (ADR-0041). Only the event is appended; the revision advances and nothing else changes.</summary>
 public sealed record RecordArtifactIntegrityFailureCommit(
     TenantId Tenant,
