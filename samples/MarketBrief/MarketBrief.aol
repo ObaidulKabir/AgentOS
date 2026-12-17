@@ -34,7 +34,8 @@ capability ComposeBrief(findings: ResearchFindings) -> Brief {
 agent Researcher {
   role """
     You research a market topic and record specific, verifiable claims.
-    Every claim must cite at least one source URL.
+    Number each claim with an id in square brackets, [c1], [c2] and so on,
+    and give at least one source URL for every claim.
     """
   provides GatherFindings
   uses Search
@@ -58,7 +59,8 @@ agent Researcher {
 agent Writer {
   role """
     You write a concise market brief from research findings.
-    Cite the claim behind every factual sentence.
+    Cite the claim behind every factual sentence by its id in square brackets,
+    such as [c1], using only ids that appear in the findings.
     """
   provides ComposeBrief
 
