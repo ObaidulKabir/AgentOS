@@ -88,6 +88,7 @@ What becomes easier, what becomes harder, and what follow-up work it creates.
 | [0042](0042-shared-directed-space-and-conversation.md) | A directed space is an execution-scoped record of interactions, posted as admitted commands; message rights come from autonomy and membership | DM §6.1 to §6.3, AOL §4, Runtime §6.4 | Accepted, built in part |
 | [0043](0043-agent-proposed-work-splits.md) | An agent may split its own open work item into dependent items under `work.split`, limited by the depth in its autonomy; the parent joins their outputs | DM §4.3, §5.2, AOL §2, Runtime §4.4 | Accepted, built |
 | [0044](0044-running-a-contracts-criteria.md) | The quality engine runs a contract's criteria as its own principal: built-in deterministic evaluators bound by the deployment, and calibrated model evaluators at L2 | RQ §8 to §10, §17; Runtime §6.3, §8.6 | Accepted, built |
+| [0045](0045-aopkg-package-format.md) | An .aopkg is a deterministic archive of the canonical CSM, its sources and a lock of content hashes; a host checks it, then runs it from the CSM | Charter §7.2, DM §2.5, §3.2, AOL §3.1, §11.1 | Proposed |
 
 ### Deliberately not locked
 
