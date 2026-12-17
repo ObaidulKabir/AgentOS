@@ -1,6 +1,7 @@
 using AgentOS.Resources;
 using AgentOS.Abstractions;
 using AgentOS.Agent;
+using AgentOS.Compiler.Packaging;
 using AgentOS.Gateways.Inference;
 using AgentOS.Kernel.Admission;
 using AgentOS.Kernel.State;
@@ -29,11 +30,15 @@ public static class Cli
 
         Usage:
           aos check <file.aol>              Parse and check a module; print diagnostics.
-          aos build <file.aol> [-o <path>]   Check, then lower to the CSM and print its
-                                             canonical JSON (to <path> if given, else stdout).
+          aos build <file.aol> [-o <path>] [--version <semver>] [--csm]
+                                             Check, lower and package the module as <module>.aopkg
+                                             (or <path>): its canonical CSM, its source and a lock
+                                             of their content hashes. --version sets the package's
+                                             version (default 0.0.0-dev). --csm prints the canonical
+                                             CSM JSON instead (to <path> if given, else stdout).
           aos fmt <file.aol> [-o <path>]     Print the canonical form of a module (parse-only).
           aos test <file.aol>                Check, then run the module's 'test' declarations.
-          aos run --local <file.aol> (--offering <id> | --offerings <file>) --input <text> (--recording <file> | --turns <file> | --providers <file>) [--tools <file>] [--quality <file>] [--execution <id>] [--profile-offering Agent.profile=<id>]
+          aos run --local (<file.aol> | <file.aopkg>) (--offering <id> | --offerings <file>) --input <text> (--recording <file> | --turns <file> | --providers <file>) [--tools <file>] [--quality <file>] [--execution <id>] [--profile-offering Agent.profile=<id>]
                                          Run the first achievement objective's work items with one
                                          pinned offering (independent items run concurrently),
                                          complete the execution, then print the admitted events.
@@ -46,7 +51,9 @@ public static class Cli
                                          modelId and apiKeyEnv (the environment variable holding
                                          the key). The same --execution resumes that execution with
                                          the input it was started with. Set AGENTOS_POSTGRES to keep
-                                         the execution after the process exits.
+                                         the execution after the process exits. A .aopkg is checked
+                                         against its lock and run from its CSM; an altered package
+                                         is refused before anything runs.
           aos --help                        Show this message.
 
         Not yet implemented: publish, deploy, explain.
@@ -99,6 +106,8 @@ public static class Cli
     private static int RunBuild(string[] args, TextWriter stdout, TextWriter stderr)
     {
         string? outputPath = null;
+        string? version = null;
+        var csmOnly = false;
         var positional = new List<string>();
         for (int i = 0; i < args.Length; i++)
         {
@@ -107,7 +116,24 @@ public static class Cli
                 if (i + 1 >= args.Length) { stderr.WriteLine("aos: -o needs a path"); return 2; }
                 outputPath = args[++i];
             }
+            else if (args[i] == "--version")
+            {
+                if (i + 1 >= args.Length || !PackageLayout.IsVersion(args[i + 1]))
+                {
+                    stderr.WriteLine("aos: --version needs a semantic version, such as 1.2.0 or 0.1.0-beta.1");
+                    return 2;
+                }
+
+                version = args[++i];
+            }
+            else if (args[i] == "--csm") csmOnly = true;
             else positional.Add(args[i]);
+        }
+
+        if (csmOnly && version is not null)
+        {
+            stderr.WriteLine("aos: --version sets a package's version, and --csm writes no package");
+            return 2;
         }
 
         if (!TryReadSourceFile(positional.ToArray(), stderr, out var path, out var source))
@@ -122,17 +148,36 @@ public static class Cli
         }
 
         var compiled = Lowering.Lower(module!, binder!);
-        var json = CanonicalJson.Serialize(compiled);
+        if (csmOnly)
+        {
+            var json = CanonicalJson.Serialize(compiled);
+            if (outputPath is null)
+            {
+                stdout.WriteLine(json);
+            }
+            else
+            {
+                File.WriteAllText(outputPath, json);
+                stderr.WriteLine($"aos: wrote {compiled.Nodes.Count} node(s) to {outputPath}");
+            }
 
-        if (outputPath is null)
-        {
-            stdout.WriteLine(json);
+            return 0;
         }
-        else
+
+        BuiltPackage package;
+        try
         {
-            File.WriteAllText(outputPath, json);
-            stderr.WriteLine($"aos: wrote {compiled.Nodes.Count} node(s) to {outputPath}");
+            package = ApplicationPackage.Build(module!, compiled, source!, version ?? PackageLayout.DefaultVersion);
         }
+        catch (PackageBuildException ex)
+        {
+            stderr.WriteLine($"aos: build failed — {ex.Message}");
+            return 1;
+        }
+
+        var target = outputPath ?? compiled.ModuleName + ".aopkg";
+        File.WriteAllBytes(target, package.Bytes);
+        stderr.WriteLine($"aos: wrote {target}: {package.Manifest.Name} {package.Manifest.Version}, package {package.Identity}");
         return 0;
     }
 
@@ -370,7 +415,6 @@ public static class Cli
             }
         }
 
-        var source = File.ReadAllText(file);
         var host = new Principal(new PrincipalId("aos-local"), CommandOrigin.System);
         QualitySetup? quality = null;
         if (qualityPath is not null)
@@ -386,7 +430,30 @@ public static class Cli
             }
         }
 
-        var compilation = Deployment.Compile(source, new TenantId("local"), host, callers: [], quality);
+        DeploymentCompilation compilation;
+        if (file.EndsWith(".aopkg", StringComparison.OrdinalIgnoreCase))
+        {
+            // A package is checked before anything in it is trusted, then run from its CSM, never from its sources (ADR-0045).
+            ApplicationPackage package;
+            try
+            {
+                await using var stream = File.OpenRead(file);
+                package = ApplicationPackage.Open(stream);
+            }
+            catch (PackageRefusedException ex)
+            {
+                stderr.WriteLine($"aos: {file}: package refused — {ex.Message}");
+                return 1;
+            }
+
+            stderr.WriteLine($"aos: running {package.Manifest.Name} {package.Manifest.Version}, package {package.Identity}");
+            compilation = Deployment.FromCompiled(package.Module, new TenantId("local"), host, callers: [], quality);
+        }
+        else
+        {
+            compilation = Deployment.Compile(File.ReadAllText(file), new TenantId("local"), host, callers: [], quality);
+        }
+
         if (compilation.Diagnostics.Diagnostics.Count > 0)
         {
             PrintDiagnostics(compilation.Diagnostics, file, stderr);

@@ -2,7 +2,7 @@
 
 | Field | Value |
 |---|---|
-| Status | Proposed (2026-12-17). Not built |
+| Status | Accepted (2026-12-17). Built; see Built below |
 | Date | 2026-12-17 |
 | Affects | Charter §7.2 (application packaging); Domain Model §2.5 (pinned references), §3.2 (ApplicationVersion); AOL §3.1 (packages and `package.lock`), §11.1 stage 7 (Package), Q11 (signing); CLI `aos build`, `aos run`; MVP Definition of Done item 1 |
 | Builds on | [ADR-0002](0002-immutable-definitions-and-version-pinning.md) (immutable definitions, pinned versions), [ADR-0011](0011-canonical-specification-model.md) (canonical CSM serialization), [ADR-0017](0017-ports-and-postgresql-first-mvp.md) (ports) |
@@ -48,6 +48,36 @@ Today `aos build` writes the canonical CSM as JSON and nothing else. Five facts 
 - The CSM gains a reader and a schema version. A change to the CSM's shape now means a new schema version, which the reader can refuse or migrate.
 - A package is checked on every open, so a host refuses one that changed after it was built.
 - Signing, a registry and extension binaries extend the format later without changing its layout.
+
+## Decisions taken on acceptance
+
+The proposed answers to the open questions were accepted: `aos build` writes a package by default, with `--csm` for the CSM alone; the version comes from `aos build --version`, defaulting to `0.0.0-dev`; a host runs the package from its CSM through a new reader; and the sources are packaged for provenance and formatting, never for running.
+
+## Decided while building
+
+1. **The lock names its own format**, `aopkg/1`, so a later layout, with signatures or dependencies, can be refused or migrated.
+2. **Entries are stored without compression, by AgentOS's own ZIP writer.** The framework's writer records the operating system that wrote the archive, so the same package would differ between Windows and Linux. Any ZIP tool reads the package, and a host accepts one repacked by another tool, because the lock pins what the entries hold, not the archive's bytes.
+3. **The packaged source has LF line endings**, so a Windows checkout and a Linux checkout give the same package. The CSM is the same either way.
+4. **The compiler is version `0.1.0` and reads edition `2027`**, the AOL spec's edition. Both are constants in `AgentOS.Compiler`.
+5. **The CSM reader is strict.** It refuses an unknown node kind or field, a missing field, two nodes with one id, and text that does not serialize back to itself. The last check is what keeps the reader and the serializer in step.
+6. **A host checks what it can honor.** It refuses a lock that pins package dependencies or resolves an import other than from its environment, since it can do neither yet. It records the compiler's version but does not check it: the CSM schema is the compatibility contract.
+7. **`aos build` writes `<module>.aopkg` in the current folder**, and refuses a module that declares no application, since its package would have nothing to run.
+8. **Limits.** A package has at most 64 entries and each entry at most 16 MiB, counted as the entry is read, not as the archive declares it.
+
+## Built
+
+- **Language.** `CsmSchema.Version` is `csm/1`. `CsmReader` reads canonical CSM back into a compiled module, the inverse of the canonical serializer.
+- **Compiler.** `AgentOS.Compiler` replaces its placeholder. `ApplicationPackage.Build` writes the manifest, the lock, the CSM and the source as a deterministic archive. `ApplicationPackage.Open` checks a package against its lock, then reads its application from the CSM. A refusal names the entry and the reason.
+- **Deployment.** `Deployment.FromCompiled` deploys a module that is already lowered, with the same checks against its environment as a module compiled from source.
+- **CLI.** `aos build` writes a package and prints its identity; `--version` sets its version, and `--csm` keeps the old output. `aos run --local` takes a `.aopkg`, prints the package it runs, and refuses an altered one before anything runs.
+- **Tests.** Language: every node kind reads back to the same canonical text, and text that is not canonical `csm/1` is refused with the reason. Compiler: building Market Brief pins every entry, the compiler, the schema and its import (AC-1); the same sources give the same bytes, whatever the line endings; a package repacked by another ZIP tool still opens; ten kinds of alteration and a changed byte are refused with the entry and the reason (AC-3). CLI: Market Brief's package runs the same plan, with the same events, as its source, from a folder without the sources (AC-2); an altered package is refused before an execution exists (AC-3).
+
+## Not built
+
+- Parsing `package.aol`, and packages of more than one module.
+- Package dependencies and a registry, signing (AOL Q11), and extension binaries.
+- Recording on the execution which package it ran.
+- Hosting a package in the API server, which still loads an `.aol` file from `AGENTOS_APP`.
 
 ## Open questions for review
 
