@@ -148,6 +148,68 @@ public class ToolFilesTests
         Assert.Equal(["Search"], offered.Tools.Select(tool => tool.Name).ToArray());
     }
 
+    [Theory]
+    [InlineData("""{"command":"npx","args":["-y","files-server"]}""")]
+    [InlineData("""{"transport":"stdio","command":"files-server"}""")]
+    public void AStdioMcpServerIsRefusedWhenTheFileLoads(string server)
+    {
+        var file = """{"tools":{"Files":{"effect":"read.internal","mcp":""" + server + "}}}";
+
+        var refused = Assert.Throws<ToolFileException>(() => ToolFiles.ParseTools(file, _ => null));
+
+        Assert.Contains("tool 'Files' names a stdio MCP server", refused.Message, StringComparison.Ordinal);
+        Assert.Contains("ADR-0040", refused.Message, StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public void AnMcpToolWithoutAnEndpointNamesTheDecision()
+    {
+        var refused = Assert.Throws<ToolFileException>(() =>
+            ToolFiles.ParseTools("""{"tools":{"Files":{"effect":"read.internal","mcp":{"tool":"read"}}}}""", _ => null));
+
+        Assert.Contains("needs \"mcp.endpoint\"", refused.Message, StringComparison.Ordinal);
+        Assert.Contains("ADR-0040", refused.Message, StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public async Task OnlyTheToolsTheFileNamesAreOfferedFromAnMcpServer()
+    {
+        // The model's tool list is built from the file. The server is never asked what it lists, so a tool it lists but the
+        // file does not name cannot reach the model.
+        var server = new CountingSearch();
+        var tools = ToolFiles.ParseTools(
+            """{"tools":{"Lookup":{"description":"Looks a term up.","effect":"read.external","mcp":{"endpoint":"https://mcp.example.test/mcp","tool":"lookup"}}}}""",
+            _ => null,
+            new HttpClient(server));
+        var gateway = new ScriptedTurnGateway(new Dictionary<string, IEnumerable<TurnResponse>>
+        {
+            ["compose"] = [new TurnResponse(string.Empty, "A brief that needed no lookup.", [])],
+        });
+        var researcher = new PrincipalId("Researcher");
+        var runtime = new Principal(new PrincipalId("runtime"), CommandOrigin.System);
+        var tenant = new TenantId("acme");
+        var catalog = new AdmissionCatalog(
+            [runtime.Id, researcher],
+            [
+                new Grant(tenant, runtime.Id, AdmissionActions.StartExecution),
+                new Grant(tenant, runtime.Id, AdmissionActions.RecordStep),
+                new Grant(tenant, researcher, AdmissionActions.ModelCall),
+                new Grant(tenant, researcher, AdmissionActions.PublishArtifact),
+            ],
+            [
+                new AutonomyConstraint(researcher, AdmissionActions.ModelCall, AutonomyVerdict.Allow),
+                new AutonomyConstraint(researcher, AdmissionActions.PublishArtifact, AutonomyVerdict.Allow),
+            ]);
+        var loop = new StandardLoop(new AdmissionPipeline(new InMemoryExecutionStore(), catalog), gateway, tools: tools);
+        var step = new WorkStep("MarketBrief", "compose", researcher.Value, "Write a brief.", "EU payments", "Brief", "pinned-1", Tools: ["Lookup"]);
+
+        var result = await loop.RunAsync(tenant, runtime, new ExecutionId("exec-mcp-offer"), new CorrelationId("corr"), step);
+
+        Assert.True(result.Completed, result.Failure);
+        Assert.Equal(["Lookup"], Assert.Single(gateway.Requests).Tools.Select(tool => tool.Name).ToArray());
+        Assert.Equal(0, server.Calls);
+    }
+
     private static string MarketBriefPath()
     {
         var dir = AppContext.BaseDirectory;

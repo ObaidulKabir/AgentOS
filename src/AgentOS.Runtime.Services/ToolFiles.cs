@@ -42,8 +42,16 @@ public static class ToolFiles
             {
                 if (entry["mcp"] is JsonObject server)
                 {
-                    // An MCP tool (ADR-0040): the server's endpoint and the tool's name on that server.
-                    var endpoint = Text(server, "endpoint") ?? throw new ToolFileException($"tool '{name}' needs \"mcp.endpoint\"");
+                    // An MCP tool (ADR-0040): the server's endpoint and the tool's name on that server. Only Streamable HTTP is
+                    // reached; a stdio server would start a local program, which waits for its own decision.
+                    if (server["command"] is not null || server["args"] is not null
+                        || (Text(server, "transport") is { } transport && transport is not ("http" or "streamable-http")))
+                    {
+                        throw new ToolFileException($"tool '{name}' names a stdio MCP server; only Streamable HTTP endpoints are supported (ADR-0040)");
+                    }
+
+                    var endpoint = Text(server, "endpoint") ?? throw new ToolFileException(
+                        $"tool '{name}' needs \"mcp.endpoint\", the server's Streamable HTTP address; stdio servers are not supported (ADR-0040)");
                     var serverTool = Text(server, "tool") ?? name;
                     mcpBindings[name] = new McpToolBinding(name, effect, new Uri(endpoint), serverTool);
                 }
