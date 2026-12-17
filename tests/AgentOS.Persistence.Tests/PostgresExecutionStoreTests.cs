@@ -1,3 +1,4 @@
+using AgentOS.Kernel.Access;
 using AgentOS.Abstractions;
 using AgentOS.Agent;
 using AgentOS.Gateways.Inference;
@@ -21,6 +22,45 @@ public class PostgresExecutionStoreTests : IAsyncLifetime
     public Task InitializeAsync() => PostgresExecutionStore.RecreateSchemaAsync(ConnectionString);
 
     public Task DisposeAsync() => Task.CompletedTask;
+
+    [Fact]
+    public async Task TheAccessRegistryIsStillThereAfterTheStoreIsReopened()
+    {
+        var now = new DateTimeOffset(2026, 12, 17, 12, 0, 0, TimeSpan.Zero);
+        var expires = new DateTimeOffset(2027, 6, 30, 12, 0, 0, TimeSpan.FromHours(2));
+        var admin = new PrincipalId("corp:admin");
+        var crm = new PrincipalId("corp:crm");
+        var records = new AccessRecords(
+            [new AccessTenant(Acme, ["corp", "partner"])],
+            [new AccessPrincipal(Acme, admin, PrincipalKind.Human), new AccessPrincipal(Acme, crm, PrincipalKind.Service)],
+            [
+                new Grant(Acme, admin, AccessActions.Grant),
+                new Grant(Acme, admin, AdmissionActions.StartExecution, ResourcePattern.Application("MarketBrief"), expires.AddDays(1)),
+                new Grant(Acme, crm, AdmissionActions.StartExecution, ResourcePattern.Application("MarketBrief"), expires, admin),
+            ],
+            [new RoleBinding(Acme, "MarketBrief", "editor", [admin], ["editors"])]);
+        await using (var store = await PostgresAccessStore.OpenAsync(ConnectionString))
+        {
+            var registry = await AccessRegistry.OpenAsync(store);
+            await registry.ApplyAsync(records, now);
+            await registry.ApplyAsync(records, now);
+        }
+
+        await using var reopened = await PostgresAccessStore.OpenAsync(ConnectionString);
+        var loaded = await reopened.LoadAsync();
+
+        Assert.Equal(["corp", "partner"], Assert.Single(loaded.Tenants).Issuers);
+        Assert.Equal(PrincipalKind.Service, loaded.Principals.Single(principal => principal.Id == crm).Kind);
+        Assert.Equal(3, loaded.Grants.Count);
+        var given = loaded.Grants.Single(grant => grant.Principal == crm);
+        Assert.Equal(expires, given.Expires);
+        Assert.Equal(admin, given.Grantor);
+        Assert.Equal(ResourcePattern.Application("MarketBrief"), given.Resource);
+        Assert.Null(loaded.Grants.Single(grant => grant.Action == AccessActions.Grant).Expires);
+        var role = Assert.Single(loaded.Roles);
+        Assert.Equal([admin], role.Principals);
+        Assert.Equal(["editors"], role.Groups);
+    }
 
     [Fact]
     public async Task OpenReadsADatabaseThatAlreadyHasTheSchema()

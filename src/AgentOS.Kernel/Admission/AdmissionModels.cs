@@ -1,6 +1,8 @@
 using AgentOS.Abstractions;
 using AgentOS.Kernel.State;
 
+using AgentOS.Kernel.Access;
+
 namespace AgentOS.Kernel.Admission;
 
 /// <summary>
@@ -64,11 +66,61 @@ public sealed record AdmissionResult(
 }
 
 /// <summary>
-/// Who may issue which action in which tenant. Grants are not inferred from being a known
-/// principal. Agent-origin commands are also checked against <see cref="AutonomyConstraint"/>
-/// rules. Policy and budget are still deferred.
+/// Who may issue which action in which tenant, on which resources, until when, and on whose authority (Domain Model §11.3,
+/// ADR-0005, ADR-0046). Grants are never inferred from being a known principal. <see cref="Resource"/> is a
+/// <see cref="ResourcePattern"/>; a grant with no expiry does not expire, and one with no grantor was installed by the host
+/// or its bootstrap file. Conditions are not represented: a grant that has them is refused when it is loaded.
 /// </summary>
-public sealed record Grant(TenantId Tenant, PrincipalId Principal, string Action);
+public sealed record Grant(
+    TenantId Tenant, PrincipalId Principal, string Action, string Resource = ResourcePattern.Any, DateTimeOffset? Expires = null,
+    PrincipalId? Grantor = null)
+{
+    /// <summary>Whether the grant holds at <paramref name="now"/> for a request that names any of <paramref name="resources"/>.</summary>
+    public bool Permits(IReadOnlyCollection<string> resources, DateTimeOffset now) =>
+        (Expires is null || now < Expires) && resources.Any(resource => ResourcePattern.Matches(Resource, resource));
+}
+
+/// <summary>
+/// The resources a grant can name (ADR-0046): <c>*</c> for all, a kind such as <c>execution:*</c>, or one resource such as
+/// <c>application:MarketBrief</c>. A start names its application and its execution; every other command names its execution,
+/// because admission decides permission before it reads the execution (ADR-0004); a read names both.
+/// </summary>
+public static class ResourcePattern
+{
+    public const string Any = "*";
+
+    public static string Application(string name) => "application:" + name;
+
+    public static string Execution(string id) => "execution:" + id;
+
+    /// <summary><c>*</c>, <c>kind:*</c> or <c>kind:name</c>, where a kind is lowercase letters and a name has no <c>*</c>.</summary>
+    public static bool IsValid(string pattern)
+    {
+        if (pattern == Any)
+        {
+            return true;
+        }
+
+        var colon = pattern.IndexOf(':', StringComparison.Ordinal);
+        if (colon <= 0 || colon == pattern.Length - 1 || !pattern[..colon].All(char.IsAsciiLetterLower))
+        {
+            return false;
+        }
+
+        var name = pattern[(colon + 1)..];
+        return name == Any || !name.Contains('*', StringComparison.Ordinal);
+    }
+
+    /// <summary>Whether <paramref name="pattern"/> names <paramref name="resource"/>.</summary>
+    public static bool Matches(string pattern, string resource) =>
+        pattern == Any
+        || pattern == resource
+        || (pattern.EndsWith(":*", StringComparison.Ordinal) && resource.StartsWith(pattern[..^1], StringComparison.Ordinal));
+
+    /// <summary>Whether every resource <paramref name="inner"/> names is also named by <paramref name="outer"/>.</summary>
+    public static bool Covers(string outer, string inner) =>
+        outer == Any || (inner != Any && Matches(outer, inner));
+}
 
 /// <summary>
 /// One unconditional autonomy rule for an agent. An allow that depends on a <c>where</c>
@@ -144,6 +196,9 @@ public enum AutonomyVerdict
 public static class AdmissionActions
 {
     public const string StartExecution = "execution.start";
+
+    /// <summary>Reading an execution, its events and its event stream. Not a command: the API checks it (ADR-0046).</summary>
+    public const string ReadExecution = "execution.read";
     public const string CancelExecution = "execution.cancel";
     public const string PublishArtifact = "artifact.publish";
     public const string ModelCall = "model.call";
@@ -191,6 +246,7 @@ public sealed class AdmissionCatalog
     private readonly List<MoneyBudgetRule> _money;
     private readonly decimal? _warnAt;
     private readonly HashSet<DeclaredProfile> _profiles;
+    private readonly AccessRegistry? _access;
 
     public AdmissionCatalog(
         IEnumerable<PrincipalId> knownPrincipals,
@@ -201,7 +257,8 @@ public sealed class AdmissionCatalog
         IEnumerable<MoneyBudgetRule>? money = null,
         decimal? warnAt = null,
         IEnumerable<DeclaredProfile>? profiles = null,
-        SplitLimits? splits = null)
+        SplitLimits? splits = null,
+        AccessRegistry? access = null)
     {
         ArgumentNullException.ThrowIfNull(knownPrincipals);
         ArgumentNullException.ThrowIfNull(grants);
@@ -214,7 +271,12 @@ public sealed class AdmissionCatalog
         _warnAt = warnAt;
         _profiles = profiles?.ToHashSet() ?? [];
         Splits = splits ?? SplitLimits.Default;
+        _access = access;
     }
+
+    /// <summary>This catalog, with callers registered in <paramref name="access"/> known and granted as it says (ADR-0046).</summary>
+    public AdmissionCatalog WithAccess(AccessRegistry access) =>
+        new(_known, _grants, _autonomy, _policies, _modelCalls, _money, _warnAt, _profiles, Splits, access ?? throw new ArgumentNullException(nameof(access)));
 
     /// <summary>How large splits may grow in this deployment (ADR-0043).</summary>
     public SplitLimits Splits { get; }
@@ -229,10 +291,14 @@ public sealed class AdmissionCatalog
             : _autonomy.Where(rule => rule.Agent == agent && rule.ActionKey == AdmissionActions.WorkSplit && rule.Verdict == AutonomyVerdict.Allow)
                 .Select(rule => rule.Limit ?? 0).DefaultIfEmpty(0).Min();
 
-    public bool IsKnown(PrincipalId principal) => _known.Contains(principal);
+    /// <summary>A principal the deployment declared, or one registered in the tenant (ADR-0046).</summary>
+    public bool IsKnown(TenantId tenant, PrincipalId principal) =>
+        _known.Contains(principal) || _access?.Principal(tenant, principal) is not null;
 
-    public bool HasGrant(TenantId tenant, PrincipalId principal, string action) =>
-        _grants.Contains(new Grant(tenant, principal, action));
+    /// <summary>Whether a grant of <paramref name="action"/> holds at <paramref name="now"/> for any of the resources a request names.</summary>
+    public bool HasGrant(TenantId tenant, PrincipalId principal, string action, IReadOnlyCollection<string> resources, DateTimeOffset now) =>
+        _grants.Concat(_access?.GrantsOf(tenant, principal) ?? [])
+            .Any(grant => grant.Tenant == tenant && grant.Principal == principal && grant.Action == action && grant.Permits(resources, now));
 
     /// <summary>Deny wins. An agent with no matching allow is denied.</summary>
     public AutonomyDecision AutonomyFor(PrincipalId agent, string actionKey)

@@ -1,6 +1,8 @@
 using AgentOS.Abstractions;
 using AgentOS.Api;
 using AgentOS.Gateways.Inference;
+using System.Net;
+using AgentOS.Kernel.Access;
 using AgentOS.Kernel.Admission;
 using AgentOS.Kernel.State;
 using AgentOS.Persistence;
@@ -9,17 +11,88 @@ using AgentOS.Runtime.Services;
 // AGENTOS_APP names an .aol file to host; its started executions then run here under its
 // governance, with every model call for AGENTOS_OFFERING answered from AGENTOS_RECORDING, or
 // sent to the OpenAI-compatible provider AGENTOS_PROVIDERS names for it.
+//
+// Callers (ADR-0046): they present bearer tokens from the OpenID Connect issuers the AGENTOS_ISSUERS file names, and must be
+// registered in the access registry, which the AGENTOS_ACCESS file seeds when the host starts. AGENTOS_AUTH=local-headers
+// instead trusts the tenant and principal headers, on this machine only. A hosted application is deployed in the tenant
+// AGENTOS_TENANT names (default "local"). AGENTOS_TRUSTED_PROXIES lists the proxies whose forwarded headers are believed.
 var connectionString = Environment.GetEnvironmentVariable("AGENTOS_POSTGRES");
 IExecutionStore store = string.IsNullOrWhiteSpace(connectionString)
     ? new InMemoryExecutionStore()
     : await PostgresExecutionStore.OpenAsync(connectionString);
+IAccessStore accessStore = string.IsNullOrWhiteSpace(connectionString)
+    ? new InMemoryAccessStore()
+    : await PostgresAccessStore.OpenAsync(connectionString);
+var registry = await AccessRegistry.OpenAsync(accessStore);
+
+var accessPath = Environment.GetEnvironmentVariable("AGENTOS_ACCESS");
+if (!string.IsNullOrWhiteSpace(accessPath))
+{
+    try
+    {
+        await registry.ApplyAsync(AccessFile.Parse(await File.ReadAllTextAsync(accessPath)), DateTimeOffset.UtcNow);
+    }
+    catch (Exception ex) when (ex is AccessFileException or AccessRecordsException)
+    {
+        Console.Error.WriteLine($"{accessPath}: {ex.Message}");
+        return 2;
+    }
+}
+
+ApiAccess access;
+switch (Environment.GetEnvironmentVariable("AGENTOS_AUTH"))
+{
+    case "local-headers":
+        Console.Error.WriteLine("warning: AGENTOS_AUTH=local-headers trusts the tenant and principal headers; it serves this machine only and never belongs in a deployment");
+        access = ApiAccess.LocalHeaders();
+        break;
+    case null or "" or "tokens":
+        IReadOnlyList<TokenIssuer> issuers = [];
+        var issuersPath = Environment.GetEnvironmentVariable("AGENTOS_ISSUERS");
+        if (string.IsNullOrWhiteSpace(issuersPath))
+        {
+            Console.Error.WriteLine("warning: AGENTOS_ISSUERS names no issuers file, so no token is accepted and every request is refused");
+        }
+        else
+        {
+            try
+            {
+                issuers = TokenIssuerFile.Parse(await File.ReadAllTextAsync(issuersPath));
+            }
+            catch (TokenIssuerException ex)
+            {
+                Console.Error.WriteLine($"{issuersPath}: {ex.Message}");
+                return 2;
+            }
+        }
+
+        access = ApiAccess.Tokens(new TokenAuthenticator(issuers), registry);
+        break;
+    case var other:
+        Console.Error.WriteLine($"AGENTOS_AUTH is '{other}'; it is either unset, for tokens, or local-headers.");
+        return 2;
+}
+
+var proxies = new List<IPAddress>();
+foreach (var proxy in (Environment.GetEnvironmentVariable("AGENTOS_TRUSTED_PROXIES") ?? "").Split(',', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries))
+{
+    if (!IPAddress.TryParse(proxy, out var address))
+    {
+        Console.Error.WriteLine($"AGENTOS_TRUSTED_PROXIES has '{proxy}', which is not an IP address.");
+        return 2;
+    }
+
+    proxies.Add(address);
+}
+
+var hostTenant = new TenantId(Environment.GetEnvironmentVariable("AGENTOS_TENANT") is { Length: > 0 } named ? named : ExecutionApi.LocalTenant.Value);
 
 HostedApplication? application = null;
 AdmissionCatalog catalog;
 var appPath = Environment.GetEnvironmentVariable("AGENTOS_APP");
 if (string.IsNullOrWhiteSpace(appPath))
 {
-    catalog = ExecutionApi.LocalCatalog();
+    catalog = ExecutionApi.LocalCatalog().WithAccess(registry);
 }
 else
 {
@@ -78,9 +151,10 @@ else
 
     var compilation = Deployment.Compile(
         await File.ReadAllTextAsync(appPath),
-        ExecutionApi.LocalTenant,
+        hostTenant,
         new Principal(new PrincipalId("aos-host"), CommandOrigin.System),
-        callers: [ExecutionApi.LocalCaller]);
+        callers: access.IsLocalHeaders ? [ExecutionApi.LocalCaller] : [],
+        boundRoles: name => registry.BoundRoles(hostTenant, name));
     foreach (var diagnostic in compilation.Diagnostics.Diagnostics)
         Console.Error.WriteLine($"{appPath}({diagnostic.Span.Line},{diagnostic.Span.Column}): {diagnostic.Severity} {diagnostic.Code}: {diagnostic.Message}");
     if (compilation.Deployment is not { } deployment)
@@ -91,15 +165,27 @@ else
 
     foreach (var warning in deployment.Warnings)
         Console.Error.WriteLine($"warning: {warning}");
-    catalog = deployment.Catalog;
+    catalog = deployment.Catalog.WithAccess(registry);
     application = new HostedApplication(
         deployment, gateway, offering ?? "",
         Selection: offerings is null ? null : new ModelSelection(offerings, deployment.Models!));
 }
 
 var pipeline = new AdmissionPipeline(store, catalog);
-var app = ExecutionApi.Create(store, pipeline, args, application: application);
+WebApplication app;
+try
+{
+    app = ExecutionApi.Create(store, pipeline, access, args, application: application, trustedProxies: proxies);
+}
+catch (InvalidOperationException ex)
+{
+    Console.Error.WriteLine($"cannot start: {ex.Message}");
+    return 2;
+}
+
 if (store is IDisposable disposable)
     app.Lifetime.ApplicationStopped.Register(disposable.Dispose);
+if (accessStore is IDisposable disposableAccess)
+    app.Lifetime.ApplicationStopped.Register(disposableAccess.Dispose);
 await app.RunAsync();
 return 0;
