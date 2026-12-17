@@ -10,6 +10,7 @@
     <ProjectReference Include="..\AgentOS.Abstractions\AgentOS.Abstractions.csproj" />
     <ProjectReference Include="..\AgentOS.Gateways\AgentOS.Gateways.csproj" />
     <ProjectReference Include="..\AgentOS.Kernel\AgentOS.Kernel.csproj" />
+    <ProjectReference Include="..\AgentOS.Resources\AgentOS.Resources.csproj" />
   </ItemGroup>
 
 </Project>

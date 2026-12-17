@@ -98,17 +98,22 @@ public class ToolFilesTests
     public async Task MarketBriefRunsItsSearchToolThroughTheRunnerFromFiles()
     {
         var host = new Principal(new PrincipalId("aos-local"), CommandOrigin.System);
-        var compiled = Deployment.Compile(File.ReadAllText(MarketBriefPath()), new TenantId("local"), host, callers: []);
+        var compiled = Deployment.Compile(File.ReadAllText(MarketBriefPath()), new TenantId("local"), host, callers: [], MarketBriefQuality.Setup);
         Assert.Null(compiled.Error);
         var deployment = compiled.Deployment!;
         var searches = new CountingSearch();
         var catalog = ToolFiles.ParseTools(Tools, _ => "search-secret", new HttpClient(searches));
-        var gateway = new ScriptedTurnGateway(ToolFiles.ParseTurns(Turns));
+        // The gate's model evaluation answers from the same script, under its own journal name.
+        var scripts = ToolFiles.ParseTurns(Turns).ToDictionary(script => script.Key, script => script.Value, StringComparer.Ordinal);
+        scripts["compose#gate:Consistency:1"] = [new TurnResponse(string.Empty, MarketBriefQuality.JudgeAnswer, [])];
+        var gateway = new ScriptedTurnGateway(scripts);
         var store = new InMemoryExecutionStore();
 
         var grants = new AdmissionCatalog(
-            [deployment.Host.Id, new PrincipalId("Researcher"), new PrincipalId("Writer")],
+            [deployment.Host.Id, new PrincipalId("Researcher"), new PrincipalId("Writer"), Deployment.QualityEngine.Id],
             [
+                new Grant(deployment.Tenant, Deployment.QualityEngine.Id, AdmissionActions.QualityVerdict),
+                new Grant(deployment.Tenant, Deployment.QualityEngine.Id, AdmissionActions.ModelCall),
                 .. new[] { AdmissionActions.StartExecution, AdmissionActions.RecordStep, AdmissionActions.CompleteExecution }
                     .Select(action => new Grant(deployment.Tenant, deployment.Host.Id, action)),
                 new Grant(deployment.Tenant, new PrincipalId("Researcher"), AdmissionActions.ModelCall),

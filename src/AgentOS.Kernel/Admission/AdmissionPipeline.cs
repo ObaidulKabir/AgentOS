@@ -323,13 +323,30 @@ public sealed class AdmissionPipeline
                     workItemName = verdict.WorkItemName,
                     draft = verdict.Draft,
                     criterion = verdict.Criterion,
-                    passed = verdict.Passed,
-                    factual = verdict.Factual,
-                    uncited = verdict.Uncited,
-                    validIds = verdict.ValidIds,
+                    outcome = verdict.Outcome,
+                    mandatory = verdict.Mandatory,
+                    score = verdict.Score,
+                    confidence = verdict.Confidence,
+                    rationale = verdict.Rationale,
+                    evidence = verdict.Evidence,
                 })),
                 command.ExpectedRevision ?? throw new InvalidOperationException("State stage requires a revision."),
-                new QualityVerdict(verdict.WorkItemName, verdict.Draft, verdict.Criterion, verdict.Passed, verdict.Factual, verdict.Uncited, verdict.ValidIds)),
+                new QualityVerdict(verdict.WorkItemName, verdict.Draft, verdict.Criterion, verdict.Outcome, verdict.Mandatory,
+                    verdict.Score, verdict.Confidence, verdict.Rationale, verdict.Evidence)),
+            RecordGateVerdictPayload gate => new RecordGateVerdictCommit(
+                command.Tenant,
+                command.ExecutionId,
+                record,
+                EventFor(command, EventTypes.GateDecided, JsonSerializer.Serialize(new
+                {
+                    workItemName = gate.WorkItemName,
+                    draft = gate.Draft,
+                    contract = gate.Contract,
+                    outcome = gate.Outcome,
+                    notPassed = gate.NotPassed,
+                })),
+                command.ExpectedRevision ?? throw new InvalidOperationException("State stage requires a revision."),
+                new GateVerdict(gate.WorkItemName, gate.Draft, gate.Contract, gate.Outcome, gate.NotPassed)),
             ProposeSplitPayload proposal => new ProposeSplitCommit(
                 command.Tenant,
                 command.ExecutionId,
@@ -648,8 +665,36 @@ public sealed class AdmissionPipeline
                     return false;
                 }
 
+                if (!QualityOutcomes.IsKnown(verdict.Outcome))
+                {
+                    problem = new CheckProblem("outcome", "An outcome is Passed, Failed or Inconclusive.");
+                    return false;
+                }
+
+                if (verdict.Score is < 0m or > 1m || verdict.Confidence is < 0m or > 1m)
+                {
+                    problem = new CheckProblem("score", "A score and a confidence lie between 0 and 1.");
+                    return false;
+                }
+
                 return CheckText(verdict.WorkItemName, "work-item-name", "Work item name", MaxNameLength, out problem)
-                    && CheckText(verdict.Criterion, "criterion", "Criterion", MaxNameLength, out problem);
+                    && CheckText(verdict.Criterion, "criterion", "Criterion", MaxNameLength, out problem)
+                    && (verdict.Rationale is null || CheckText(verdict.Rationale, "rationale", "Rationale", MaxReasonLength, out problem));
+            case CommandTypes.RecordGateVerdict when command.Payload is RecordGateVerdictPayload gate:
+                if (gate.Draft < 1)
+                {
+                    problem = new CheckProblem("draft", "A draft is counted from 1.");
+                    return false;
+                }
+
+                if (!QualityOutcomes.IsKnown(gate.Outcome))
+                {
+                    problem = new CheckProblem("outcome", "An outcome is Passed, Failed or Inconclusive.");
+                    return false;
+                }
+
+                return CheckText(gate.WorkItemName, "work-item-name", "Work item name", MaxNameLength, out problem)
+                    && CheckText(gate.Contract, "contract", "Contract", MaxNameLength, out problem);
             case CommandTypes.DefineSpace when command.Payload is DefineSpacePayload define:
                 if (define.Pattern != "directed")
                 {
@@ -762,6 +807,7 @@ public sealed class AdmissionPipeline
             case CommandTypes.RecordBudgetThreshold:
             case CommandTypes.SwitchAgentProfile:
             case CommandTypes.RecordQualityVerdict:
+            case CommandTypes.RecordGateVerdict:
             case CommandTypes.DefineSpace:
             case CommandTypes.PostInteraction:
             case CommandTypes.InvokeCapability:
@@ -1323,6 +1369,29 @@ public sealed class AdmissionPipeline
     }
 
     /// <summary>State rules for a verdict (ADR-0031): the execution runs, the draft exists, and no verdict for it under this criterion yet.</summary>
+    /// <summary>State rules for a gate verdict (ADR-0044): the execution runs, the draft exists, and it has no verdict yet.</summary>
+    private static bool TryCheckGateVerdict(CommandEnvelope command, ExecutionState? visible, RecordGateVerdictPayload verdict, out CheckProblem problem)
+    {
+        if (!TryCheckRunning(command, visible, out problem))
+        {
+            return false;
+        }
+
+        if (!visible!.ModelCalls.Any(call => call.WorkItemName == verdict.WorkItemName && call.Turn == verdict.Draft && call.Content is not null))
+        {
+            problem = new CheckProblem("draft-missing", "A verdict names a draft that has been recorded.");
+            return false;
+        }
+
+        if (visible.GateVerdictOf(verdict.WorkItemName, verdict.Draft) is not null)
+        {
+            problem = new CheckProblem("verdict-exists", "This draft already has a gate verdict.");
+            return false;
+        }
+
+        return true;
+    }
+
     private static bool TryCheckVerdict(CommandEnvelope command, ExecutionState? visible, RecordQualityVerdictPayload verdict, out CheckProblem problem)
     {
         problem = default;
@@ -1453,6 +1522,11 @@ public sealed class AdmissionPipeline
         if (command.Payload is RecordQualityVerdictPayload verdict)
         {
             return TryCheckVerdict(command, visible, verdict, out problem);
+        }
+
+        if (command.Payload is RecordGateVerdictPayload gateVerdict)
+        {
+            return TryCheckGateVerdict(command, visible, gateVerdict, out problem);
         }
 
         if (command.Payload is DefineSpacePayload or PostInteractionPayload)
@@ -1661,7 +1735,8 @@ public sealed class AdmissionPipeline
         CommandTypes.CompleteCapabilityInvocation => AdmissionActions.CapabilityInvoke,
         CommandTypes.DefineSpace => AdmissionActions.DefineSpace,
         CommandTypes.PostInteraction => AdmissionActions.Message,
-        CommandTypes.RecordQualityVerdict => AdmissionActions.PublishArtifact,
+        CommandTypes.RecordQualityVerdict => AdmissionActions.QualityVerdict,
+        CommandTypes.RecordGateVerdict => AdmissionActions.QualityVerdict,
         CommandTypes.RecordArtifactIntegrityFailure => AdmissionActions.FailExecution,
         CommandTypes.ProposeSplit => AdmissionActions.WorkSplit,
         CommandTypes.RecordToolAnswer => AdmissionActions.RecordStep,

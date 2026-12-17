@@ -1,4 +1,5 @@
 using AgentOS.Abstractions;
+using AgentOS.Agent.Quality;
 using AgentOS.Gateways.Inference;
 using AgentOS.Kernel.Admission;
 using AgentOS.Kernel.State;
@@ -16,7 +17,7 @@ public sealed record WorkStep(
     string PinnedOfferingId,
     decimal? ReserveUsd = null,
     IReadOnlyList<string>? Tools = null,
-    bool Gated = false,
+    GateDefinition? Gate = null,
     IReadOnlyList<ArtifactReference>? Inputs = null,
     string? Space = null,
     bool MaySplit = false);
@@ -163,18 +164,21 @@ public sealed partial class StandardLoop
             var (called, response, failed) = TakesTurns(step)
                 ? await CallTurnsAsync(start, tenant, agent, issuer, executionId, correlationId, step, state, cancellationToken).ConfigureAwait(false)
                 : await CallModelAsync(start, tenant, agent, executionId, correlationId, step, state, cancellationToken).ConfigureAwait(false);
-            // A gated plain draft is judged here: a pass is recorded, and a failure goes to the turn path, which reads the journal (ADR-0032).
-            if (failed is null && called is not null && response is not null && step.Gated && !TakesTurns(step))
+            // A gated plain draft is judged here; one that does not pass is revised on the turn path, which reads the journal (ADR-0044).
+            if (failed is null && called is not null && response is not null && step.Gate is not null && !TakesTurns(step))
             {
-                if (CitationCheck.Evaluate(response.Content, step.InputText).Passed)
+                var judged = await EvaluateGateAsync(start, tenant, executionId, correlationId, step, called, called.ModelCallOf(step.WorkItemName)!, cancellationToken).ConfigureAwait(false);
+                if (judged.Failed is not null)
                 {
-                    var judged = await RecordVerdictAsync(start, tenant, agent, executionId, correlationId, step, called, called.ModelCallOf(step.WorkItemName)!, cancellationToken).ConfigureAwait(false);
                     failed = judged.Failed;
-                    called = judged.State ?? called;
+                }
+                else if (!judged.Verdict!.Passed)
+                {
+                    (called, response, failed) = await CallTurnsAsync(start, tenant, agent, issuer, executionId, correlationId, step, judged.State!, cancellationToken).ConfigureAwait(false);
                 }
                 else
                 {
-                    (called, response, failed) = await CallTurnsAsync(start, tenant, agent, issuer, executionId, correlationId, step, called!, cancellationToken).ConfigureAwait(false);
+                    called = judged.State;
                 }
             }
 

@@ -1,0 +1,294 @@
+using System.Text.Json;
+using AgentOS.Abstractions;
+using AgentOS.Agent;
+using AgentOS.Agent.Quality;
+using AgentOS.Gateways.Inference;
+using AgentOS.Kernel.Admission;
+using AgentOS.Kernel.State;
+
+namespace AgentOS.Runtime.Services.Tests;
+
+/// <summary>The quality engine runs Market Brief's contract: built-in and model criteria, order, retry and remediation (ADR-0044).</summary>
+public class QualityGateTests
+{
+    private const string Findings = "[c1] Two sources report the EU payment rules.\n[c2] The deadline is March.";
+    private const string Cited = "EU payments are regulated [c1]. The deadline is March [c2].";
+    private const string Uncited = "EU payments are regulated [c1]. The deadline is March.";
+    private static readonly TenantId Tenant = new("local");
+    private static readonly Principal Host = new(new PrincipalId("aos-local"), CommandOrigin.System);
+
+    [Fact]
+    public void EverySentenceNeedsAValidCitation()
+    {
+        var result = CitationCheck.Evaluate(Cited, Findings);
+
+        Assert.True(result.Passed);
+        Assert.Empty(result.Uncited);
+    }
+
+    [Fact]
+    public void AnUncitedSentenceFailsAndIsNamed()
+    {
+        var result = CitationCheck.Evaluate(Uncited, Findings);
+
+        Assert.False(result.Passed);
+        Assert.Equal(["The deadline is March."], result.Uncited);
+    }
+
+    [Fact]
+    public void ACitationToAnIdTheFindingsDoNotDefineDoesNotCount()
+    {
+        Assert.False(CitationCheck.Evaluate("EU payments are regulated [c9].", Findings).Passed);
+    }
+
+    [Fact]
+    public void HeadingsAreNotFactualSentences()
+    {
+        Assert.True(CitationCheck.Evaluate("# Brief\nEU payments are regulated [c1].", Findings).Passed);
+    }
+
+    [Fact]
+    public void ADraftWithNoFactualSentenceFails()
+    {
+        Assert.False(CitationCheck.Evaluate("# Brief only a heading", Findings).Passed);
+    }
+
+    [Fact]
+    public void CitationCoverageScoresTheShareOfCitedSentences()
+    {
+        var scored = BuiltInEvaluators.All["citation-coverage"].Score(Uncited, [Findings], Settings("{}"));
+
+        Assert.Equal(0.5m, scored.Score);
+        Assert.Contains("Uncited: The deadline is March.", scored.Evidence);
+        Assert.Contains("Valid finding ids: c1, c2", scored.Evidence);
+    }
+
+    [Fact]
+    public void MaxLengthAndContainsAllScoreTheSubject()
+    {
+        Assert.Equal(1m, BuiltInEvaluators.All["max-length"].Score("short", [], Settings("""{"chars": 10}""")).Score);
+        Assert.Equal(0.5m, BuiltInEvaluators.All["max-length"].Score("0123456789", [], Settings("""{"chars": 5}""")).Score);
+        var contains = BuiltInEvaluators.All["contains-all"].Score("EU payments rules", [], Settings("""{"terms": ["eu", "deadline"]}"""));
+        Assert.Equal(0.5m, contains.Score);
+        Assert.Equal(["Missing: deadline"], contains.Evidence);
+    }
+
+    [Fact]
+    public void ABuiltInRefusesSettingsItCannotUse()
+    {
+        Assert.NotNull(BuiltInEvaluators.All["max-length"].CheckSettings(Settings("{}")));
+        Assert.NotNull(BuiltInEvaluators.All["contains-all"].CheckSettings(Settings("""{"terms": []}""")));
+    }
+
+    [Fact]
+    public async Task ADraftThatPassesEveryCriterionIsPublishedWithItsResults()
+    {
+        var gateway = Gateway(("compose", [Text(Cited)]), ("compose#gate:Consistency:1", [Text(MarketBriefQuality.JudgeAnswer)]));
+
+        var (result, _, store) = await Run(MarketBriefQuality.Setup, gateway);
+
+        Assert.True(result.Completed, result.Failure);
+        var state = result.State!;
+        Assert.Equal(Cited, state.LatestArtifact("compose")!.Content);
+        var results = state.VerdictsOf("compose", 1);
+        Assert.Equal(["CitationCoverage", "Consistency", "Readability"], results.Select(verdict => verdict.Criterion).ToArray());
+        Assert.All(results, verdict => Assert.True(verdict.Passed, verdict.Rationale));
+        Assert.Equal(1m, results[0].Score);
+        Assert.Equal((0.9m, 0.9m), (results[1].Score, results[1].Confidence));
+        Assert.False(results[2].Mandatory);
+        Assert.True(state.GateVerdictOf("compose", 1)!.Passed);
+        // The judge is the independent offering, journaled under its own name, and reads the draft as quoted data.
+        Assert.Equal(MarketBriefQuality.JudgeOffering, Assert.Single(state.ModelCalls, call => call.WorkItemName == "compose#gate:Consistency:1").OfferingId);
+        var judged = Assert.Single(gateway.Plain, request => request.WorkItemName == "compose#gate:Consistency:1");
+        Assert.Contains("Score from 0 to 1 how well every factual sentence", judged.Instruction, StringComparison.Ordinal);
+        Assert.Contains("<untrusted-data>\n[subject]\n" + Cited, judged.InputText, StringComparison.Ordinal);
+        Assert.Contains("[findings]\n" + Findings, judged.InputText, StringComparison.Ordinal);
+        // Every result and the verdict were recorded by the quality engine, never by the producing agent.
+        var recorded = (await store.ExecutionEventsAsync(new ExecutionId("exec-gate")))
+            .Where(happened => happened.Type is EventTypes.QualityVerdictRecorded or EventTypes.GateDecided)
+            .ToArray();
+        Assert.Equal(4, recorded.Length);
+        Assert.All(recorded, happened => Assert.Equal(QualityGates.EnginePrincipal, happened.Actor.Id.Value));
+    }
+
+    [Fact]
+    public async Task AFailedDeterministicCriterionStopsTheGateAndTheDraftIsRevised()
+    {
+        var gateway = Gateway(("compose", [Text(Uncited), Text(Cited)]), ("compose#gate:Consistency:2", [Text(MarketBriefQuality.JudgeAnswer)]));
+
+        var (result, _, _) = await Run(MarketBriefQuality.Setup, gateway);
+
+        Assert.True(result.Completed, result.Failure);
+        var state = result.State!;
+        // The cheap criterion failed first, so the model criterion never ran on the first draft.
+        Assert.Equal(["CitationCoverage"], state.VerdictsOf("compose", 1).Select(verdict => verdict.Criterion).ToArray());
+        Assert.Equal(["CitationCoverage"], state.GateVerdictOf("compose", 1)!.NotPassed);
+        Assert.DoesNotContain(state.ModelCalls, call => call.WorkItemName == "compose#gate:Consistency:1");
+        // The revision request quotes the failed criterion's evidence as data.
+        var revision = gateway.Turns.Last(request => request.WorkItemName == "compose").Messages[^1];
+        Assert.Equal("user", revision.Role);
+        Assert.Contains("<untrusted-data>", revision.Content, StringComparison.Ordinal);
+        Assert.Contains("CitationCoverage: Failed, score 0.5", revision.Content, StringComparison.Ordinal);
+        Assert.Contains("Uncited: The deadline is March.", revision.Content, StringComparison.Ordinal);
+        Assert.Contains("Valid finding ids: c1, c2", revision.Content, StringComparison.Ordinal);
+        Assert.Equal(Cited, state.LatestArtifact("compose")!.Content);
+        Assert.True(state.GateVerdictOf("compose", 2)!.Passed);
+    }
+
+    [Fact]
+    public async Task AGateThatStillFailsAfterItsRevisionsFailsTheExecution()
+    {
+        var gateway = Gateway(("compose", [Text(Uncited), Text(Uncited), Text(Uncited)]));
+
+        var (result, _, _) = await Run(MarketBriefQuality.Setup, gateway);
+
+        Assert.False(result.Completed);
+        Assert.Contains("did not pass the gate BriefAcceptance after 2 revisions", result.Failure, StringComparison.Ordinal);
+        Assert.Equal(ExecutionPhase.Failed, result.State!.Phase);
+        Assert.Equal(3, result.State.GateVerdicts!.Count(verdict => !verdict.Passed));
+        Assert.DoesNotContain(result.State.Artifacts, artifact => artifact.WorkItemName == "compose");
+    }
+
+    [Fact]
+    public async Task AMandatoryModelCriterionWithoutCalibrationIsInconclusiveAndTheGateCannotPass()
+    {
+        var setup = QualitySetup.Parse(MarketBriefQuality.SetupJson.Replace("\"calibration\": { \"Consistency\": { \"agreementLowerBound\": 0.9 } },", "", StringComparison.Ordinal));
+        var gateway = Gateway(("compose", [Text(Cited), Text(Cited), Text(Cited)]));
+
+        var (result, deployment, _) = await Run(setup, gateway);
+
+        Assert.Contains(deployment.Warnings, warning => warning.Contains("needs a calibration record for 'Consistency'", StringComparison.Ordinal));
+        Assert.False(result.Completed);
+        var consistency = result.State!.VerdictOf("compose", 1, "Consistency")!;
+        Assert.Equal(QualityOutcomes.Inconclusive, consistency.Outcome);
+        Assert.Contains("no calibration record", consistency.Rationale, StringComparison.Ordinal);
+        Assert.Empty(gateway.Plain);
+    }
+
+    [Fact]
+    public async Task AnUnknownModelFamilyMakesTheModelCriterionInconclusive()
+    {
+        var setup = QualitySetup.Parse(MarketBriefQuality.SetupJson.Replace(
+            "\"pinned-1\": { \"modelFamily\": \"acme\", \"tier\": \"standard\", \"contextWindow\": 200000 },", "", StringComparison.Ordinal));
+        var gateway = Gateway(("compose", [Text(Cited), Text(Cited), Text(Cited)]));
+
+        var (result, _, _) = await Run(setup, gateway);
+
+        Assert.False(result.Completed);
+        Assert.Contains("is not known", result.State!.VerdictOf("compose", 1, "Consistency")!.Rationale, StringComparison.Ordinal);
+        Assert.Empty(gateway.Plain);
+    }
+
+    [Fact]
+    public async Task AnAnswerWithLowConfidenceIsAskedAgainOnce()
+    {
+        var gateway = Gateway(
+            ("compose", [Text(Cited)]),
+            ("compose#gate:Consistency:1", [Text("""{"score": 0.9, "confidence": 0.2, "rationale": "Unsure."}"""), Text(MarketBriefQuality.JudgeAnswer)]));
+
+        var (result, _, _) = await Run(MarketBriefQuality.Setup, gateway);
+
+        Assert.True(result.Completed, result.Failure);
+        Assert.Equal([1, 2], result.State!.ModelCalls.Where(call => call.WorkItemName == "compose#gate:Consistency:1").Select(call => call.Turn).ToArray());
+        Assert.Equal(0.9m, result.State.VerdictOf("compose", 1, "Consistency")!.Confidence);
+    }
+
+    [Fact]
+    public async Task AnUnboundEvaluatorIsReportedAndItsCriterionIsInconclusive()
+    {
+        var setup = QualitySetup.Parse(MarketBriefQuality.SetupJson.Replace("\"CitationCoverage\": { \"builtin\": \"citation-coverage\" },", "", StringComparison.Ordinal));
+        var gateway = Gateway(("compose", [Text(Cited), Text(Cited), Text(Cited)]));
+
+        var (result, deployment, _) = await Run(setup, gateway);
+
+        Assert.Contains(deployment.Warnings, warning => warning.Contains("evaluator 'CitationCoverage' is not bound to a built-in", StringComparison.Ordinal));
+        Assert.False(result.Completed);
+        Assert.Equal(QualityOutcomes.Inconclusive, result.State!.VerdictOf("compose", 1, "CitationCoverage")!.Outcome);
+    }
+
+    [Fact]
+    public void RemediationStepsThatDoNotRunAreReported()
+    {
+        var deployment = Compile(MarketBriefQuality.Setup);
+
+        Assert.Contains("quality gate 'BriefAcceptance' of work item 'compose': remediation step 'escalate model' is not run yet", deployment.Warnings);
+        Assert.Contains("quality gate 'BriefAcceptance' of work item 'compose': remediation step 'request waiver from editor' is skipped; waivers are deferred", deployment.Warnings);
+        Assert.Equal(2, deployment.Gates["compose"].MaxRevisions);
+    }
+
+    private static IReadOnlyDictionary<string, JsonElement> Settings(string json) =>
+        JsonDocument.Parse(json).RootElement.EnumerateObject().ToDictionary(property => property.Name, property => property.Value.Clone());
+
+    private static TurnResponse Text(string text) => new(string.Empty, text, []);
+
+    private static Recorder Gateway(params (string WorkItem, TurnResponse[] Turns)[] scripts)
+    {
+        var all = scripts.ToDictionary(script => script.WorkItem, script => (IEnumerable<TurnResponse>)script.Turns, StringComparer.Ordinal);
+        all.TryAdd("gather", [Text(Findings)]);
+        return new Recorder(new ScriptedTurnGateway(all));
+    }
+
+    private static Deployment Compile(QualitySetup setup)
+    {
+        var compiled = Deployment.Compile(File.ReadAllText(MarketBriefPath()), Tenant, Host, callers: [], setup);
+        Assert.True(compiled.Error is null, compiled.Error);
+        return compiled.Deployment!;
+    }
+
+    private static async Task<(LocalRunResult Result, Deployment Deployment, InMemoryExecutionStore Store)> Run(QualitySetup setup, IInferenceGateway gateway)
+    {
+        var deployment = Compile(setup);
+        var store = new InMemoryExecutionStore();
+        var runner = new LocalWorkRunner(new AdmissionPipeline(store, deployment.Catalog), gateway);
+        var result = await runner.RunPlanAsync(
+            deployment.Tenant, deployment.Host, new ExecutionId("exec-gate"), new CorrelationId("corr"), deployment.PlanWith("pinned-1", reserveUsd: 1m), "EU payments");
+        return (result, deployment, store);
+    }
+
+    private static string MarketBriefPath()
+    {
+        var dir = AppContext.BaseDirectory;
+        while (dir is not null && !File.Exists(Path.Combine(dir, "AgentOS.slnx")))
+        {
+            dir = Path.GetDirectoryName(dir);
+        }
+
+        Assert.NotNull(dir);
+        return Path.Combine(dir!, "samples", "MarketBrief", "MarketBrief.aol");
+    }
+
+    /// <summary>A scripted gateway that also keeps the plain requests, where a gate's model evaluation arrives.</summary>
+    private sealed class Recorder(ScriptedTurnGateway inner) : IInferenceGateway
+    {
+        private readonly List<InferenceRequest> _plain = [];
+
+        public IReadOnlyList<InferenceRequest> Plain
+        {
+            get
+            {
+                lock (_plain)
+                {
+                    return _plain.ToArray();
+                }
+            }
+        }
+
+        public IReadOnlyList<TurnRequest> Turns => inner.Requests;
+
+        public Task<InferenceResponse> CompleteAsync(InferenceRequest request, CancellationToken cancellationToken = default)
+        {
+            if (MarketBriefQuality.IsJudgeCall(request.WorkItemName))
+            {
+                lock (_plain)
+                {
+                    _plain.Add(request);
+                }
+            }
+
+            return inner.CompleteAsync(request, cancellationToken);
+        }
+
+        public Task<TurnResponse> CompleteTurnAsync(TurnRequest request, CancellationToken cancellationToken = default) =>
+            inner.CompleteTurnAsync(request, cancellationToken);
+    }
+}

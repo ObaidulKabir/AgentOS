@@ -468,6 +468,24 @@ public class CliTests
     {
         var recording = Path.Combine(Path.GetTempPath(), $"aos-cli-test-rec-{Guid.NewGuid():N}.txt");
         File.WriteAllText(recording, "cited findings [c1].");
+        // The gate runs for real: built-ins bound, Consistency calibrated, and a judge of another family (ADR-0044).
+        var quality = Path.Combine(Path.GetTempPath(), $"aos-cli-test-quality-{Guid.NewGuid():N}.json");
+        File.WriteAllText(quality, """
+            {
+              "evaluators": {
+                "CitationCoverage": { "builtin": "citation-coverage" },
+                "Readability": { "builtin": "max-length", "chars": 4000 }
+              },
+              "calibration": { "Consistency": { "agreementLowerBound": 0.9 } },
+              "version": "test",
+              "offerings": {
+                "pinned-1": { "modelFamily": "acme", "tier": "standard", "contextWindow": 200000 },
+                "judge-1": { "modelFamily": "other", "tier": "advanced", "contextWindow": 200000 }
+              }
+            }
+            """);
+        var judged = Path.Combine(Path.GetTempPath(), $"aos-cli-test-judge-{Guid.NewGuid():N}.json");
+        File.WriteAllText(judged, """{"score": 0.9, "confidence": 0.9, "rationale": "Supported."}""");
         var store = new InMemoryExecutionStore();
         try
         {
@@ -477,6 +495,8 @@ public class CliTests
                 "--offering", "pinned-1",
                 "--input", "EU payments",
                 "--recording", recording,
+                "--recording", "judge-1=" + judged,
+                "--quality", quality,
                 "--execution", "market-brief",
             ], store);
 
@@ -488,19 +508,22 @@ public class CliTests
             Assert.Contains("work compose by Writer", stdout);
             Assert.Equal(2, stdout.Split("cited findings").Length - 1);
             Assert.Contains("event 1 Execution.Started", stdout);
-            // With no model price both reservations count as spend, so the 80% warning is reached after the last call.
+            // With no model price every reservation counts as spend, so the 80% warning is reached after the gate's judge.
             Assert.Contains("Budget.ThresholdReached", stdout);
             Assert.Contains("Agent.ProfileSwitched", stdout);
-            // The passing compose draft is judged once, which adds a verdict event before completion.
-            Assert.Contains("event 16 Execution.Completed", stdout);
-            Assert.DoesNotContain("event 17", stdout);
-            Assert.Contains("quality gate 'BriefAcceptance(gather.output)' of work item 'compose' runs only its citation criterion; its other criteria are not run yet", stderr);
+            // The gate records each criterion, the judge's call and its verdict before the brief is published.
+            Assert.Contains("Quality.GateDecided", stdout);
+            Assert.Contains("event 21 Execution.Completed", stdout);
+            Assert.DoesNotContain("event 22", stdout);
+            Assert.Contains("remediation step 'escalate model' is not run yet", stderr);
             Assert.Contains("has no --profile-offering", stderr);
             Assert.Equal(ExecutionPhase.Completed, (await store.FindExecutionAsync(new ExecutionId("market-brief")))!.Phase);
         }
         finally
         {
             if (File.Exists(recording)) File.Delete(recording);
+            if (File.Exists(quality)) File.Delete(quality);
+            if (File.Exists(judged)) File.Delete(judged);
         }
     }
 

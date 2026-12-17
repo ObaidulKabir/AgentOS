@@ -33,11 +33,14 @@ public static class Cli
                                              canonical JSON (to <path> if given, else stdout).
           aos fmt <file.aol> [-o <path>]     Print the canonical form of a module (parse-only).
           aos test <file.aol>                Check, then run the module's 'test' declarations.
-          aos run --local <file.aol> (--offering <id> | --offerings <file>) --input <text> (--recording <file> | --turns <file> | --providers <file>) [--tools <file>] [--execution <id>] [--profile-offering Agent.profile=<id>]
+          aos run --local <file.aol> (--offering <id> | --offerings <file>) --input <text> (--recording <file> | --turns <file> | --providers <file>) [--tools <file>] [--quality <file>] [--execution <id>] [--profile-offering Agent.profile=<id>]
                                          Run the first achievement objective's work items with one
                                          pinned offering (independent items run concurrently),
                                          complete the execution, then print the admitted events.
-                                         --recording answers every model call from a file;
+                                         --recording answers every model call from a file, and
+                                         --recording <offering>=<file> answers that offering's calls;
+                                         --quality binds the gates' evaluators, gives calibration
+                                         records and the offerings a model evaluator is chosen from;
                                          --providers calls a real OpenAI-compatible provider, using
                                          a JSON file that maps the offering to its apiBaseUrl,
                                          modelId and apiKeyEnv (the environment variable holding
@@ -171,6 +174,8 @@ public static class Cli
         string? offeringsPath = null;
         string? input = null;
         string? recordingPath = null;
+        var offeringRecordings = new Dictionary<string, string>(StringComparer.Ordinal);
+        string? qualityPath = null;
         string? providersPath = null;
         string? turnsPath = null;
         string? toolsPath = null;
@@ -207,9 +212,27 @@ public static class Cli
                     }
                     break;
                 case "--recording":
-                    if (!TakeValue(args, ref i, out recordingPath))
+                    if (!TakeValue(args, ref i, out var recorded) || recorded is null)
                     {
                         stderr.WriteLine("aos: --recording needs a path");
+                        return 2;
+                    }
+
+                    // 'offering=path' answers one offering, such as a gate's judge; a bare path answers every other call.
+                    if (recorded.IndexOf('=', StringComparison.Ordinal) is var equals and > 0 && !recorded[..equals].Contains('\\') && !recorded[..equals].Contains('/'))
+                    {
+                        offeringRecordings[recorded[..equals]] = recorded[(equals + 1)..];
+                    }
+                    else
+                    {
+                        recordingPath = recorded;
+                    }
+
+                    break;
+                case "--quality":
+                    if (!TakeValue(args, ref i, out qualityPath))
+                    {
+                        stderr.WriteLine("aos: --quality needs a path");
                         return 2;
                     }
                     break;
@@ -271,7 +294,7 @@ public static class Cli
             stderr.WriteLine("aos: run currently requires --local");
             return 2;
         }
-        if (file is null || (offering is null) == (offeringsPath is null) || input is null || ModelSourceCount(recordingPath, turnsPath, providersPath) != 1)
+        if (file is null || (offering is null) == (offeringsPath is null) || input is null || ModelSourceCount(recordingPath ?? (offeringRecordings.Count > 0 ? "" : null), turnsPath, providersPath) != 1)
         {
             stderr.WriteLine("aos: run --local needs a file, --input, either --offering or --offerings, and exactly one of --recording, --turns or --providers");
             return 2;
@@ -281,7 +304,7 @@ public static class Cli
             stderr.WriteLine($"aos: file not found: {file}");
             return 3;
         }
-        var modelSource = recordingPath ?? turnsPath ?? providersPath!;
+        var modelSource = recordingPath ?? turnsPath ?? providersPath ?? offeringRecordings.Values.First();
         if (toolsPath is not null && !File.Exists(toolsPath))
         {
             stderr.WriteLine($"aos: file not found: {toolsPath}");
@@ -349,7 +372,21 @@ public static class Cli
 
         var source = File.ReadAllText(file);
         var host = new Principal(new PrincipalId("aos-local"), CommandOrigin.System);
-        var compilation = Deployment.Compile(source, new TenantId("local"), host, callers: []);
+        QualitySetup? quality = null;
+        if (qualityPath is not null)
+        {
+            try
+            {
+                quality = QualitySetup.Parse(await File.ReadAllTextAsync(qualityPath, cancellationToken).ConfigureAwait(false));
+            }
+            catch (QualitySetupException ex)
+            {
+                stderr.WriteLine($"aos: {qualityPath}: {ex.Message}");
+                return 2;
+            }
+        }
+
+        var compilation = Deployment.Compile(source, new TenantId("local"), host, callers: [], quality);
         if (compilation.Diagnostics.Diagnostics.Count > 0)
         {
             PrintDiagnostics(compilation.Diagnostics, file, stderr);
@@ -394,7 +431,7 @@ public static class Cli
             ? new OpenAiCompatibleInferenceGateway(connections, http!)
             : turns is not null
                 ? new ScriptedTurnGateway(turns)
-                : new RecordedInferenceGateway(await RecordingsAsync(recordingPath!, usable, cancellationToken).ConfigureAwait(false));
+                : new RecordedInferenceGateway(await RecordingsAsync(recordingPath, offeringRecordings, usable, cancellationToken).ConfigureAwait(false));
 
         var ownsStore = store is null;
         store ??= await OpenStoreAsync(stderr, cancellationToken).ConfigureAwait(false);
@@ -497,11 +534,29 @@ public static class Cli
     private static int ModelSourceCount(string? recording, string? turns, string? providers) =>
         (recording is null ? 0 : 1) + (turns is null ? 0 : 1) + (providers is null ? 0 : 1);
 
-    /// <summary>Every offering a recorded run may use answers with the same recording.</summary>
-    private static async Task<Dictionary<string, string>> RecordingsAsync(string path, IEnumerable<string> offerings, CancellationToken cancellationToken)
+    /// <summary>
+    /// Every offering a recorded run may use answers with the same recording, except an offering given its own, such as a
+    /// gate's judge.
+    /// </summary>
+    private static async Task<Dictionary<string, string>> RecordingsAsync(
+        string? path, IReadOnlyDictionary<string, string> byOffering, IEnumerable<string> offerings, CancellationToken cancellationToken)
     {
-        var recording = await File.ReadAllTextAsync(path, cancellationToken).ConfigureAwait(false);
-        return offerings.Distinct(StringComparer.Ordinal).ToDictionary(id => id, _ => recording, StringComparer.Ordinal);
+        var recordings = new Dictionary<string, string>(StringComparer.Ordinal);
+        if (path is not null)
+        {
+            var recording = await File.ReadAllTextAsync(path, cancellationToken).ConfigureAwait(false);
+            foreach (var id in offerings.Distinct(StringComparer.Ordinal))
+            {
+                recordings[id] = recording;
+            }
+        }
+
+        foreach (var (id, file) in byOffering)
+        {
+            recordings[id] = await File.ReadAllTextAsync(file, cancellationToken).ConfigureAwait(false);
+        }
+
+        return recordings;
     }
 
     private static async Task<int> RunAgainstStoreAsync(

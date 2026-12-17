@@ -71,8 +71,19 @@ public sealed record SpaceDefinition(string Name, string Pattern, IReadOnlyList<
 /// </summary>
 public sealed record Interaction(string Space, int Sequence, string Sender, string Recipient, string Kind, string Content, ArtifactReference? Artifact = null);
 
-/// <summary>A quality verdict on one draft of a work item's output, by its turn (ADR-0031).</summary>
-public sealed record QualityVerdict(string WorkItemName, int Draft, string Criterion, bool Passed, int Factual, IReadOnlyList<string> Uncited, IReadOnlyList<string> ValidIds);
+/// <summary>One criterion's result on one draft of a work item, by its turn (ADR-0031, ADR-0044).</summary>
+public sealed record QualityVerdict(
+    string WorkItemName, int Draft, string Criterion, string Outcome, bool Mandatory,
+    decimal? Score, decimal? Confidence, string? Rationale, IReadOnlyList<string> Evidence)
+{
+    public bool Passed => Outcome == QualityOutcomes.Passed;
+}
+
+/// <summary>A gate's verdict on one draft of a work item: its contract's outcome and the mandatory criteria that did not pass (ADR-0044).</summary>
+public sealed record GateVerdict(string WorkItemName, int Draft, string Contract, string Outcome, IReadOnlyList<string> NotPassed)
+{
+    public bool Passed => Outcome == QualityOutcomes.Passed;
+}
 
 /// <summary>
 /// One step of a work item. <see cref="Outcome"/> is null while the step is open.
@@ -116,8 +127,17 @@ public sealed record ExecutionState(
     IReadOnlyList<SpaceDefinition>? Spaces = null,
     IReadOnlyList<Interaction>? Interactions = null,
     IReadOnlyList<QualityVerdict>? Verdicts = null,
-    IReadOnlyList<SplitWorkItem>? SplitItems = null)
+    IReadOnlyList<SplitWorkItem>? SplitItems = null,
+    IReadOnlyList<GateVerdict>? GateVerdicts = null)
 {
+    /// <summary>The gate verdict on one draft of a work item, or null when none was recorded (ADR-0044).</summary>
+    public GateVerdict? GateVerdictOf(string workItemName, int draft) =>
+        GateVerdicts?.FirstOrDefault(verdict => verdict.WorkItemName == workItemName && verdict.Draft == draft);
+
+    /// <summary>The criterion results recorded for one draft of a work item, in the order they were recorded.</summary>
+    public IReadOnlyList<QualityVerdict> VerdictsOf(string workItemName, int draft) =>
+        (Verdicts ?? []).Where(verdict => verdict.WorkItemName == workItemName && verdict.Draft == draft).ToArray();
+
     /// <summary>The items split off from one work item, in the order they were proposed (ADR-0043).</summary>
     public IReadOnlyList<SplitWorkItem> SplitItemsOf(string parent) =>
         (SplitItems ?? []).Where(item => item.Parent == parent).ToArray();

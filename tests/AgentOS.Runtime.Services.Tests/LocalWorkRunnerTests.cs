@@ -286,16 +286,17 @@ public class LocalWorkRunnerTests
     }
 
     [Fact]
-    public async Task MarketBriefRunsItsCitationCriterionAndRecordsItsVerdict()
+    public async Task MarketBriefRunsItsWholeGateAndRecordsEachResult()
     {
         var host = new Principal(new PrincipalId("aos-local"), CommandOrigin.System);
-        var compiled = Deployment.Compile(File.ReadAllText(MarketBriefPath()), new TenantId("local"), host, callers: []);
+        var compiled = Deployment.Compile(File.ReadAllText(MarketBriefPath()), new TenantId("local"), host, callers: [], MarketBriefQuality.Setup);
         Assert.Null(compiled.Error);
         var deployment = compiled.Deployment!;
         Assert.Equal(["gather", "compose"], deployment.Plan.Select(item => item.WorkItemName).ToArray());
         Assert.DoesNotContain(deployment.Warnings, warning => warning.Contains("money <= 10 USD", StringComparison.Ordinal));
         Assert.Contains("budget limit 'wallTime <= deadline' is not enforced yet", deployment.Warnings);
-        Assert.Equal(5m, deployment.PlanWith("pinned-1")[0].ReserveUsd);
+        // Two work items and the gate's one model evaluation share the 10 USD limit.
+        Assert.Equal(3.33m, deployment.PlanWith("pinned-1")[0].ReserveUsd);
 
         var gateway = new RecordingGateway();
         var store = new InMemoryExecutionStore();
@@ -327,15 +328,23 @@ public class LocalWorkRunnerTests
                 EventTypes.StepStarted,
                 EventTypes.ModelCallIntentRecorded,
                 EventTypes.ModelCallCompleted,
+                // The gate: the built-in criterion, the judge's journaled call and its result, the advisory criterion, the verdict.
                 EventTypes.QualityVerdictRecorded,
+                EventTypes.ModelCallIntentRecorded,
+                EventTypes.ModelCallCompleted,
+                EventTypes.QualityVerdictRecorded,
+                EventTypes.QualityVerdictRecorded,
+                EventTypes.GateDecided,
                 EventTypes.ArtifactPublished,
                 EventTypes.StepCompleted,
                 EventTypes.ExecutionCompleted,
             ],
             (await store.ExecutionEventsAsync(executionId)).Select(happened => happened.Type).ToArray());
-        // Only the gated compose step is judged, and its passing draft carries the citation verdict.
-        Assert.True(result.State!.VerdictOf("compose", 1, "citation")!.Passed);
-        Assert.Null(result.State.VerdictOf("gather", 1, "citation"));
+        // Only the gated compose step is judged, and every criterion of its draft passed.
+        Assert.True(result.State.VerdictOf("compose", 1, "CitationCoverage")!.Passed);
+        Assert.True(result.State.VerdictOf("compose", 1, "Consistency")!.Passed);
+        Assert.True(result.State.GateVerdictOf("compose", 1)!.Passed);
+        Assert.Null(result.State.GateVerdictOf("gather", 1));
     }
 
     [Theory]
@@ -370,8 +379,10 @@ public class LocalWorkRunnerTests
     {
         var deployment = CompileMarketBrief();
         var catalog = new AdmissionCatalog(
-            [deployment.Host.Id, new PrincipalId("Researcher"), new PrincipalId("Writer"), Deployment.Reactor("MarketBrief").Id],
+            [deployment.Host.Id, new PrincipalId("Researcher"), new PrincipalId("Writer"), Deployment.Reactor("MarketBrief").Id, Deployment.QualityEngine.Id],
             [
+                new Grant(deployment.Tenant, Deployment.QualityEngine.Id, AdmissionActions.QualityVerdict),
+                new Grant(deployment.Tenant, Deployment.QualityEngine.Id, AdmissionActions.ModelCall),
                 .. new[] { AdmissionActions.StartExecution, AdmissionActions.RecordStep, AdmissionActions.CompleteExecution, AdmissionActions.RecordBudget }
                     .Select(action => new Grant(deployment.Tenant, deployment.Host.Id, action)),
                 .. new[] { "Researcher", "Writer" }.SelectMany(agent => new[] { AdmissionActions.ModelCall, AdmissionActions.PublishArtifact }
@@ -488,7 +499,7 @@ public class LocalWorkRunnerTests
     private static Deployment CompileMarketBrief()
     {
         var host = new Principal(new PrincipalId("aos-local"), CommandOrigin.System);
-        var compiled = Deployment.Compile(File.ReadAllText(MarketBriefPath()), new TenantId("local"), host, callers: []);
+        var compiled = Deployment.Compile(File.ReadAllText(MarketBriefPath()), new TenantId("local"), host, callers: [], MarketBriefQuality.Setup);
         Assert.Null(compiled.Error);
         return compiled.Deployment!;
     }
@@ -501,6 +512,11 @@ public class LocalWorkRunnerTests
 
         public Task<InferenceResponse> CompleteAsync(InferenceRequest request, CancellationToken cancellationToken = default)
         {
+            if (MarketBriefQuality.IsJudgeCall(request.WorkItemName))
+            {
+                return Task.FromResult(new InferenceResponse(request.OfferingId, MarketBriefQuality.JudgeAnswer, 0m));
+            }
+
             var cost = _offerings.Count == 0 ? firstCost : 0.10m;
             _offerings.Add(request.OfferingId);
             return Task.FromResult(new InferenceResponse(request.OfferingId, "out:" + request.WorkItemName + (request.WorkItemName is "gather" or "compose" ? " [c1]." : ""), cost));
@@ -1082,6 +1098,11 @@ public class LocalWorkRunnerTests
 
         public Task<InferenceResponse> CompleteAsync(InferenceRequest request, CancellationToken cancellationToken = default)
         {
+            if (MarketBriefQuality.IsJudgeCall(request.WorkItemName))
+            {
+                return Task.FromResult(new InferenceResponse(request.OfferingId, MarketBriefQuality.JudgeAnswer, 0m));
+            }
+
             lock (_gate)
             {
                 _requests.Add(request);

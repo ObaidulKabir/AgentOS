@@ -66,7 +66,7 @@ public sealed class ModelNeeds
         },
         JsonSerializerOptions.Web);
 
-    private static List<ModelNeed> Needs(IReadOnlyList<CsmModelRequirement> requirements) => requirements
+    internal static List<ModelNeed> Needs(IReadOnlyList<CsmModelRequirement> requirements) => requirements
         .Select(requirement =>
         {
             var source = requirement.ValueSource?.Trim();

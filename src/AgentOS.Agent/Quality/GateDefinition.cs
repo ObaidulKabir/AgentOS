@@ -1,0 +1,62 @@
+using System.Text.Json;
+using AgentOS.Resources;
+
+namespace AgentOS.Agent.Quality;
+
+/// <summary>
+/// A contract bound to a work item's gate, as the quality engine runs it (ADR-0044). <see cref="Engine"/> is the quality engine's
+/// principal, which records every result. <see cref="Judges"/> are the offerings a model evaluator may be chosen from.
+/// </summary>
+public sealed record GateDefinition(
+    string Contract,
+    string Engine,
+    IReadOnlyList<GateArgument> Arguments,
+    IReadOnlyList<GateCriterion> Criteria,
+    int MaxRevisions,
+    int InconclusiveRetries,
+    OfferingCatalog? Judges = null);
+
+/// <summary>A contract parameter bound to the work item whose artifact it reads, from <c>accept Contract(x.output)</c>.</summary>
+public sealed record GateArgument(string Parameter, string WorkItemName);
+
+/// <summary>
+/// One criterion in the form <c>Evaluator(args) op threshold</c> (ADR-0044 decision 3). <see cref="Evaluation"/> is null when it
+/// cannot run, and <see cref="NotRunnable"/> says why; its result is then <c>Inconclusive</c>.
+/// </summary>
+public sealed record GateCriterion(
+    string Name,
+    bool Mandatory,
+    string Source,
+    string Evaluator,
+    IReadOnlyList<string> Arguments,
+    string Operator,
+    decimal Threshold,
+    GateEvaluation? Evaluation,
+    string? NotRunnable = null)
+{
+    /// <summary>Deterministic criteria run before model criteria (ADR-0031 rule 1).</summary>
+    public int Cost => Evaluation is ModelEvaluation ? 1 : 0;
+
+    public bool Meets(decimal score) => Operator switch
+    {
+        "==" => score == Threshold,
+        "!=" => score != Threshold,
+        "<" => score < Threshold,
+        "<=" => score <= Threshold,
+        ">" => score > Threshold,
+        ">=" => score >= Threshold,
+        _ => false,
+    };
+}
+
+/// <summary>How a criterion's evaluator runs.</summary>
+public abstract record GateEvaluation;
+
+/// <summary>A built-in deterministic evaluator the deployment bound to the declared one (ADR-0044 decision 4).</summary>
+public sealed record BuiltInEvaluation(IBuiltInEvaluator Implementation, IReadOnlyDictionary<string, JsonElement> Settings) : GateEvaluation;
+
+/// <summary>
+/// A model evaluator (ADR-0044 decision 5): its rubric, what its model needs, the independence its judge needs, and the lower
+/// bound of its measured agreement, when a calibration record exists.
+/// </summary>
+public sealed record ModelEvaluation(string Rubric, IReadOnlyList<ModelNeed> Needs, string Independence, decimal? AgreementLowerBound) : GateEvaluation;
