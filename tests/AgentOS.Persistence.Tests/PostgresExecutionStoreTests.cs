@@ -581,6 +581,39 @@ public class PostgresExecutionStoreTests : IAsyncLifetime
         Assert.Equal(ExecutionPhase.Running, (await reopened.FindExecutionAsync(execution))!.Phase);
     }
 
+    [Fact]
+    public async Task APinnedStepInputSurvivesReopening()
+    {
+        var execution = new ExecutionId("exec-pinned-step");
+        var catalog = new AdmissionCatalog(
+            [Operator.Id],
+            [
+                new Grant(Acme, Operator.Id, AdmissionActions.StartExecution),
+                new Grant(Acme, Operator.Id, AdmissionActions.ModelCall),
+                new Grant(Acme, Operator.Id, AdmissionActions.PublishArtifact),
+                new Grant(Acme, Operator.Id, AdmissionActions.RecordStep),
+            ]);
+        var pin = new ArtifactReference("gather", 1, ArtifactHash.Of("findings [c1]."));
+        using (var store = new PostgresExecutionStore(ConnectionString))
+        {
+            var pipeline = new AdmissionPipeline(store, catalog);
+            var started = await pipeline.SubmitAsync(Start(execution));
+            var begun = await pipeline.SubmitAsync(ModelCall(execution, "begin", CommandTypes.BeginModelCall, started.State!.Revision,
+                new BeginModelCallPayload("gather", "pinned-1", "model:gather", Turn: 1)));
+            var answered = await pipeline.SubmitAsync(ModelCall(execution, "answer", CommandTypes.CompleteModelCall, begun.State!.Revision,
+                new CompleteModelCallPayload("gather", "pinned-1", "findings [c1].")));
+            var published = await pipeline.SubmitAsync(ModelCall(execution, "publish", CommandTypes.PublishArtifact, answered.State!.Revision,
+                new PublishArtifactPayload("gather", "Findings", "pinned-1", "findings [c1].")));
+            var began = await pipeline.SubmitAsync(ModelCall(execution, "step", CommandTypes.BeginStep, published.State!.Revision,
+                new BeginStepPayload("compose", 1, [pin])));
+            Assert.True(began.Accepted, began.Message);
+        }
+
+        using var reopened = new PostgresExecutionStore(ConnectionString);
+        var step = (await reopened.FindExecutionAsync(execution))!.Steps.Single(journal => journal.WorkItemName == "compose");
+        Assert.Equal(pin, Assert.Single(step.Inputs!));
+    }
+
     private static CommandEnvelope ModelCall(ExecutionId execution, string key, string type, long revision, CommandPayload payload) => new(
         new CommandId("cmd-" + key),
         key,

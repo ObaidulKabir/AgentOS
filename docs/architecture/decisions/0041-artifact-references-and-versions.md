@@ -50,13 +50,13 @@ ADR-0009 leaves several things open, which this record decides: the reference's 
 
 - **Versions and hashes.** `PublishArtifact` takes a version (default 1). A version that already exists is refused with `artifact-exists`; one that skips a number is refused with `artifact-version-out-of-order`. The kernel stores each version's SHA-256 (lowercase hex over the UTF-8 content).
 - **Hash checks on read.** The runner verifies a version's hash before using it as an input. A mismatch is recorded as an `Artifact.IntegrityFailed` event, which the kernel accepts only when the stored content really fails its hash, and the execution then fails. The step does not run.
+- **Pinning in the step journal.** `BeginStep` carries the versions the step reads. Admission refuses a pin that is not a published version with the stated hash (`input-mismatch`). A step that already began reads its pinned versions on a resumed run, not the latest, so a revision published in between does not change what the step reads. Migration `0016_step_inputs.sql` adds the pins to the step table.
 - **Model calls record what they read.** `BeginModelCall` carries the versions it reads. Admission refuses a read of a version that is not published with the stated hash (`input-mismatch`). The journal keeps the inputs, so a trace can show what each call read.
 - **Storage.** Migration `0012_artifact_versions.sql` adds the version and hash to the artifact table, moves its key to include the version, backfills hashes of existing rows, and adds an inputs column to model calls.
 - **Tests.** Kernel: versions, ordering, duplicates, input checks, hash verification. PostgreSQL: versions, hashes and inputs survive a reopen. Runtime: the Market Brief run records that `compose` read `gather` version 1 with its hash.
 
 ### Not built
 
-- **Pinning in the step journal.** Inputs are recorded on each model call, not in a step record. The effect is the same for tracing, but not the layout the decision describes.
 - **The quality status of a version.** No `Unevaluated` or `Failed` state exists yet. Every published version has already passed the citation gate, so the rule holds by construction.
 - **Selectors such as `Latest<A>`.** Only explicit versions are supported.
 - **Revisions publish no versions.** The citation gate revises a failed draft before anything is published, so Market Brief still produces only version 1. The mechanism for version 2 exists and is tested, but nothing uses it yet. Publishing failed drafts as versions would change the gate's flow and is a separate decision.

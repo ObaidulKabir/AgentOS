@@ -90,6 +90,11 @@ public sealed class PostgresExecutionStore : IExecutionStore, IDisposable, IAsyn
         if (await ScalarAsync(connection, "select to_regclass('kernel.verdict')::text", cancellationToken).ConfigureAwait(false) is not string)
             await RunMigrationAsync(connection, "0015_quality_verdicts.sql", cancellationToken).ConfigureAwait(false);
 
+        const string stepInputsColumn =
+            "select 1 from information_schema.columns where table_schema = 'kernel' and table_name = 'step' and column_name = 'inputs'";
+        if (await ScalarAsync(connection, stepInputsColumn, cancellationToken).ConfigureAwait(false) is null)
+            await RunMigrationAsync(connection, "0016_step_inputs.sql", cancellationToken).ConfigureAwait(false);
+
         const string failureColumn =
             "select 1 from information_schema.columns where table_schema = 'kernel' and table_name = 'model_call' and column_name = 'failed_attempts'";
         if (await ScalarAsync(connection, failureColumn, cancellationToken).ConfigureAwait(false) is null)
@@ -426,10 +431,11 @@ public sealed class PostgresExecutionStore : IExecutionStore, IDisposable, IAsyn
 
                 await ExecuteAsync(connection, tx, ct,
                     """
-                    insert into kernel.step (execution_id, ordinal, work_item_name, step_number, outcome)
-                    values ($1, $2, $3, $4, $5)
+                    insert into kernel.step (execution_id, ordinal, work_item_name, step_number, outcome, inputs)
+                    values ($1, $2, $3, $4, $5, $6)
                     """,
-                    beginStep.ExecutionId.Value, stepping.Steps.Count + 1, beginStep.Step.WorkItemName, beginStep.Step.Number, beginStep.Step.Outcome).ConfigureAwait(false);
+                    beginStep.ExecutionId.Value, stepping.Steps.Count + 1, beginStep.Step.WorkItemName, beginStep.Step.Number, beginStep.Step.Outcome,
+                    beginStep.Step.Inputs is null ? null : JsonSerializer.Serialize(beginStep.Step.Inputs)).ConfigureAwait(false);
                 await AdvanceAsync(connection, tx, beginStep, stepping.Phase, stepping.Revision + 1, ct).ConfigureAwait(false);
                 return await CommittedAsync(connection, tx, beginStep, ct).ConfigureAwait(false);
 
@@ -624,7 +630,7 @@ public sealed class PostgresExecutionStore : IExecutionStore, IDisposable, IAsyn
     {
         await using var command = new NpgsqlCommand(
             """
-            select work_item_name, step_number, outcome
+            select work_item_name, step_number, outcome, inputs
             from kernel.step where execution_id = $1 order by ordinal
             """,
             connection, tx);
@@ -635,7 +641,8 @@ public sealed class PostgresExecutionStore : IExecutionStore, IDisposable, IAsyn
         {
             items.Add(new StepJournal(
                 reader.GetString(0), reader.GetInt32(1),
-                await reader.IsDBNullAsync(2, ct).ConfigureAwait(false) ? null : reader.GetString(2)));
+                await reader.IsDBNullAsync(2, ct).ConfigureAwait(false) ? null : reader.GetString(2),
+                await reader.IsDBNullAsync(3, ct).ConfigureAwait(false) ? null : JsonSerializer.Deserialize<ArtifactReference[]>(reader.GetString(3))));
         }
         return items.ToArray();
     }

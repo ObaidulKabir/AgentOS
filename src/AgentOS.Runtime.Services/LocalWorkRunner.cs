@@ -258,7 +258,9 @@ public sealed class LocalWorkRunner
         WorkInput workInput;
         try
         {
-            workInput = WorkInputs.Resolve(item.ArgumentSources, item.DependsOn, started.Input, published);
+            // A step that already began reads the versions it pinned (ADR-0041 decision 4); a new step reads the latest.
+            var pinned = latest.Steps.FirstOrDefault(step => step.WorkItemName == item.WorkItemName)?.Inputs;
+            workInput = WorkInputs.Resolve(item.ArgumentSources, item.DependsOn, started.Input, pinned is null ? published : PinnedVersions(latest, pinned));
         }
         catch (ArtifactIntegrityException integrity)
         {
@@ -305,6 +307,20 @@ public sealed class LocalWorkRunner
             opening,
             cancellationToken).ConfigureAwait(false);
         return await ReactAsync(tenant, issuer, executionId, correlationId, item.ApplicationName, ran, thresholdSwitches, cancellationToken).ConfigureAwait(false);
+    }
+
+    /// <summary>The versions a step pinned when it began, by work item name (ADR-0041 decision 4).</summary>
+    private static Dictionary<string, PublishedArtifact> PinnedVersions(ExecutionState state, IReadOnlyList<ArtifactReference> pinned)
+    {
+        var versions = new Dictionary<string, PublishedArtifact>(StringComparer.Ordinal);
+        foreach (var reference in pinned)
+        {
+            versions[reference.WorkItemName] = state.Artifacts.FirstOrDefault(artifact =>
+                artifact.WorkItemName == reference.WorkItemName && artifact.Version == reference.Version)
+                ?? throw new InvalidOperationException($"'{reference.WorkItemName}' version {reference.Version} is pinned by a step but is not published.");
+        }
+
+        return versions;
     }
 
     /// <summary>Records a stored version that fails its hash, so the execution can be failed with that evidence (ADR-0041).</summary>

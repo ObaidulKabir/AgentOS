@@ -138,7 +138,7 @@ public sealed partial class StandardLoop
                 key: "begin:step:" + executionId.Value + ":" + step.WorkItemName,
                 type: CommandTypes.BeginStep,
                 revision: state.Revision,
-                payload: new BeginStepPayload(step.WorkItemName, 1),
+                payload: new BeginStepPayload(step.WorkItemName, 1, step.Inputs),
                 cancellationToken).ConfigureAwait(false);
             if (!opened.Accepted || opened.State is null)
             {
