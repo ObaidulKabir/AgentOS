@@ -60,6 +60,9 @@
     <EmbeddedResource Include="..\..\db\migrations\0017_work_splits.sql">
       <LogicalName>AgentOS.Persistence.0017_work_splits.sql</LogicalName>
     </EmbeddedResource>
+    <EmbeddedResource Include="..\..\db\migrations\0018_gate_criteria.sql">
+      <LogicalName>AgentOS.Persistence.0018_gate_criteria.sql</LogicalName>
+    </EmbeddedResource>
   </ItemGroup>
 
 </Project>

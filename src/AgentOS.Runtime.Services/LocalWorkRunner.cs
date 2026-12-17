@@ -1,5 +1,6 @@
 using AgentOS.Abstractions;
 using AgentOS.Agent;
+using AgentOS.Agent.Quality;
 using AgentOS.Gateways.Inference;
 using AgentOS.Kernel.Admission;
 using AgentOS.Kernel.State;
@@ -296,12 +297,27 @@ public sealed class LocalWorkRunner
             offering,
             item.ReserveUsd,
             offeredTools.Length > 0 ? offeredTools : null,
-            item.Gated,
+            WithJudges(item.Gate, selection),
             workInput.Sources,
             spaceName,
             item.MaySplit);
         var ran = await RunWithSplitsAsync(tenant, issuer, executionId, correlationId, workStep, opening, cancellationToken).ConfigureAwait(false);
         return await ReactAsync(tenant, issuer, executionId, correlationId, item.ApplicationName, ran, thresholdSwitches, cancellationToken).ConfigureAwait(false);
+    }
+
+    /// <summary>
+    /// A gate's judges (ADR-0044 decision 5): the run's selection catalog, which knows the producer's offering, plus any offering
+    /// the quality setup adds; the setup's offerings alone when the run pins its offering.
+    /// </summary>
+    private static GateDefinition? WithJudges(GateDefinition? gate, ModelSelection? selection)
+    {
+        if (gate is null || selection is null)
+        {
+            return gate;
+        }
+
+        var added = (gate.Judges?.Offerings ?? []).Where(offering => selection.Catalog.Offerings.All(known => known.Id != offering.Id));
+        return gate with { Judges = new AgentOS.Resources.OfferingCatalog(selection.Catalog.Version, [.. selection.Catalog.Offerings, .. added]) };
     }
 
     /// <summary>The most times one step may split and join before the run stops it (ADR-0043). The model's tool rounds bound it too.</summary>
@@ -403,7 +419,7 @@ public sealed class LocalWorkRunner
             parent.PinnedOfferingId,
             parent.ReserveUsd,
             parent.Tools,
-            Gated: false,
+            Gate: null,
             Inputs: sources,
             Space: null,
             MaySplit: parent.MaySplit);
@@ -536,7 +552,7 @@ public sealed record PlannedWork(
     decimal? ReserveUsd = null,
     IReadOnlyDictionary<string, string>? ProfileOfferings = null,
     IReadOnlyList<string>? AgentUses = null,
-    bool Gated = false,
+    GateDefinition? Gate = null,
     bool MaySplit = false);
 
 /// <summary>Choose each work item's offering from <paramref name="Catalog"/> instead of pinning one.</summary>

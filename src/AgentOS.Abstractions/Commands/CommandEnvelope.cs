@@ -40,6 +40,7 @@ public static class CommandTypes
     public const string DefineSpace = "DefineSpace";
     public const string PostInteraction = "PostInteraction";
     public const string RecordQualityVerdict = "RecordQualityVerdict";
+    public const string RecordGateVerdict = "RecordGateVerdict";
     public const string RecordArtifactIntegrityFailure = "RecordArtifactIntegrityFailure";
     public const string ProposeSplit = "ProposeSplit";
     public const string RecordToolAnswer = "RecordToolAnswer";
@@ -67,6 +68,7 @@ public static class EventTypes
     public const string SpaceDefined = "Space.Defined";
     public const string SpaceInteractionPosted = "Space.InteractionPosted";
     public const string QualityVerdictRecorded = "Quality.VerdictRecorded";
+    public const string GateDecided = "Quality.GateDecided";
     public const string ArtifactIntegrityFailed = "Artifact.IntegrityFailed";
     public const string WorkItemSplit = "WorkItem.Split";
     public const string ToolAnswerRecorded = "Tool.AnswerRecorded";
@@ -139,11 +141,26 @@ public sealed record DefineSpacePayload(string SpaceName, string Pattern, IReadO
 /// </summary>
 public sealed record PostInteractionPayload(string SpaceName, string Sender, string Recipient, string Kind, string Content, ArtifactReference? Artifact = null) : CommandPayload;
 
+/// <summary>The outcomes of a criterion or a gate (ADR-0031).</summary>
+public static class QualityOutcomes
+{
+    public const string Passed = "Passed";
+    public const string Failed = "Failed";
+    public const string Inconclusive = "Inconclusive";
+
+    public static bool IsKnown(string? outcome) => outcome is Passed or Failed or Inconclusive;
+}
+
 /// <summary>
-/// Records one quality verdict on a draft (ADR-0031). <see cref="Uncited"/> lists the factual sentences that failed, and
-/// <see cref="ValidIds"/> the finding ids the check accepted.
+/// One criterion's result on one draft (ADR-0031, ADR-0044): its outcome, whether the criterion is mandatory, the score and the
+/// evaluator's confidence when there are any, a rationale, and evidence. The quality engine records it.
 /// </summary>
-public sealed record RecordQualityVerdictPayload(string WorkItemName, int Draft, string Criterion, bool Passed, int Factual, IReadOnlyList<string> Uncited, IReadOnlyList<string> ValidIds) : CommandPayload;
+public sealed record RecordQualityVerdictPayload(
+    string WorkItemName, int Draft, string Criterion, string Outcome, bool Mandatory,
+    decimal? Score, decimal? Confidence, string? Rationale, IReadOnlyList<string> Evidence) : CommandPayload;
+
+/// <summary>A gate's verdict on one draft (ADR-0044): its contract's outcome, and the mandatory criteria that did not pass.</summary>
+public sealed record RecordGateVerdictPayload(string WorkItemName, int Draft, string Contract, string Outcome, IReadOnlyList<string> NotPassed) : CommandPayload;
 
 /// <summary>
 /// Records that a read found a stored version whose content no longer hashes to its reference (ADR-0041). The kernel

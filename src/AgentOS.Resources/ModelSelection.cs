@@ -194,6 +194,15 @@ public static class ModelSelector
             Objective);
     }
 
+    /// <summary>Why an offering does not meet these needs, or null when it does (ADR-0026). The quality engine reuses it for judges.</summary>
+    public static string? UnmetNeed(ModelOffering offering, IReadOnlyList<ModelNeed> needs) => Unmet(offering, needs);
+
+    /// <summary>Whether a judge is independent of a producer at a level: null or L1, L2 or by modelFamily, by provider (ADR-0030).</summary>
+    public static bool IsIndependent(ModelOffering producer, ModelOffering judge, string? level) => Independent(producer, judge, level);
+
+    /// <summary>The listed price used to rank offerings; null when unknown.</summary>
+    public static decimal? ListedPriceOf(ModelOffering offering) => ListedPrice(offering);
+
     private static decimal? ListedPrice(ModelOffering offering) => offering.InputUsdPerMillion + offering.OutputUsdPerMillion;
 
     private static bool Independent(ModelOffering producer, ModelOffering judge, string? level) => level switch

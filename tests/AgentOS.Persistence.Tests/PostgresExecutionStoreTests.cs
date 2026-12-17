@@ -498,7 +498,7 @@ public class PostgresExecutionStoreTests : IAsyncLifetime
         payload);
 
     [Fact]
-    public async Task AQualityVerdictSurvivesReopening()
+    public async Task ACriterionResultAndAGateVerdictSurviveReopening()
     {
         var execution = new ExecutionId("exec-verdict");
         var catalog = new AdmissionCatalog(
@@ -507,6 +507,7 @@ public class PostgresExecutionStoreTests : IAsyncLifetime
                 new Grant(Acme, Operator.Id, AdmissionActions.StartExecution),
                 new Grant(Acme, Operator.Id, AdmissionActions.ModelCall),
                 new Grant(Acme, Operator.Id, AdmissionActions.PublishArtifact),
+                new Grant(Acme, Operator.Id, AdmissionActions.QualityVerdict),
             ]);
         using (var store = new PostgresExecutionStore(ConnectionString))
         {
@@ -517,16 +518,22 @@ public class PostgresExecutionStoreTests : IAsyncLifetime
             var answered = await pipeline.SubmitAsync(ModelCall(execution, "answer", CommandTypes.CompleteModelCall, begun.State!.Revision,
                 new CompleteModelCallPayload("compose", "pinned-1", "The deadline is March.")));
             var judged = await pipeline.SubmitAsync(ModelCall(execution, "verdict", CommandTypes.RecordQualityVerdict, answered.State!.Revision,
-                new RecordQualityVerdictPayload("compose", 1, "citation", false, 1, ["The deadline is March."], ["c1"])));
+                new RecordQualityVerdictPayload("compose", 1, "Consistency", QualityOutcomes.Inconclusive, true, 0.7m, 0.3m, "Not confident.", ["Uncited: The deadline is March."])));
             Assert.True(judged.Accepted, judged.Message);
+            var decided = await pipeline.SubmitAsync(ModelCall(execution, "gate", CommandTypes.RecordGateVerdict, judged.State!.Revision,
+                new RecordGateVerdictPayload("compose", 1, "BriefAcceptance", QualityOutcomes.Inconclusive, ["Consistency"])));
+            Assert.True(decided.Accepted, decided.Message);
         }
 
         using var reopened = new PostgresExecutionStore(ConnectionString);
         var state = (await reopened.FindExecutionAsync(execution))!;
-        var verdict = state.VerdictOf("compose", 1, "citation")!;
-        Assert.False(verdict.Passed);
-        Assert.Equal(["The deadline is March."], verdict.Uncited);
-        Assert.Equal(["c1"], verdict.ValidIds);
+        var verdict = state.VerdictOf("compose", 1, "Consistency")!;
+        Assert.Equal((QualityOutcomes.Inconclusive, true, 0.7m, 0.3m, "Not confident."),
+            (verdict.Outcome, verdict.Mandatory, verdict.Score, verdict.Confidence, verdict.Rationale));
+        Assert.Equal(["Uncited: The deadline is March."], verdict.Evidence);
+        var gate = state.GateVerdictOf("compose", 1)!;
+        Assert.Equal(("BriefAcceptance", QualityOutcomes.Inconclusive), (gate.Contract, gate.Outcome));
+        Assert.Equal(["Consistency"], gate.NotPassed);
     }
 
     [Fact]

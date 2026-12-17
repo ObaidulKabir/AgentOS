@@ -18,19 +18,37 @@ public class CliProviderTests
         var keyVariable = "AOS_TEST_KEY_" + Guid.NewGuid().ToString("N");
         Environment.SetEnvironmentVariable(keyVariable, "sk-local-test");
         var connections = Connections(provider.BaseUrl, keyVariable);
+        // The gate runs for real: built-ins bound, Consistency calibrated, and a judge of another family (ADR-0044).
+        var quality = Path.Combine(Path.GetTempPath(), $"aos-cli-test-quality-{Guid.NewGuid():N}.json");
+        File.WriteAllText(quality, """
+            {
+              "evaluators": {
+                "CitationCoverage": { "builtin": "citation-coverage" },
+                "Readability": { "builtin": "max-length", "chars": 4000 }
+              },
+              "calibration": { "Consistency": { "agreementLowerBound": 0.9 } },
+              "version": "test",
+              "offerings": {
+                "brief": { "modelFamily": "acme", "tier": "standard", "contextWindow": 200000 },
+                "judge": { "modelFamily": "other", "tier": "advanced", "contextWindow": 200000 }
+              }
+            }
+            """);
         var store = new InMemoryExecutionStore();
         try
         {
             var (exitCode, stdout, stderr) = await Run(
-                ["run", "--local", MarketBriefPath(), "--offering", "brief", "--input", "EU payments", "--providers", connections, "--execution", "via-provider"], store);
+                ["run", "--local", MarketBriefPath(), "--offering", "brief", "--input", "EU payments", "--providers", connections, "--quality", quality, "--execution", "via-provider"], store);
 
             Assert.True(exitCode == 0, stderr);
             Assert.Equal(2, stdout.Split("answer from local-model").Length - 1);
-            Assert.Contains("event 16 Execution.Completed", stdout);
+            Assert.Contains("event 21 Execution.Completed", stdout);
             Assert.Equal(ExecutionPhase.Completed, (await store.FindExecutionAsync(new ExecutionId("via-provider")))!.Phase);
-            Assert.Equal(2, provider.Requests.Count);
+            // Two producer calls, and the gate's judge on its own offering and model.
+            Assert.Equal(3, provider.Requests.Count);
             Assert.All(provider.Requests, request => Assert.Equal("Bearer sk-local-test", request.Authorization));
-            Assert.All(provider.Requests, request => Assert.Equal("local-model", request.Model));
+            Assert.Equal(2, provider.Requests.Count(request => request.Model == "local-model"));
+            Assert.Single(provider.Requests, request => request.Model == "judge-model");
             Assert.Contains(provider.Requests, request => request.UserMessage == "EU payments");
             Assert.DoesNotContain("sk-local-test", stdout + stderr);
         }
@@ -38,6 +56,7 @@ public class CliProviderTests
         {
             Environment.SetEnvironmentVariable(keyVariable, null);
             File.Delete(connections);
+            File.Delete(quality);
         }
     }
 
@@ -108,7 +127,11 @@ public class CliProviderTests
         var path = Path.Combine(Path.GetTempPath(), $"aos-providers-{Guid.NewGuid():N}.json");
         File.WriteAllText(path, JsonSerializer.Serialize(new
         {
-            offerings = new Dictionary<string, object> { ["brief"] = new { apiBaseUrl = baseUrl, modelId = "local-model", apiKeyEnv = keyVariable } },
+            offerings = new Dictionary<string, object>
+            {
+                ["brief"] = new { apiBaseUrl = baseUrl, modelId = "local-model", apiKeyEnv = keyVariable },
+                ["judge"] = new { apiBaseUrl = baseUrl, modelId = "judge-model", apiKeyEnv = keyVariable },
+            },
         }));
         return path;
     }
@@ -200,9 +223,13 @@ public class CliProviderTests
                     _requests.Add(new ReceivedRequest(context.Request.Headers["Authorization"], model, user));
                 }
 
+                // The judge model answers as an evaluator; any other model writes a cited answer.
+                var content = model == "judge-model"
+                    ? """{"score": 0.9, "confidence": 0.9, "rationale": "Supported."}"""
+                    : "answer from " + model + " [c1].";
                 var answer = Encoding.UTF8.GetBytes(JsonSerializer.Serialize(new
                 {
-                    choices = new[] { new { message = new { role = "assistant", content = "answer from " + model + " [c1]." } } },
+                    choices = new[] { new { message = new { role = "assistant", content } } },
                 }));
                 context.Response.ContentType = "application/json";
                 await context.Response.OutputStream.WriteAsync(answer);

@@ -87,6 +87,7 @@ What becomes easier, what becomes harder, and what follow-up work it creates.
 | [0041](0041-artifact-references-and-versions.md) | Artifact references pin a version by content hash; a model call records the versions it reads; revisions append versions | DM-10, AOL §4.4, §4.6, Runtime §8.2 | Accepted, built in part |
 | [0042](0042-shared-directed-space-and-conversation.md) | A directed space is an execution-scoped record of interactions, posted as admitted commands; message rights come from autonomy and membership | DM §6.1 to §6.3, AOL §4, Runtime §6.4 | Accepted, built in part |
 | [0043](0043-agent-proposed-work-splits.md) | An agent may split its own open work item into dependent items under `work.split`, limited by the depth in its autonomy; the parent joins their outputs | DM §4.3, §5.2, AOL §2, Runtime §4.4 | Accepted, built |
+| [0044](0044-running-a-contracts-criteria.md) | The quality engine runs a contract's criteria as its own principal: built-in deterministic evaluators bound by the deployment, and calibrated model evaluators at L2 | RQ §8 to §10, §17; Runtime §6.3, §8.6 | Accepted, built |
 
 ### Deliberately not locked
 

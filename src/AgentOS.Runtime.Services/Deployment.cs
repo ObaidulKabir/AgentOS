@@ -1,5 +1,6 @@
 using System.Globalization;
 using AgentOS.Abstractions;
+using AgentOS.Agent.Quality;
 using AgentOS.Kernel.Admission;
 using AgentOS.Kernel.State;
 using AgentOS.Language.Csm;
@@ -32,12 +33,19 @@ public sealed record Deployment(
     /// <summary>What the application needs from a model, used when offerings are selected rather than pinned.</summary>
     public ModelNeeds? Models { get; init; }
 
+    /// <summary>The gate each gated work item runs, compiled from its <c>accept</c> (ADR-0044).</summary>
+    public IReadOnlyDictionary<string, GateDefinition> Gates { get; init; } = new Dictionary<string, GateDefinition>();
+
+    /// <summary>The quality engine: a system principal separate from every agent, which records every gate result (ADR-0044).</summary>
+    public static Principal QualityEngine { get; } = new(new PrincipalId(QualityGates.EnginePrincipal), CommandOrigin.System);
+
     /// <summary>Who the application's reactions act as. They pass admission like any other command (AOL-07).</summary>
     public static Principal Reactor(string applicationName) =>
         new(new PrincipalId("application:" + applicationName), CommandOrigin.Application);
 
     /// <summary>Parses, checks and lowers <paramref name="source"/>, then compiles its first application.</summary>
-    public static DeploymentCompilation Compile(string source, TenantId tenant, Principal host, IEnumerable<PrincipalId> callers)
+    /// <param name="quality">Evaluator bindings, calibration records and judge offerings for the application's gates (ADR-0044).</param>
+    public static DeploymentCompilation Compile(string source, TenantId tenant, Principal host, IEnumerable<PrincipalId> callers, QualitySetup? quality = null)
     {
         ArgumentNullException.ThrowIfNull(source);
         var diagnostics = new DiagnosticBag();
@@ -61,11 +69,12 @@ public sealed record Deployment(
             return new DeploymentCompilation(diagnostics, null, "module has no achievement work item");
         }
 
-        return new DeploymentCompilation(diagnostics, FromModule(compiled, plan, tenant, host, callers), null);
+        return new DeploymentCompilation(diagnostics, FromModule(compiled, plan, tenant, host, callers, quality), null);
     }
 
     public static Deployment FromModule(
-        CompiledModule compiled, IReadOnlyList<DeclaredWorkItem> plan, TenantId tenant, Principal host, IEnumerable<PrincipalId> callers)
+        CompiledModule compiled, IReadOnlyList<DeclaredWorkItem> plan, TenantId tenant, Principal host, IEnumerable<PrincipalId> callers,
+        QualitySetup? quality = null)
     {
         ArgumentNullException.ThrowIfNull(compiled);
         ArgumentNullException.ThrowIfNull(plan);
@@ -79,7 +88,10 @@ public sealed record Deployment(
             new(tenant, host.Id, AdmissionActions.RecordStep),
             new(tenant, host.Id, AdmissionActions.CompleteExecution),
             new(tenant, host.Id, AdmissionActions.FailExecution),
+            new(tenant, QualityEngine.Id, AdmissionActions.QualityVerdict),
+            new(tenant, QualityEngine.Id, AdmissionActions.ModelCall),
         };
+        known.Add(QualityEngine.Id);
         foreach (var caller in callers)
         {
             known.Add(caller);
@@ -154,10 +166,7 @@ public sealed record Deployment(
         }
 
         var switches = ReactionsOf(application, profiles, warnAt, warnings);
-        foreach (var item in plan.Where(item => item.AcceptContract is not null))
-        {
-            warnings.Add($"quality gate '{item.AcceptContract}' of work item '{item.WorkItemName}' runs only its citation criterion; its other criteria are not run yet");
-        }
+        var gates = QualityGates.Build(compiled, plan, quality ?? QualitySetup.Empty, warnings);
 
         var spaces = compiled.Nodes.OfType<ApplicationVersionCsm>().FirstOrDefault()?.Spaces
             ?.Select(space => new SpaceDefinition(space.Name, space.Pattern, space.Members)).ToArray() ?? [];
@@ -173,6 +182,7 @@ public sealed record Deployment(
             ThresholdSwitches = switches,
             Spaces = spaces,
             Models = ModelNeeds.From(compiled, plan),
+            Gates = gates,
         };
     }
 
@@ -226,7 +236,7 @@ public sealed record Deployment(
     }
 
     /// <summary>The plan with one pinned offering for every model call (M1/M2: no model selection yet).</summary>
-    /// <param name="reserveUsd">The most each model call may cost, reserved before it is sent. When omitted and the application has a readable money limit, each call reserves an equal share of that limit.</param>
+    /// <param name="reserveUsd">The most each model call may cost, reserved before it is sent. When omitted and the application has a readable money limit, each call, counting a gate's model evaluations, reserves an equal share of that limit.</param>
     public IReadOnlyList<PlannedWork> PlanWith(
         string pinnedOfferingId, decimal? reserveUsd = null, IReadOnlyDictionary<(string Agent, string Profile), string>? profileOfferings = null)
     {
@@ -242,7 +252,7 @@ public sealed record Deployment(
             item.ArgumentSources,
             reserve,
             profileOfferings?.Where(entry => entry.Key.Agent == item.Assignee)
-                .ToDictionary(entry => entry.Key.Profile, entry => entry.Value, StringComparer.Ordinal), item.AgentUses, item.AcceptContract is not null,
+                .ToDictionary(entry => entry.Key.Profile, entry => entry.Value, StringComparer.Ordinal), item.AgentUses, Gates.GetValueOrDefault(item.WorkItemName),
             Catalog.SplitDepthFor(new PrincipalId(item.Assignee)) > 0)).ToArray();
     }
 
@@ -254,7 +264,9 @@ public sealed record Deployment(
             return null;
         }
 
-        return decimal.Round(hard.Value / Plan.Count, 2, MidpointRounding.ToZero);
+        // A gate's model evaluations are model calls charged to the gated work item (ADR-0044), so each one takes a share too.
+        var calls = Plan.Count + Gates.Values.Sum(gate => gate.Criteria.Count(criterion => criterion.Evaluation is ModelEvaluation));
+        return decimal.Round(hard.Value / calls, 2, MidpointRounding.ToZero);
     }
 
     /// <summary>Reads a money limit written as a non-negative amount in USD (for example "10 USD"); anything else is null.</summary>

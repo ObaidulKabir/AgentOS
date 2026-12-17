@@ -158,6 +158,15 @@ public sealed record RecordArtifactIntegrityFailureCommit(
     PendingEvent Event,
     long ExpectedRevision) : CommitRequest(Tenant, ExecutionId, Idempotency, Event);
 
+/// <summary>Records a gate's verdict on one draft (ADR-0044).</summary>
+public sealed record RecordGateVerdictCommit(
+    TenantId Tenant,
+    ExecutionId ExecutionId,
+    IdempotencyRecord Idempotency,
+    PendingEvent Event,
+    long ExpectedRevision,
+    GateVerdict Verdict) : CommitRequest(Tenant, ExecutionId, Idempotency, Event);
+
 public sealed record RecordQualityVerdictCommit(
     TenantId Tenant,
     ExecutionId ExecutionId,

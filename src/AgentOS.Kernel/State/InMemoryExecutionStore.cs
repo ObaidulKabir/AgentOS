@@ -267,6 +267,26 @@ public sealed class InMemoryExecutionStore : IExecutionStore
                     _idempotency[idemKey] = integrityCommit.Idempotency;
                     return new CommitOutcome(CommitOutcomeKind.Committed, integrityCommit.Idempotency, recordedState);
 
+                case RecordGateVerdictCommit gateCommit:
+                    if (!_executions.TryGetValue(gateCommit.ExecutionId, out var gating)
+                        || gating.Tenant != gateCommit.Tenant
+                        || gating.Revision != gateCommit.ExpectedRevision
+                        || gating.Phase != ExecutionPhase.Running
+                        || gating.GateVerdictOf(gateCommit.Verdict.WorkItemName, gateCommit.Verdict.Draft) is not null)
+                    {
+                        return new CommitOutcome(CommitOutcomeKind.Conflict, null, null);
+                    }
+
+                    var gatedState = gating with
+                    {
+                        GateVerdicts = (gating.GateVerdicts ?? []).Append(gateCommit.Verdict).ToArray(),
+                        Revision = gating.Revision + 1,
+                    };
+                    AppendExecution(gatedState, gateCommit.Event, gatedState.Revision);
+                    _executions[gatedState.Id] = gatedState;
+                    _idempotency[idemKey] = gateCommit.Idempotency;
+                    return new CommitOutcome(CommitOutcomeKind.Committed, gateCommit.Idempotency, gatedState);
+
                 case RecordQualityVerdictCommit verdictCommit:
                     if (!_executions.TryGetValue(verdictCommit.ExecutionId, out var judged)
                         || judged.Tenant != verdictCommit.Tenant

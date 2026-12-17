@@ -157,6 +157,8 @@ public static class AdmissionActions
     public const string DefineSpace = "space.define";
     /// <summary>Splitting an agent's own work item (ADR-0037, ADR-0043).</summary>
     public const string WorkSplit = "work.split";
+    /// <summary>Recording criterion results and gate verdicts: the quality engine's own action (ADR-0044).</summary>
+    public const string QualityVerdict = "quality.verdict";
     /// <summary>The bare action for posting an interaction: a grant to post at all (ADR-0042).</summary>
     public const string Message = "coordination.message";
 

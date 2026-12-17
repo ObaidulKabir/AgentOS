@@ -16,7 +16,7 @@ public class DirectedSpaceRunTests
     public async Task AResearcherPostsToItsWriterAndTheWriterReadsTheMessage()
     {
         var host = new Principal(new PrincipalId("aos-local"), CommandOrigin.System);
-        var compiled = Deployment.Compile(File.ReadAllText(MarketBriefPath()), Tenant, host, callers: []);
+        var compiled = Deployment.Compile(File.ReadAllText(MarketBriefPath()), Tenant, host, callers: [], MarketBriefQuality.Setup);
         Assert.Null(compiled.Error);
         var deployment = compiled.Deployment!;
         Assert.Single(deployment.Spaces);
@@ -28,6 +28,7 @@ public class DirectedSpaceRunTests
                 new TurnResponse(string.Empty, "Findings: two sources agree [c1].", []),
             ],
             ["compose"] = [new TurnResponse(string.Empty, "EU payments are regulated [c1].", [])],
+            ["compose#gate:Consistency:1"] = [new TurnResponse(string.Empty, MarketBriefQuality.JudgeAnswer, [])],
         });
         var store = new InMemoryExecutionStore();
 
@@ -53,8 +54,10 @@ public class DirectedSpaceRunTests
         var researcher = new PrincipalId("Researcher");
         var writer = new PrincipalId("Writer");
         return new AdmissionCatalog(
-            [host, researcher, writer],
+            [host, researcher, writer, Deployment.QualityEngine.Id],
             [
+                new Grant(deployment.Tenant, Deployment.QualityEngine.Id, AdmissionActions.QualityVerdict),
+                new Grant(deployment.Tenant, Deployment.QualityEngine.Id, AdmissionActions.ModelCall),
                 .. new[] { AdmissionActions.StartExecution, AdmissionActions.RecordStep, AdmissionActions.CompleteExecution, AdmissionActions.DefineSpace }
                     .Select(action => new Grant(deployment.Tenant, host, action)),
                 .. new[] { researcher, writer }.SelectMany(agent => new[] { AdmissionActions.ModelCall, AdmissionActions.PublishArtifact, AdmissionActions.Message }
