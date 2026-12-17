@@ -149,7 +149,8 @@ public sealed record RecordQualityVerdictPayload(string WorkItemName, int Draft,
 public sealed record RecordArtifactIntegrityFailurePayload(string WorkItemName, int Version, string ExpectedHash, string ObservedHash) : CommandPayload;
 
 /// <summary>Opens the one step for a work item. A later begin of the same item is rejected; recovery continues this step.</summary>
-public sealed record BeginStepPayload(string WorkItemName, int StepNumber) : CommandPayload;
+/// <summary>Begins a step. <see cref="Inputs"/> are the versions the step pins for its whole run (ADR-0041 decision 4).</summary>
+public sealed record BeginStepPayload(string WorkItemName, int StepNumber, IReadOnlyList<ArtifactReference>? Inputs = null) : CommandPayload;
 
 /// <summary>Closes an open step after its artifact has been published.</summary>
 public sealed record CompleteStepPayload(string WorkItemName) : CommandPayload;

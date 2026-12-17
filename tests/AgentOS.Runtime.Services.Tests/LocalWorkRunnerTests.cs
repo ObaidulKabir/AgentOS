@@ -1207,4 +1207,51 @@ public class LocalWorkRunnerTests
             ? null
             : state with { Artifacts = state.Artifacts.Select(artifact => artifact.WorkItemName == workItemName ? artifact with { Content = content } : artifact).ToArray() };
     }
+    [Fact]
+    public async Task AResumedRunReadsTheVersionItsStepPinnedNotTheLatest()
+    {
+        // compose's call fails on the first run, so its step stays open, pinned to gather version 1.
+        var gateway = new FailOnceGateway("compose");
+        var (runner, store, pipeline) = Runner(gateway);
+        var executionId = new ExecutionId("exec-pinned");
+        var plan = Planned(Plan(File.ReadAllText(MarketBriefPath())));
+        var first = await runner.RunPlanAsync(Tenant, Issuer, executionId, new CorrelationId("corr"), plan, "EU payments");
+        Assert.False(first.Completed);
+        var open = (await store.FindExecutionAsync(executionId))!;
+        Assert.Equal(ExecutionPhase.Running, open.Phase);
+
+        // gather is published again before the resume, so the latest version differs from the pinned one.
+        var declaredType = plan.Single(item => item.WorkItemName == "gather").ArtifactType;
+        var revised = await pipeline.SubmitAsync(Command(executionId, "revise-gather", CommandTypes.PublishArtifact, open.Revision,
+            new PublishArtifactPayload("gather", declaredType, "pinned-1", "out:gather v2 [c1]", 2)));
+        Assert.True(revised.Accepted, revised.Message);
+
+        var resumed = await runner.RunPlanAsync(Tenant, Issuer, executionId, new CorrelationId("corr"), plan, "EU payments");
+
+        Assert.True(resumed.Completed, resumed.Failure);
+        Assert.Equal(
+            [new ArtifactReference("gather", 1, ArtifactHash.Of("out:gather [c1]."))],
+            resumed.State!.Steps.Single(step => step.WorkItemName == "compose").Inputs!);
+        Assert.Equal("out:gather [c1].", gateway.Requests.Last(request => request.WorkItemName == "compose").InputText);
+    }
+
+    /// <summary>Fails the first call for one work item, then answers like <see cref="FailingGateway"/>, and records every request.</summary>
+    private sealed class FailOnceGateway(string failFor) : IInferenceGateway
+    {
+        private bool _failed;
+
+        public List<InferenceRequest> Requests { get; } = [];
+
+        public Task<InferenceResponse> CompleteAsync(InferenceRequest request, CancellationToken cancellationToken = default)
+        {
+            Requests.Add(request);
+            if (request.WorkItemName == failFor && !_failed)
+            {
+                _failed = true;
+                return Task.FromException<InferenceResponse>(new InferenceException("The provider did not answer."));
+            }
+
+            return Task.FromResult(new InferenceResponse(request.OfferingId, "out:" + request.WorkItemName + (request.WorkItemName is "gather" or "compose" ? " [c1]." : "")));
+        }
+    }
 }

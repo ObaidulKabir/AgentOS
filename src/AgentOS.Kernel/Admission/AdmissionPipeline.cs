@@ -363,7 +363,7 @@ public sealed class AdmissionPipeline
                     stepNumber = step.StepNumber,
                 })),
                 command.ExpectedRevision ?? throw new InvalidOperationException("State stage requires a revision."),
-                new StepJournal(step.WorkItemName, step.StepNumber, Outcome: null)),
+                new StepJournal(step.WorkItemName, step.StepNumber, Outcome: null, Inputs: step.Inputs)),
             CompleteStepPayload done => new CompleteStepCommit(
                 command.Tenant,
                 command.ExecutionId,
@@ -921,6 +921,10 @@ public sealed class AdmissionPipeline
                 return false;
             case BeginStepPayload begin when visible.Steps.Any(s => s.WorkItemName == begin.WorkItemName):
                 problem = new CheckProblem("step-exists", "This work item already has a step.");
+                return false;
+            case BeginStepPayload begin when begin.Inputs?.Any(input => !visible.Artifacts.Any(a => a.WorkItemName == input.WorkItemName
+                && a.Version == input.Version && a.ContentHash == input.ContentHash)) == true:
+                problem = new CheckProblem("input-mismatch", "A step may pin only artifact versions that are published with the stated hash.");
                 return false;
             case CompleteStepPayload when visible is null:
                 problem = new CheckProblem("execution-missing", "Execution does not exist.");

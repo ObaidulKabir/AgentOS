@@ -54,6 +54,9 @@
     <EmbeddedResource Include="..\..\db\migrations\0015_quality_verdicts.sql">
       <LogicalName>AgentOS.Persistence.0015_quality_verdicts.sql</LogicalName>
     </EmbeddedResource>
+    <EmbeddedResource Include="..\..\db\migrations\0016_step_inputs.sql">
+      <LogicalName>AgentOS.Persistence.0016_step_inputs.sql</LogicalName>
+    </EmbeddedResource>
   </ItemGroup>
 
 </Project>

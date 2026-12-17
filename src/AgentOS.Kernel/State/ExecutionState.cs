@@ -78,7 +78,8 @@ public sealed record QualityVerdict(string WorkItemName, int Draft, string Crite
 /// One step of a work item. <see cref="Outcome"/> is null while the step is open.
 /// A replacement instance continues this step instead of starting another (ADR-0014).
 /// </summary>
-public sealed record StepJournal(string WorkItemName, int Number, string? Outcome);
+/// <summary>One step of a work item. <see cref="Inputs"/> are the versions it pinned when it began; a resumed run reads those (ADR-0041).</summary>
+public sealed record StepJournal(string WorkItemName, int Number, string? Outcome, IReadOnlyList<ArtifactReference>? Inputs = null);
 
 /// <summary>
 /// Authoritative condition of one execution. <see cref="Revision"/> is the sequence number of
