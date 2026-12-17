@@ -31,6 +31,22 @@ public sealed class AdmissionPipeline
         _ids = ids ?? new GuidEventIdGenerator();
     }
 
+    /// <summary>
+    /// Whether a principal holds a grant of <paramref name="action"/> now, for any of <paramref name="resources"/>. For checks
+    /// that are not commands, such as reading an execution (ADR-0046).
+    /// </summary>
+    public bool Permits(TenantId tenant, PrincipalId principal, string action, IReadOnlyCollection<string> resources) =>
+        _catalog.IsKnown(tenant, principal) && _catalog.HasGrant(tenant, principal, action, resources, _clock.GetUtcNow());
+
+    /// <summary>
+    /// The resources a command names for its grant: its execution, and for a start its application too. Only what the command
+    /// carries counts, because permission is decided before the execution is read (ADR-0004).
+    /// </summary>
+    private static string[] ResourcesOf(CommandEnvelope command) =>
+        command.Payload is StartExecutionPayload start
+            ? [ResourcePattern.Execution(command.ExecutionId.Value), ResourcePattern.Application(start.ApplicationName)]
+            : [ResourcePattern.Execution(command.ExecutionId.Value)];
+
     /// <summary>Lets a runtime ask before sending <see cref="CommandTypes.RecordBudgetThreshold"/>; admission still checks.</summary>
     public bool ThresholdCrossed(ExecutionState state) => _catalog.ThresholdCrossed(state);
 
@@ -59,7 +75,7 @@ public sealed class AdmissionPipeline
         trace.Add(new StageTrace(AdmissionStage.Envelope, "envelope-valid", StageOutcome.Passed));
         trace.Add(new StageTrace(AdmissionStage.Deduplication, "first-delivery", StageOutcome.Passed));
 
-        if (command.Issuer is null || !_catalog.IsKnown(command.Issuer.Id))
+        if (command.Issuer is null || !_catalog.IsKnown(command.Tenant, command.Issuer.Id))
         {
             return await RejectAsync(epoch, command, AdmissionStage.Authentication, "issuer-unknown", "unauthenticated", "Issuer is not a known principal.", trace, appendToExecution: false, cancellationToken).ConfigureAwait(false);
         }
@@ -69,7 +85,7 @@ public sealed class AdmissionPipeline
         // Permission uses the catalog only. It must not read the execution, so a missing grant
         // looks the same whether or not the target exists (ADR-0004: permission before state).
         var action = ActionFor(command.Type);
-        if (!_catalog.HasGrant(command.Tenant, command.Issuer.Id, action))
+        if (!_catalog.HasGrant(command.Tenant, command.Issuer.Id, action, ResourcesOf(command), _clock.GetUtcNow()))
         {
             return await RejectAsync(epoch, command, AdmissionStage.Permission, "no-grant", "forbidden", "Issuer has no grant for this action in this tenant.", trace, appendToExecution: false, cancellationToken).ConfigureAwait(false);
         }

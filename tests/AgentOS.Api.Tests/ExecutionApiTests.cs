@@ -507,9 +507,11 @@ public class ExecutionApiTests
                     new Grant(Acme, new PrincipalId("operator"), AdmissionActions.StartExecution),
                     new Grant(Acme, new PrincipalId("operator"), AdmissionActions.PublishArtifact),
                     new Grant(Acme, new PrincipalId("operator"), AdmissionActions.CancelExecution),
+                    new Grant(Acme, new PrincipalId("operator"), AdmissionActions.ReadExecution),
                     new Grant(Other, new PrincipalId("operator"), AdmissionActions.StartExecution),
+                    new Grant(Other, new PrincipalId("operator"), AdmissionActions.ReadExecution),
                 ]));
-            var app = ExecutionApi.Create(store, pipeline, listenUrl: "http://127.0.0.1:0");
+            var app = ExecutionApi.Create(store, pipeline, ApiAccess.LocalHeaders(), listenUrl: "http://127.0.0.1:0");
             await app.StartAsync();
             var client = ClientFor(app, Acme, "operator");
             return new RunningApi(app, client, store, pipeline);
@@ -524,7 +526,7 @@ public class ExecutionApiTests
             var deployment = compilation.Deployment ?? throw new InvalidOperationException(compilation.Error);
             var pipeline = new AdmissionPipeline(store, deployment.Catalog);
             var app = ExecutionApi.Create(
-                store, pipeline, listenUrl: "http://127.0.0.1:0", application: new HostedApplication(deployment, gateway, "pinned-1"));
+                store, pipeline, ApiAccess.LocalHeaders(), listenUrl: "http://127.0.0.1:0", application: new HostedApplication(deployment, gateway, "pinned-1"));
             await app.StartAsync();
             return new RunningApi(app, ClientFor(app, Acme, "operator"), store, pipeline);
         }

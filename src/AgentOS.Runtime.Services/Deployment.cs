@@ -45,7 +45,12 @@ public sealed record Deployment(
 
     /// <summary>Parses, checks and lowers <paramref name="source"/>, then compiles its first application.</summary>
     /// <param name="quality">Evaluator bindings, calibration records and judge offerings for the application's gates (ADR-0044).</param>
-    public static DeploymentCompilation Compile(string source, TenantId tenant, Principal host, IEnumerable<PrincipalId> callers, QualitySetup? quality = null)
+    /// <param name="boundRoles">
+    /// The roles this environment binds to principals or groups, for an application name (ADR-0046); each other role the
+    /// application requires is reported.
+    /// </param>
+    public static DeploymentCompilation Compile(
+        string source, TenantId tenant, Principal host, IEnumerable<PrincipalId> callers, QualitySetup? quality = null, Func<string, IReadOnlySet<string>>? boundRoles = null)
     {
         ArgumentNullException.ThrowIfNull(source);
         var diagnostics = new DiagnosticBag();
@@ -57,7 +62,7 @@ public sealed record Deployment(
             return new DeploymentCompilation(diagnostics, null, "fix the errors above");
         }
 
-        return FromCompiled(Lowering.Lower(module, checker.Binder), tenant, host, callers, quality, diagnostics);
+        return FromCompiled(Lowering.Lower(module, checker.Binder), tenant, host, callers, quality, boundRoles, diagnostics);
     }
 
     /// <summary>
@@ -65,11 +70,13 @@ public sealed record Deployment(
     /// (ADR-0045). Deployment checks it against this environment exactly as it checks one compiled from source.
     /// </summary>
     public static DeploymentCompilation FromCompiled(
-        CompiledModule compiled, TenantId tenant, Principal host, IEnumerable<PrincipalId> callers, QualitySetup? quality = null) =>
-        FromCompiled(compiled, tenant, host, callers, quality, new DiagnosticBag());
+        CompiledModule compiled, TenantId tenant, Principal host, IEnumerable<PrincipalId> callers, QualitySetup? quality = null,
+        Func<string, IReadOnlySet<string>>? boundRoles = null) =>
+        FromCompiled(compiled, tenant, host, callers, quality, boundRoles, new DiagnosticBag());
 
     private static DeploymentCompilation FromCompiled(
-        CompiledModule compiled, TenantId tenant, Principal host, IEnumerable<PrincipalId> callers, QualitySetup? quality, DiagnosticBag diagnostics)
+        CompiledModule compiled, TenantId tenant, Principal host, IEnumerable<PrincipalId> callers, QualitySetup? quality, Func<string, IReadOnlySet<string>>? boundRoles,
+        DiagnosticBag diagnostics)
     {
         ArgumentNullException.ThrowIfNull(compiled);
         var plan = DeclaredWork.AchievementPlan(compiled);
@@ -83,12 +90,12 @@ public sealed record Deployment(
             return new DeploymentCompilation(diagnostics, null, "module has no achievement work item");
         }
 
-        return new DeploymentCompilation(diagnostics, FromModule(compiled, plan, tenant, host, callers, quality), null);
+        return new DeploymentCompilation(diagnostics, FromModule(compiled, plan, tenant, host, callers, quality, boundRoles), null);
     }
 
     public static Deployment FromModule(
         CompiledModule compiled, IReadOnlyList<DeclaredWorkItem> plan, TenantId tenant, Principal host, IEnumerable<PrincipalId> callers,
-        QualitySetup? quality = null)
+        QualitySetup? quality = null, Func<string, IReadOnlySet<string>>? boundRoles = null)
     {
         ArgumentNullException.ThrowIfNull(compiled);
         ArgumentNullException.ThrowIfNull(plan);
@@ -111,6 +118,7 @@ public sealed record Deployment(
             known.Add(caller);
             grants.Add(new Grant(tenant, caller, AdmissionActions.StartExecution));
             grants.Add(new Grant(tenant, caller, AdmissionActions.CancelExecution));
+            grants.Add(new Grant(tenant, caller, AdmissionActions.ReadExecution));
         }
 
         var warnings = new List<string>();
@@ -135,6 +143,12 @@ public sealed record Deployment(
         }
 
         var application = compiled.Nodes.OfType<ApplicationVersionCsm>().First(a => a.Name == plan[0].ApplicationName);
+        var rolesBoundHere = boundRoles?.Invoke(application.Name);
+        foreach (var role in application.Requires.Where(requires => requires.Kind == "Role" && rolesBoundHere?.Contains(requires.Name) != true))
+        {
+            warnings.Add($"role '{role.Name}' that application '{application.Name}' requires has no binding here, so approvals, waivers and notifications that name it reach no one");
+        }
+
         var policies = new List<PolicyConstraint>();
         foreach (var rule in application.Policies.SelectMany(policy => policy.Rules))
         {

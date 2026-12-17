@@ -313,16 +313,18 @@ The journal already held `a short summary`, so the new recording is not used. Le
 The database is the disposable one in `infra/docker-compose.spike.yml` (PostgreSQL on port 55432, database `agentos_spike`). The API uses that same variable. After the command above, with the variable still set, start it and read the trace from the address it prints:
 
 ```text
-dotnet run --project src/AgentOS.Api
+AGENTOS_AUTH=local-headers dotnet run --project src/AgentOS.Api -- --urls http://127.0.0.1:5000
 curl -H "X-AgentOS-Tenant: local" -H "X-AgentOS-Principal: aos-api" http://127.0.0.1:5000/v1/executions/demo0001/events
 ```
+
+`AGENTOS_AUTH=local-headers` lets the two headers name the caller, for trying the API on your own machine. The API refuses to start in that mode on any address but this machine's, and ignores the headers on requests from anywhere else. Without it, callers present tokens (see [Callers and tokens](#callers-and-tokens) below).
 
 Replace the host and port with the ones the API prints. The JSON lists the same seven types, in sequence order. `GET /v1/executions/demo0001/events/stream` sends them as server-sent events, follows later ones, and closes after the event that ends the execution. Another tenant gets nothing for this execution.
 
 The API can also host the application and run what it starts. Name the file and the recording it should answer model calls from:
 
 ```text
-AGENTOS_APP=summarize.aol AGENTOS_OFFERING=pinned-1 AGENTOS_RECORDING=pinned.txt dotnet run --project src/AgentOS.Api
+AGENTOS_AUTH=local-headers AGENTOS_APP=summarize.aol AGENTOS_OFFERING=pinned-1 AGENTOS_RECORDING=pinned.txt dotnet run --project src/AgentOS.Api -- --urls http://127.0.0.1:5000
 curl -X POST -H "Content-Type: application/json" -H "X-AgentOS-Tenant: local" -H "X-AgentOS-Principal: aos-api" \
   -d '{"idempotencyKey":"start:demo0002","executionId":"demo0002","applicationName":"SummarizeOnce","correlationId":"c1","input":"hello world"}' \
   http://127.0.0.1:5000/v1/executions
@@ -330,6 +332,27 @@ curl -N -H "X-AgentOS-Tenant: local" -H "X-AgentOS-Principal: aos-api" http://12
 ```
 
 The start is admitted, then a background worker runs the work items under the same autonomy, policy and budget rules as `aos run`, and the stream closes after `Execution.Completed` (or `Execution.Failed` when governance refuses a work item). A start naming any other application is refused with 404 before anything is written. Sending the same start again resumes an execution that stopped before finishing, for example because a model call failed; it does nothing to a finished one. A model call gets three failed attempts in all, counted across resumes; the third fails the execution with `Execution.Failed`, naming the work item and the last failure. The input is stored when the execution is created, so a resuming start needs no input, and an input it does send is ignored.
+
+### Callers and tokens
+
+Outside local header mode, every request carries `Authorization: Bearer <token>`, a token from an OpenID Connect issuer the API trusts (ADR-0046). Two files set this up:
+
+- `AGENTOS_ISSUERS` names the issuers file: `{ "issuers": [{ "alias": "corp", "url": "https://login.example.com/realms/acme", "audience": "agentos", "tenant": "acme" }] }`. `url` is the issuer identifier its tokens carry; the API finds its keys from its metadata. Give `"tenantClaim": "tid"` instead of `"tenant"` when one issuer serves several tenants.
+- `AGENTOS_ACCESS` names the access file the API applies when it starts. It registers tenants, principals and grants, and binds application roles. A caller is the principal `<alias>:<sub>`, and must be registered: a valid token alone grants nothing.
+
+```json
+{
+  "tenants": [{ "id": "acme", "issuers": ["corp"] }],
+  "principals": [{ "tenant": "acme", "id": "corp:3f2a9c", "kind": "human" }, { "tenant": "acme", "id": "corp:crm-client", "kind": "service" }],
+  "grants": [
+    { "tenant": "acme", "principal": "corp:3f2a9c", "action": "execution.start", "resource": "application:SummarizeOnce" },
+    { "tenant": "acme", "principal": "corp:3f2a9c", "action": "execution.read" },
+    { "tenant": "acme", "principal": "corp:crm-client", "action": "execution.start", "expires": "2027-06-30T00:00:00Z" }
+  ]
+}
+```
+
+A missing or invalid token gets 401, a registered caller without the grant gets 403, and another tenant's execution is not found. Reading an execution, its events or its stream needs `execution.read`. Another application gets its token from the same issuer with its own client registration and is registered as a `service`. The hosted application runs in the tenant `AGENTOS_TENANT` names (default `local`). Tokens are refused over plain http except from this machine; behind a proxy that ends TLS, list it in `AGENTOS_TRUSTED_PROXIES`. With `AGENTOS_POSTGRES` set, the registry is kept in the database.
 
 ### Let Agent OS choose the model
 

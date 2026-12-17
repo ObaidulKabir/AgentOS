@@ -101,6 +101,9 @@ public sealed class PostgresExecutionStore : IExecutionStore, IDisposable, IAsyn
         if (await ScalarAsync(connection, "select to_regclass('kernel.gate_verdict')::text", cancellationToken).ConfigureAwait(false) is not string)
             await RunMigrationAsync(connection, "0018_gate_criteria.sql", cancellationToken).ConfigureAwait(false);
 
+        if (await ScalarAsync(connection, "select to_regclass('kernel.access_grant')::text", cancellationToken).ConfigureAwait(false) is not string)
+            await RunMigrationAsync(connection, "0019_access_registry.sql", cancellationToken).ConfigureAwait(false);
+
         const string failureColumn =
             "select 1 from information_schema.columns where table_schema = 'kernel' and table_name = 'model_call' and column_name = 'failed_attempts'";
         if (await ScalarAsync(connection, failureColumn, cancellationToken).ConfigureAwait(false) is null)

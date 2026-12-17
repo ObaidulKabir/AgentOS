@@ -1,4 +1,6 @@
+using System.Net;
 using System.Text.Json;
+using Microsoft.AspNetCore.HttpOverrides;
 using Microsoft.AspNetCore.Http.Features;
 using AgentOS.Abstractions;
 using AgentOS.Agent;
@@ -28,18 +30,23 @@ public static class ExecutionApi
     /// <summary>One known caller for <c>dotnet run</c> without a hosted application. Tests pass their own catalog to the pipeline.</summary>
     public static AdmissionCatalog LocalCatalog() => new(
         [LocalCaller],
-        [new Grant(LocalTenant, LocalCaller, AdmissionActions.StartExecution)]);
+        [new Grant(LocalTenant, LocalCaller, AdmissionActions.StartExecution), new Grant(LocalTenant, LocalCaller, AdmissionActions.ReadExecution)]);
 
     /// <param name="application">
     /// The application this host runs. With one, a started execution of that application runs in
     /// the background under its governance, and starts of any other application are refused.
     /// Without one, the API only records starts.
     /// </param>
+    /// <param name="access">How callers are identified (ADR-0046): bearer tokens, or the local header mode.</param>
+    /// <param name="trustedProxies">Proxies whose forwarded scheme and address are believed; no others.</param>
+    /// <exception cref="InvalidOperationException">The local header mode was asked for on an address other than this machine's.</exception>
     public static WebApplication Create(
-        IExecutionStore store, AdmissionPipeline pipeline, string[]? args = null, string? listenUrl = null, HostedApplication? application = null)
+        IExecutionStore store, AdmissionPipeline pipeline, ApiAccess access, string[]? args = null, string? listenUrl = null,
+        HostedApplication? application = null, IReadOnlyCollection<IPAddress>? trustedProxies = null)
     {
         ArgumentNullException.ThrowIfNull(store);
         ArgumentNullException.ThrowIfNull(pipeline);
+        ArgumentNullException.ThrowIfNull(access);
 
         var builder = WebApplication.CreateBuilder(new WebApplicationOptions
         {
@@ -66,23 +73,82 @@ public static class ExecutionApi
             builder.Services.AddHostedService(services => services.GetRequiredService<ExecutionWorker>());
         }
 
+        if (access.IsLocalHeaders)
+        {
+            // The headers prove nothing, so this mode never listens beyond this machine (ADR-0046 decision 11).
+            var urls = listenUrl ?? builder.Configuration[WebHostDefaults.ServerUrlsKey];
+            var everywhere = urls is null && (builder.Configuration["HTTP_PORTS"] is not null || builder.Configuration["HTTPS_PORTS"] is not null);
+            if (everywhere || (urls ?? "http://localhost:5000").Split(';', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries)
+                .Any(url => !Uri.TryCreate(url, UriKind.Absolute, out var uri) || !uri.IsLoopback))
+            {
+                throw new InvalidOperationException("the local header mode listens on this machine only; set the listen address to localhost or 127.0.0.1");
+            }
+        }
+
         var app = builder.Build();
+        if (trustedProxies is { Count: > 0 })
+        {
+            var forwarded = new ForwardedHeadersOptions { ForwardedHeaders = ForwardedHeaders.XForwardedFor | ForwardedHeaders.XForwardedProto };
+            forwarded.KnownIPNetworks.Clear();
+            forwarded.KnownProxies.Clear();
+            foreach (var proxy in trustedProxies)
+            {
+                forwarded.KnownProxies.Add(proxy);
+            }
+
+            app.UseForwardedHeaders(forwarded);
+        }
+
         var worker = app.Services.GetService<ExecutionWorker>();
-        app.MapPost("/v1/executions", (HttpRequest request, CancellationToken cancellation) => StartAsync(request, pipeline, application, worker, cancellation));
-        app.MapGet("/v1/executions/{id}", (string id, HttpRequest request, CancellationToken cancellation) => ReadExecutionAsync(id, request, store, cancellation));
-        app.MapGet("/v1/executions/{id}/events", (string id, HttpRequest request, CancellationToken cancellation) => ReadEventsAsync(id, request, store, cancellation));
+        app.MapPost("/v1/executions", (HttpRequest request, CancellationToken cancellation) => StartAsync(request, access, pipeline, application, worker, cancellation));
+        app.MapGet("/v1/executions/{id}", (string id, HttpRequest request, CancellationToken cancellation) =>
+            ReadExecutionAsync(id, request, access, pipeline, store, cancellation));
+        app.MapGet("/v1/executions/{id}/events", (string id, HttpRequest request, CancellationToken cancellation) =>
+            ReadEventsAsync(id, request, access, pipeline, store, cancellation));
         app.MapGet("/v1/executions/{id}/events/stream", (HttpContext context, string id, long? after, CancellationToken cancellation) =>
-            StreamEventsAsync(context, id, after, store, cancellation));
+            StreamEventsAsync(context, id, after, access, pipeline, store, cancellation));
         return app;
     }
 
-    private static async Task<IResult> StartAsync(
-        HttpRequest request, AdmissionPipeline pipeline, HostedApplication? application, ExecutionWorker? worker, CancellationToken cancellation)
+    /// <summary>
+    /// The execution a caller asked for, when it may read it. Another tenant's execution is not found, so its existence is not
+    /// revealed; one in the caller's tenant without a grant of <see cref="AdmissionActions.ReadExecution"/> is forbidden.
+    /// </summary>
+    private static async Task<(ExecutionState? State, IResult? Refusal)> ReadableAsync(
+        string id, Caller caller, AdmissionPipeline pipeline, IExecutionStore store, CancellationToken cancellation)
     {
-        if (!TryCaller(request, out var tenant, out var principal, out var headerError))
+        var state = await store.FindExecutionAsync(new ExecutionId(id), cancellation).ConfigureAwait(false);
+        if (state is null || state.Tenant != caller.Tenant)
         {
-            return headerError;
+            return (null, Results.NotFound());
         }
+
+        string[] resources = [ResourcePattern.Execution(id), ResourcePattern.Application(state.ApplicationName)];
+        return pipeline.Permits(caller.Tenant, caller.Principal.Id, AdmissionActions.ReadExecution, resources)
+            ? (state, null)
+            : (null, Problem(StatusCodes.Status403Forbidden, "The caller may not read this execution."));
+    }
+
+    private static IResult Refuse(HttpContext context, CallerCheck check)
+    {
+        if (check.Challenge is { } challenge)
+        {
+            context.Response.Headers.WWWAuthenticate = challenge;
+        }
+
+        return Problem(check.Status, check.Message);
+    }
+
+    private static async Task<IResult> StartAsync(
+        HttpRequest request, ApiAccess access, AdmissionPipeline pipeline, HostedApplication? application, ExecutionWorker? worker, CancellationToken cancellation)
+    {
+        var check = await access.CheckAsync(request.HttpContext, cancellation).ConfigureAwait(false);
+        if (check.Caller is not { } caller)
+        {
+            return Refuse(request.HttpContext, check);
+        }
+
+        var tenant = caller.Tenant.Value;
 
         StartExecutionRequest? body;
         try
@@ -99,7 +165,8 @@ public static class ExecutionApi
             return Problem(StatusCodes.Status400BadRequest, "Request body is required.");
         }
 
-        if (application is not null && body.ApplicationName != application.Deployment.ApplicationName)
+        // A hosted application is deployed in one tenant; to every other tenant it is not here.
+        if (application is not null && (body.ApplicationName != application.Deployment.ApplicationName || caller.Tenant != application.Deployment.Tenant))
         {
             return Problem(StatusCodes.Status404NotFound, $"No application named '{body.ApplicationName}' is deployed here.");
         }
@@ -112,8 +179,8 @@ public static class ExecutionApi
             AdmissionPipeline.SupportedTypeVersion,
             new SubjectRef(SubjectKinds.Execution, executionId),
             ExpectedRevision: null,
-            new Principal(new PrincipalId(principal), CommandOrigin.Human),
-            new TenantId(tenant),
+            caller.Principal,
+            caller.Tenant,
             new ExecutionId(executionId),
             new CorrelationId(body.CorrelationId ?? ""),
             CausationId: null,
@@ -134,38 +201,37 @@ public static class ExecutionApi
         return Results.Json(ToResponse(result, visible), Json, statusCode: StatusFor(result));
     }
 
-    private static async Task<IResult> ReadExecutionAsync(string id, HttpRequest request, IExecutionStore store, CancellationToken cancellation)
+    private static async Task<IResult> ReadExecutionAsync(
+        string id, HttpRequest request, ApiAccess access, AdmissionPipeline pipeline, IExecutionStore store, CancellationToken cancellation)
     {
-        if (!TryCaller(request, out var tenant, out _, out var headerError))
+        var check = await access.CheckAsync(request.HttpContext, cancellation).ConfigureAwait(false);
+        if (check.Caller is not { } caller)
         {
-            return headerError;
+            return Refuse(request.HttpContext, check);
         }
 
-        var state = await store.FindExecutionAsync(new ExecutionId(id), cancellation).ConfigureAwait(false);
-        if (state is null || state.Tenant.Value != tenant)
-        {
-            return Results.NotFound();
-        }
-
-        return Results.Json(ToExecution(state), Json);
+        var (state, refusal) = await ReadableAsync(id, caller, pipeline, store, cancellation).ConfigureAwait(false);
+        return refusal ?? Results.Json(ToExecution(state!), Json);
     }
 
-    private static async Task<IResult> ReadEventsAsync(string id, HttpRequest request, IExecutionStore store, CancellationToken cancellation)
+    private static async Task<IResult> ReadEventsAsync(
+        string id, HttpRequest request, ApiAccess access, AdmissionPipeline pipeline, IExecutionStore store, CancellationToken cancellation)
     {
-        if (!TryCaller(request, out var tenant, out _, out var headerError))
+        var check = await access.CheckAsync(request.HttpContext, cancellation).ConfigureAwait(false);
+        if (check.Caller is not { } caller)
         {
-            return headerError;
+            return Refuse(request.HttpContext, check);
+        }
+
+        var (state, refusal) = await ReadableAsync(id, caller, pipeline, store, cancellation).ConfigureAwait(false);
+        if (refusal is not null)
+        {
+            return refusal;
         }
 
         var executionId = new ExecutionId(id);
-        var state = await store.FindExecutionAsync(executionId, cancellation).ConfigureAwait(false);
-        if (state is null || state.Tenant.Value != tenant)
-        {
-            return Results.NotFound();
-        }
-
         var events = (await store.ExecutionEventsAsync(executionId, cancellationToken: cancellation).ConfigureAwait(false)).Select(ToEvent).ToArray();
-        return Results.Json(new EventListResponse(id, state.Revision, events), Json);
+        return Results.Json(new EventListResponse(id, state!.Revision, events), Json);
     }
 
     /// <summary>
@@ -176,15 +242,18 @@ public static class ExecutionApi
     /// failed or cancelled), so a caller can await the outcome. Rejections recorded after that stay
     /// readable from <c>/events</c>.
     /// </summary>
-    private static async Task StreamEventsAsync(HttpContext context, string id, long? after, IExecutionStore store, CancellationToken cancellation)
+    private static async Task StreamEventsAsync(
+        HttpContext context, string id, long? after, ApiAccess access, AdmissionPipeline pipeline, IExecutionStore store, CancellationToken cancellation)
     {
         var response = context.Response;
-        if (!TryCaller(context.Request, out var tenant, out _, out _))
+        var check = await access.CheckAsync(context, cancellation).ConfigureAwait(false);
+        if (check.Caller is not { } caller)
         {
-            response.StatusCode = StatusCodes.Status400BadRequest;
-            await response.WriteAsJsonAsync(new { message = "Tenant and principal headers are required." }, Json, cancellation);
+            await Refuse(context, check).ExecuteAsync(context).ConfigureAwait(false);
             return;
         }
+
+        var tenant = caller.Tenant.Value;
 
         if (!TryResumePosition(context.Request, after, out var position, out var positionError))
         {
@@ -194,10 +263,10 @@ public static class ExecutionApi
         }
 
         var executionId = new ExecutionId(id);
-        var state = await store.FindExecutionAsync(executionId, cancellation).ConfigureAwait(false);
-        if (state is null || state.Tenant.Value != tenant)
+        var (state, refusal) = await ReadableAsync(id, caller, pipeline, store, cancellation).ConfigureAwait(false);
+        if (refusal is not null)
         {
-            response.StatusCode = StatusCodes.Status404NotFound;
+            await refusal.ExecuteAsync(context).ConfigureAwait(false);
             return;
         }
 
@@ -294,30 +363,6 @@ public static class ExecutionApi
         item.CorrelationId.Value,
         item.CausationId,
         JsonSerializer.Deserialize<JsonElement>(item.PayloadJson, Json));
-
-    private static bool TryCaller(HttpRequest request, out string tenant, out string principal, out IResult error)
-    {
-        tenant = SingleHeader(request, TenantHeader);
-        principal = SingleHeader(request, PrincipalHeader);
-        if (tenant.Length == 0 || principal.Length == 0)
-        {
-            error = Problem(StatusCodes.Status400BadRequest, "Tenant and principal headers are required.");
-            return false;
-        }
-
-        error = Results.Empty;
-        return true;
-    }
-
-    private static string SingleHeader(HttpRequest request, string name)
-    {
-        if (!request.Headers.TryGetValue(name, out var values) || values.Count != 1)
-        {
-            return "";
-        }
-
-        return values[0]?.Trim() ?? "";
-    }
 
     private static ExecutionState? Visible(ExecutionState? state, string tenant) =>
         state is not null && state.Tenant.Value == tenant ? state : null;
