@@ -333,6 +333,14 @@ curl -N -H "X-AgentOS-Tenant: local" -H "X-AgentOS-Principal: aos-api" http://12
 
 The start is admitted, then a background worker runs the work items under the same autonomy, policy and budget rules as `aos run`, and the stream closes after `Execution.Completed` (or `Execution.Failed` when governance refuses a work item). A start naming any other application is refused with 404 before anything is written. Sending the same start again resumes an execution that stopped before finishing, for example because a model call failed; it does nothing to a finished one. A model call gets three failed attempts in all, counted across resumes; the third fails the execution with `Execution.Failed`, naming the work item and the last failure. The input is stored when the execution is created, so a resuming start needs no input, and an input it does send is ignored.
 
+To ask why a step did what it did, name its work item:
+
+```text
+curl -H "X-AgentOS-Tenant: local" -H "X-AgentOS-Principal: aos-api" "http://127.0.0.1:5000/v1/executions/demo0002/explanation?workItem=summarize"
+```
+
+The answer lists the artifact versions the step read, the offering it ran on and why, each command about the step with the admission stage and rule that decided it, its tool calls, and its gate results with their evidence. It comes only from what the execution recorded, and needs the same `execution.read` grant as the other reads. It never holds prompt, answer or tool text: evidence that quotes a draft gives the position in the draft instead, and a judge's written rationale is marked as withheld. A tool name is left out when the model asked for something that is not a name.
+
 ### Callers and tokens
 
 Outside local header mode, every request carries `Authorization: Bearer <token>`, a token from an OpenID Connect issuer the API trusts (ADR-0046). Two files set this up:

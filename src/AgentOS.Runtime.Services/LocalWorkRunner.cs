@@ -472,7 +472,7 @@ public sealed class LocalWorkRunner
         var choice = selection.Needs.Choose(selection.Catalog, item.WorkItemName, item.Assignee, profile);
         var command = ExecutionCommand(
             tenant, issuer, executionId, correlationId, "allocate-" + item.WorkItemName + "-" + (profile ?? "default"), CommandTypes.Allocate,
-            state.Revision, new AllocatePayload(item.WorkItemName, item.Assignee, profile, choice.ChosenId, ModelNeeds.Describe(choice)));
+            state.Revision, new AllocatePayload(item.WorkItemName, item.Assignee, profile, choice.ChosenId, ModelNeeds.Describe(choice, selection.Needs.RequirementsOf(item.Assignee, profile))));
         var sent = await _sender.SendAsync(command, cancellationToken).ConfigureAwait(false);
         var start = sent;
         if (!sent.Accepted || sent.State is null)
