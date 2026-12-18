@@ -203,6 +203,70 @@ public class ExecutionApiTests
     }
 
     [Fact]
+    public async Task AQuietEventStreamSendsHeadersBeforeAnyFurtherEventIsRecorded()
+    {
+        await using var api = await RunningApi.Start();
+        Assert.Equal(HttpStatusCode.Created, (await api.Client.PostAsJsonAsync("/v1/executions", Body(), Json)).StatusCode);
+        Assert.Single(await api.Store.ExecutionEventsAsync(new ExecutionId("exec-1")));
+
+        using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(5));
+        using var response = await api.Client.GetAsync(
+            "/v1/executions/exec-1/events/stream?after=1",
+            HttpCompletionOption.ResponseHeadersRead,
+            timeout.Token);
+
+        Assert.Equal(HttpStatusCode.OK, response.StatusCode);
+        Assert.Equal("text/event-stream", response.Content.Headers.ContentType?.MediaType);
+        Assert.Single(await api.Store.ExecutionEventsAsync(new ExecutionId("exec-1")));
+
+        Assert.True((await api.Pipeline.SubmitAsync(Publish())).Accepted);
+        await using var body = await response.Content.ReadAsStreamAsync(timeout.Token);
+        using var reader = new StreamReader(body);
+        var followed = await ReadEventAsync(reader, timeout.Token);
+        Assert.Contains("id: 2", followed, StringComparison.Ordinal);
+        Assert.Contains("event: Artifact.Published", followed, StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public async Task ARepeatedStartWithAnotherExecutionIdReturnsTheOriginalExecution()
+    {
+        await using var api = await RunningApi.Start();
+        Assert.Equal(HttpStatusCode.Created, (await api.Client.PostAsJsonAsync("/v1/executions", Body(key: "start:once", execution: "exec-1"), Json)).StatusCode);
+
+        var replay = await api.Client.PostAsJsonAsync(
+            "/v1/executions",
+            Body(key: "start:once", execution: "exec-other") with { CommandId = "cmd-2" },
+            Json);
+
+        Assert.Equal(HttpStatusCode.OK, replay.StatusCode);
+        var body = await replay.Content.ReadFromJsonAsync<JsonElement>(Json);
+        Assert.True(body.GetProperty("accepted").GetBoolean());
+        Assert.True(body.GetProperty("duplicate").GetBoolean());
+        Assert.Equal("exec-1", body.GetProperty("execution").GetProperty("id").GetString());
+        Assert.Null(await api.Store.FindExecutionAsync(new ExecutionId("exec-other")));
+    }
+
+    [Fact]
+    public async Task ARepeatedStartKeyDoesNotRevealAnotherTenantsExecution()
+    {
+        await using var api = await RunningApi.Start();
+        Assert.Equal(HttpStatusCode.Created, (await api.Client.PostAsJsonAsync("/v1/executions", Body(key: "shared-key", execution: "exec-1"), Json)).StatusCode);
+
+        using var other = api.ClientFor(Other);
+        var response = await other.PostAsJsonAsync(
+            "/v1/executions",
+            Body(key: "shared-key", execution: "exec-2") with { CommandId = "cmd-other" },
+            Json);
+
+        Assert.Equal(HttpStatusCode.Created, response.StatusCode);
+        var body = await response.Content.ReadFromJsonAsync<JsonElement>(Json);
+        Assert.True(body.GetProperty("accepted").GetBoolean());
+        Assert.False(body.GetProperty("duplicate").GetBoolean());
+        Assert.Equal("exec-2", body.GetProperty("execution").GetProperty("id").GetString());
+        Assert.Equal("other", body.GetProperty("execution").GetProperty("tenant").GetString());
+    }
+
+    [Fact]
     public async Task TheEventStreamClosesAfterTheExecutionEnds()
     {
         await using var api = await RunningApi.Start();

@@ -110,6 +110,24 @@ public static class ModelLatticeAdapter
                 entry["usdPerMillionOutputTokens"] = output;
             }
 
+            // ModelLattice names the chain fallback_chain; the local projection uses fallbackChain (ADR-0048).
+            if (offering.TryGetProperty("fallback_chain", out var chain) && chain.ValueKind == JsonValueKind.Array)
+            {
+                var local = new JsonArray();
+                foreach (var item in chain.EnumerateArray())
+                {
+                    if (item.ValueKind == JsonValueKind.String && !string.IsNullOrWhiteSpace(item.GetString()))
+                    {
+                        local.Add(item.GetString()!.Trim());
+                    }
+                }
+
+                if (local.Count > 0)
+                {
+                    entry["fallbackChain"] = local;
+                }
+            }
+
             snapshot[name] = entry;
         }
 

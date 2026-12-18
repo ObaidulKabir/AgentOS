@@ -273,7 +273,12 @@ public static class ExecutionApi
         response.StatusCode = StatusCodes.Status200OK;
         response.ContentType = "text/event-stream";
         response.Headers.CacheControl = "no-cache";
+        response.Headers.Connection = "keep-alive";
         context.Features.Get<IHttpResponseBodyFeature>()?.DisableBuffering();
+        // Send headers before waiting for the next event so a resume from the tip of a quiet
+        // execution is answered immediately (proxies otherwise time out with no response).
+        await response.StartAsync(cancellation).ConfigureAwait(false);
+        await response.Body.FlushAsync(cancellation).ConfigureAwait(false);
 
         try
         {

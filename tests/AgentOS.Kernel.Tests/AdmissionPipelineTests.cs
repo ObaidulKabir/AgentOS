@@ -93,6 +93,22 @@ public class AdmissionPipelineTests
     }
 
     [Fact]
+    public async Task ARepeatedStartWithAnotherExecutionIdReturnsTheOriginalExecution()
+    {
+        var (pipeline, store) = Harness();
+        var first = await pipeline.SubmitAsync(Start(key: "same", execution: "exec-1"));
+
+        var second = await pipeline.SubmitAsync(Start(key: "same", commandId: "cmd-2", execution: "exec-other"));
+
+        Assert.True(second.Accepted);
+        Assert.True(second.Duplicate);
+        Assert.Equal("exec-1", second.State!.Id.Value);
+        Assert.Equal(first.State!.Input, second.State.Input);
+        Assert.Null(await store.FindExecutionAsync(new ExecutionId("exec-other")));
+        Assert.Single(await store.ExecutionEventsAsync(new ExecutionId("exec-1")));
+    }
+
+    [Fact]
     public async Task TheSameKeyInAnotherTenantIsADifferentCommand()
     {
         var (pipeline, store) = Harness();
@@ -1077,7 +1093,7 @@ public class AdmissionPipelineTests
             "cmd",
             "{}",
             When);
-        var record = new IdempotencyRecord(Acme, key, true, AdmissionStage.Apply, "applied", null, "Admitted.");
+        var record = new IdempotencyRecord(Acme, key, true, AdmissionStage.Apply, "applied", null, "Admitted.", id);
         return new CreateExecutionCommit(Acme, id, record, pending, "summarize", "");
     }
 

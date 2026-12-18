@@ -46,10 +46,11 @@ public static class Cli
                                          --recording <offering>=<file> answers that offering's calls;
                                          --quality binds the gates' evaluators, gives calibration
                                          records and the offerings a model evaluator is chosen from;
-                                         --providers calls a real OpenAI-compatible provider, using
-                                         a JSON file that maps the offering to its apiBaseUrl,
-                                         modelId and apiKeyEnv (the environment variable holding
-                                         the key). The same --execution resumes that execution with
+                                         --providers calls a real provider, using a JSON file that
+                                         maps the offering to its apiBaseUrl, modelId, apiKeyEnv
+                                         (the environment variable holding the key) and optional
+                                         adapter (openai-compatible or anthropic-messages). The same
+                                         --execution resumes that execution with
                                          the input it was started with. Set AGENTOS_POSTGRES to keep
                                          the execution after the process exits. A .aopkg is checked
                                          against its lock and run from its CSM; an altered package
@@ -495,7 +496,7 @@ public static class Cli
 
         using var http = connections is null ? null : OpenAiCompatibleInferenceGateway.CreateHttpClient();
         IInferenceGateway gateway = connections is not null
-            ? new OpenAiCompatibleInferenceGateway(connections, http!)
+            ? RoutedInferenceGateway.ForConnections(connections, http!)
             : turns is not null
                 ? new ScriptedTurnGateway(turns)
                 : new RecordedInferenceGateway(await RecordingsAsync(recordingPath, offeringRecordings, usable, cancellationToken).ConfigureAwait(false));
@@ -647,7 +648,7 @@ public static class Cli
             deployment.Host,
             executionId,
             new CorrelationId(executionId.Value),
-            deployment.PlanWith(offering, profileOfferings: profileOfferings),
+            deployment.PlanWith(offering, profileOfferings: profileOfferings, offerings: selection?.Catalog),
             input,
             cancellationToken: cancellationToken,
             thresholdSwitches: deployment.ThresholdSwitches,

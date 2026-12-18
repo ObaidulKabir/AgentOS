@@ -105,7 +105,7 @@ public sealed partial class StandardLoop
                         return (null, null, new LocalRunResult(false, start, null, null, $"'{step.WorkItemName}' is waiting for its split items.", state, SplitPending: true));
                     }
 
-                    var join = await BeginTurnAsync(start, tenant, agent, executionId, correlationId, step, state, latest.Turn + 1, cancellationToken).ConfigureAwait(false);
+                    var join = await BeginTurnAsync(start, tenant, agent, executionId, correlationId, step, state, latest.Turn + 1, cancellationToken, latest.OfferingId).ConfigureAwait(false);
                     if (join.Failed is not null)
                     {
                         return (null, null, join.Failed);
@@ -133,7 +133,7 @@ public sealed partial class StandardLoop
                             return await FailGateAsync(start, tenant, issuer, executionId, correlationId, step, state, judged.Verdict, cancellationToken).ConfigureAwait(false);
                         }
 
-                        var revised = await BeginTurnAsync(start, tenant, agent, executionId, correlationId, step, state, latest.Turn + 1, cancellationToken).ConfigureAwait(false);
+                        var revised = await BeginTurnAsync(start, tenant, agent, executionId, correlationId, step, state, latest.Turn + 1, cancellationToken, latest.OfferingId).ConfigureAwait(false);
                         if (revised.Failed is not null)
                         {
                             return (null, null, revised.Failed);
@@ -161,7 +161,7 @@ public sealed partial class StandardLoop
             }
 
             state = answered.State!;
-            var next = await BeginTurnAsync(start, tenant, agent, executionId, correlationId, step, state, latest.Turn + 1, cancellationToken).ConfigureAwait(false);
+            var next = await BeginTurnAsync(start, tenant, agent, executionId, correlationId, step, state, latest.Turn + 1, cancellationToken, latest.OfferingId).ConfigureAwait(false);
             if (next.Failed is not null)
             {
                 return (null, null, next.Failed);
@@ -180,7 +180,10 @@ public sealed partial class StandardLoop
         WorkStep step,
         ExecutionState state,
         int turn,
-        CancellationToken cancellationToken)
+        CancellationToken cancellationToken,
+        string? offeringId = null,
+        string? fallbackFrom = null,
+        string? fallbackReason = null)
     {
         var callKey = CallKey(executionId, step.WorkItemName, turn);
         var begun = await SubmitAsync(tenant, agent, executionId, correlationId,
@@ -188,7 +191,9 @@ public sealed partial class StandardLoop
             key: "begin:" + callKey,
             type: CommandTypes.BeginModelCall,
             revision: state.Revision,
-            payload: new BeginModelCallPayload(step.WorkItemName, step.PinnedOfferingId, callKey, step.ReserveUsd, turn, InputsFor(step, state), ReadsOf(step, state)),
+            payload: new BeginModelCallPayload(
+                step.WorkItemName, offeringId ?? step.PinnedOfferingId, callKey, step.ReserveUsd, turn,
+                InputsFor(step, state), ReadsOf(step, state), fallbackFrom, fallbackReason),
             cancellationToken).ConfigureAwait(false);
         return !begun.Accepted || begun.State is null
             ? (null, new LocalRunResult(false, start, null, null, begun.Message, Rejection: begun))
@@ -207,8 +212,21 @@ public sealed partial class StandardLoop
         ModelCallJournal open,
         CancellationToken cancellationToken)
     {
+        var chain = OfferingChain(step);
+        if (!chain.Contains(open.OfferingId, StringComparer.Ordinal))
+        {
+            return (null, Failure(start, state, "The journaled model call does not match this run."));
+        }
+
         if (open.FailedAttempts >= _maxFailedAttempts)
         {
+            if (NextFallback(chain, open.OfferingId) is { } exhaustedFallback)
+            {
+                return await BeginTurnAsync(
+                    start, tenant, agent, executionId, correlationId, step, state, open.Turn + 1, cancellationToken,
+                    exhaustedFallback, open.OfferingId, Shorten(open.LastFailure ?? "The previous offering used up its failed attempts.")).ConfigureAwait(false);
+            }
+
             return (null, GaveUp(start, open, state));
         }
 
@@ -217,7 +235,7 @@ public sealed partial class StandardLoop
         try
         {
             turn = await _gateway.CompleteTurnAsync(
-                new TurnRequest(step.PinnedOfferingId, ConversationFor(step, state, open.Turn), DefinitionsFor(step), step.WorkItemName), cancellationToken).ConfigureAwait(false);
+                new TurnRequest(open.OfferingId, ConversationFor(step, state, open.Turn), DefinitionsFor(step), step.WorkItemName), cancellationToken).ConfigureAwait(false);
         }
         catch (InferenceException ex)
         {
@@ -227,7 +245,7 @@ public sealed partial class StandardLoop
                 key: "fail:" + callKey + ":" + attempt,
                 type: CommandTypes.RecordModelCallFailure,
                 revision: state.Revision,
-                payload: new RecordModelCallFailurePayload(step.WorkItemName, step.PinnedOfferingId, attempt, Shorten(ex.Message)),
+                payload: new RecordModelCallFailurePayload(step.WorkItemName, open.OfferingId, attempt, Shorten(ex.Message)),
                 cancellationToken).ConfigureAwait(false);
             if (!recorded.Accepted || recorded.State is null)
             {
@@ -235,14 +253,21 @@ public sealed partial class StandardLoop
             }
 
             var counted = recorded.State.ModelCallOf(step.WorkItemName)!;
+            if (ex.IsTransportFailure && NextFallback(chain, counted.OfferingId) is { } fallback)
+            {
+                return await BeginTurnAsync(
+                    start, tenant, agent, executionId, correlationId, step, recorded.State, counted.Turn + 1, cancellationToken,
+                    fallback, counted.OfferingId, Shorten(ex.Message)).ConfigureAwait(false);
+            }
+
             return (null, counted.FailedAttempts >= _maxFailedAttempts
                 ? GaveUp(start, counted, recorded.State)
                 : new LocalRunResult(false, start, null, null, ex.Message, recorded.State));
         }
 
-        if (turn.OfferingId != step.PinnedOfferingId)
+        if (turn.OfferingId != open.OfferingId)
         {
-            return (null, Failure(start, state, "The gateway answered with a different offering than the one pinned for this run."));
+            return (null, Failure(start, state, "The gateway answered with a different offering than the one journaled for this call."));
         }
 
         var requests = turn.ToolCalls.Select(call => new ModelToolRequest(call.Id, call.Name, call.ArgumentsJson)).ToArray();

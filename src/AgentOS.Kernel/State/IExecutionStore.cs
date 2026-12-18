@@ -27,7 +27,9 @@ public interface IExecutionStore
 
 /// <summary>
 /// Remembered outcome of a command. A later command with the same tenant and key returns this
-/// instead of taking effect again (Domain Model §12.4).
+/// instead of taking effect again (Domain Model §12.4). <see cref="ExecutionId"/> is the execution
+/// the original command named, so a replay that names another id still returns that execution
+/// (or its rejection) and never invents a new one.
 /// </summary>
 public sealed record IdempotencyRecord(
     TenantId Tenant,
@@ -36,7 +38,8 @@ public sealed record IdempotencyRecord(
     AdmissionStage DecidingStage,
     string Rule,
     string? RejectionCode,
-    string Message);
+    string Message,
+    ExecutionId ExecutionId);
 
 public enum CommitOutcomeKind
 {

@@ -21,6 +21,29 @@ public class ProviderConnectionsTests
         Assert.Equal(["brief", "local"], connections.Keys.Order().ToArray());
         Assert.Equal(new Uri("https://openrouter.ai/api/v1"), connections["brief"].ApiBaseUrl);
         Assert.Equal("openai/gpt-4o-mini", connections["brief"].ModelId);
+        Assert.Equal(InferenceAdapterKind.OpenAiCompatible, connections["brief"].Adapter);
+    }
+
+    [Fact]
+    public void ReadsAnAnthropicMessagesAdapterAndTakesItsKeyFromTheEnvironment()
+    {
+        var connections = ProviderConnections.Parse("""
+            {
+              "offerings": {
+                "claude": {
+                  "adapter": "anthropic-messages",
+                  "apiBaseUrl": "https://api.anthropic.com/v1",
+                  "modelId": "claude-sonnet-4-5",
+                  "apiKeyEnv": "ANTHROPIC_API_KEY"
+                }
+              }
+            }
+            """, name => name == "ANTHROPIC_API_KEY" ? "sk-ant-secret" : null);
+
+        Assert.Equal(InferenceAdapterKind.AnthropicMessages, connections["claude"].Adapter);
+        Assert.Equal(new Uri("https://api.anthropic.com/v1"), connections["claude"].ApiBaseUrl);
+        Assert.Equal("claude-sonnet-4-5", connections["claude"].ModelId);
+        Assert.DoesNotContain("sk-ant-secret", connections["claude"].ToString());
     }
 
     [Fact]
@@ -49,6 +72,8 @@ public class ProviderConnectionsTests
         "offering 'brief' has an apiBaseUrl that is not an absolute URL")]
     [InlineData("""{"offerings": {"brief": {"apiBaseUrl": "http://x.test/v1", "modelId": "m", "apiKeyEnv": "OPENROUTER_API_KEY"}}}""",
         "offering 'brief' has an apiBaseUrl that must use https, or http on this machine only")]
+    [InlineData("""{"offerings": {"brief": {"adapter": "gemini", "apiBaseUrl": "https://x.test/v1", "modelId": "m", "apiKeyEnv": "OPENROUTER_API_KEY"}}}""",
+        "offering 'brief' has an unknown adapter")]
     public void AProblemSaysWhichOfferingAndWhatToFix(string json, string expected)
     {
         var problem = Assert.Throws<ProviderConfigurationException>(() => ProviderConnections.Parse(json, Environment));

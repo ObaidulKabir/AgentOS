@@ -204,7 +204,7 @@ public sealed class AdmissionPipeline
         if (command.Type == CommandTypes.BeginModelCall && _catalog.HasMoneyLimit)
         {
             var reservation = (BeginModelCallPayload)command.Payload;
-            var committed = (visible?.ModelCalls ?? []).Sum(call => call.ActualUsd ?? call.ReservedUsd ?? 0m);
+            var committed = visible?.MoneyCommitted() ?? 0m;
             switch (_catalog.ReserveMoney(committed, reservation.ReserveUsd))
             {
                 case ModelCallBudgetDecision.Unevaluable:
@@ -239,9 +239,15 @@ public sealed class AdmissionPipeline
             // The money is already spent, so settling is never refused: that would discard a paid response and
             // leave its cost unrecorded. An overrun counts toward the limit and stops the next reservation.
             var done = (CompleteModelCallPayload)command.Payload;
-            var calls = visible?.ModelCalls ?? [];
-            var open = calls.FirstOrDefault(call => call.WorkItemName == done.WorkItemName);
-            var spentByOthers = calls.Where(call => call.WorkItemName != done.WorkItemName).Sum(call => call.ActualUsd ?? call.ReservedUsd ?? 0m);
+            var open = visible?.ModelCallOf(done.WorkItemName);
+            var spentByOthers = visible is null
+                ? 0m
+                : visible.MoneyCommitted() - (open?.ActualUsd ?? open?.ReservedUsd ?? 0m);
+            if (spentByOthers < 0m)
+            {
+                spentByOthers = 0m;
+            }
+
             var overrun = _catalog.ReserveMoney(spentByOthers, done.ActualUsd ?? open?.ReservedUsd) == ModelCallBudgetDecision.Exhausted;
             trace.Add(new StageTrace(AdmissionStage.Budget, overrun ? "money-overrun" : "money-settled", StageOutcome.Passed));
         }
@@ -280,6 +286,8 @@ public sealed class AdmissionPipeline
                     workItemName = begin.WorkItemName,
                     offeringId = begin.OfferingId,
                     idempotencyKey = begin.IdempotencyKey,
+                    fallbackFrom = begin.FallbackFrom,
+                    fallbackReason = begin.FallbackReason,
                 })),
                 command.ExpectedRevision ?? throw new InvalidOperationException("State stage requires a revision."),
                 new ModelCallJournal(begin.WorkItemName, begin.OfferingId, begin.IdempotencyKey, Content: null, ReservedUsd: begin.ReserveUsd, Turn: begin.Turn, Inputs: begin.Inputs, Reads: begin.Reads)),
@@ -539,12 +547,18 @@ public sealed class AdmissionPipeline
         return existing is null ? null : await FromRecordAsync(existing, command.ExecutionId, cancellationToken).ConfigureAwait(false);
     }
 
-    private async Task<AdmissionResult> FromRecordAsync(IdempotencyRecord record, ExecutionId executionId, CancellationToken cancellationToken)
+    private async Task<AdmissionResult> FromRecordAsync(IdempotencyRecord record, ExecutionId _, CancellationToken cancellationToken)
     {
+        // Always load the original execution for this key, not the id on the replayed command —
+        // a start that reuses the key with another execution id must still name the first one.
         ExecutionState? state = null;
-        if (record.Accepted)
+        if (record.ExecutionId.IsPresent)
         {
-            state = await _store.FindExecutionAsync(executionId, cancellationToken).ConfigureAwait(false);
+            state = await _store.FindExecutionAsync(record.ExecutionId, cancellationToken).ConfigureAwait(false);
+            if (state is not null && state.Tenant != record.Tenant)
+            {
+                state = null;
+            }
         }
 
         return new AdmissionResult(
@@ -1131,8 +1145,16 @@ public sealed class AdmissionPipeline
             case BeginModelCallPayload begin when visible.ModelCallOf(begin.WorkItemName) is { } prior && begin.Turn <= prior.Turn:
                 problem = new CheckProblem("model-call-exists", "This model call turn is already journaled.");
                 return false;
-            case BeginModelCallPayload begin when visible.ModelCallOf(begin.WorkItemName) is { Content: null }:
+            case BeginModelCallPayload begin when visible.ModelCallOf(begin.WorkItemName) is { Content: null } prior
+                && !(prior.FailedAttempts > 0 && begin.Turn == prior.Turn + 1 && begin.OfferingId != prior.OfferingId):
                 problem = new CheckProblem("model-call-open", "The previous model call has no recorded response yet.");
+                return false;
+            case BeginModelCallPayload begin when begin.FallbackFrom is not null
+                && (visible.ModelCallOf(begin.WorkItemName) is not { Content: null, FailedAttempts: > 0 } failed
+                    || failed.OfferingId != begin.FallbackFrom
+                    || begin.Turn != failed.Turn + 1
+                    || begin.OfferingId == begin.FallbackFrom):
+                problem = new CheckProblem("fallback-invalid", "A fallback model call must follow a failed open call on a different offering.");
                 return false;
             case BeginModelCallPayload begin when begin.Reads?.Any(read => visible.Interactions?.Any(interaction =>
                 interaction.Space == read.Space && interaction.Sequence == read.Sequence && interaction.Recipient == command.Issuer.Id.Value) != true) == true:
@@ -1302,7 +1324,7 @@ public sealed class AdmissionPipeline
             case CompleteExecutionPayload when visible.Steps.Any(s => s.Outcome is null):
                 problem = new CheckProblem("step-open", "An execution completes only after every step completes.");
                 return false;
-            case CompleteExecutionPayload when visible.ModelCalls.Any(c => c.Content is null):
+            case CompleteExecutionPayload when visible.ModelCalls.Any(c => c.Content is null && !IsAbandonedFallbackTurn(visible, c)):
                 problem = new CheckProblem("model-call-open", "An execution completes only after every model call has a response.");
                 return false;
             case FailExecutionPayload when visible is null:
@@ -1709,7 +1731,7 @@ public sealed class AdmissionPipeline
         string rule,
         string? rejectionCode,
         string message) =>
-        new(command.Tenant, command.IdempotencyKey, accepted, stage, rule, rejectionCode, message);
+        new(command.Tenant, command.IdempotencyKey, accepted, stage, rule, rejectionCode, message, command.ExecutionId);
 
     private PendingEvent EventFor(CommandEnvelope command, string type, string payloadJson)
     {
@@ -1758,6 +1780,17 @@ public sealed class AdmissionPipeline
         CommandTypes.RecordToolAnswer => AdmissionActions.RecordStep,
         _ => type,
     };
+
+    /// <summary>
+    /// An open call abandoned after a transport failure once a later turn of the same work item has answered (ADR-0048).
+    /// </summary>
+    private static bool IsAbandonedFallbackTurn(ExecutionState state, ModelCallJournal call) =>
+        call.Content is null
+        && call.FailedAttempts > 0
+        && state.ModelCalls.Any(other =>
+            other.WorkItemName == call.WorkItemName
+            && other.Turn > call.Turn
+            && other.Content is not null);
 
     private readonly record struct CheckProblem(string Rule, string Message);
 }

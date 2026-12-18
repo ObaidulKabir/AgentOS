@@ -104,6 +104,11 @@ public sealed class PostgresExecutionStore : IExecutionStore, IDisposable, IAsyn
         if (await ScalarAsync(connection, "select to_regclass('kernel.access_grant')::text", cancellationToken).ConfigureAwait(false) is not string)
             await RunMigrationAsync(connection, "0019_access_registry.sql", cancellationToken).ConfigureAwait(false);
 
+        const string idempotencyExecutionColumn =
+            "select 1 from information_schema.columns where table_schema = 'kernel' and table_name = 'idempotency' and column_name = 'execution_id'";
+        if (await ScalarAsync(connection, idempotencyExecutionColumn, cancellationToken).ConfigureAwait(false) is null)
+            await RunMigrationAsync(connection, "0020_idempotency_execution_id.sql", cancellationToken).ConfigureAwait(false);
+
         const string failureColumn =
             "select 1 from information_schema.columns where table_schema = 'kernel' and table_name = 'model_call' and column_name = 'failed_attempts'";
         if (await ScalarAsync(connection, failureColumn, cancellationToken).ConfigureAwait(false) is null)
@@ -586,10 +591,11 @@ public sealed class PostgresExecutionStore : IExecutionStore, IDisposable, IAsyn
     private static Task InsertIdempotencyAsync(NpgsqlConnection connection, NpgsqlTransaction tx, IdempotencyRecord record, CancellationToken ct) =>
         ExecuteAsync(connection, tx, ct,
             """
-            insert into kernel.idempotency (tenant, key, accepted, deciding_stage, rule, rejection_code, message)
-            values ($1, $2, $3, $4, $5, $6, $7)
+            insert into kernel.idempotency (tenant, key, accepted, deciding_stage, rule, rejection_code, message, execution_id)
+            values ($1, $2, $3, $4, $5, $6, $7, $8)
             """,
-            record.Tenant.Value, record.Key, record.Accepted, record.DecidingStage.ToString(), record.Rule, record.RejectionCode, record.Message);
+            record.Tenant.Value, record.Key, record.Accepted, record.DecidingStage.ToString(), record.Rule, record.RejectionCode, record.Message,
+            record.ExecutionId.Value);
 
     private static async Task<ExecutionState?> LoadStateAsync(NpgsqlConnection connection, NpgsqlTransaction? tx, ExecutionId id, CancellationToken ct)
     {
@@ -846,7 +852,7 @@ public sealed class PostgresExecutionStore : IExecutionStore, IDisposable, IAsyn
     {
         await using var command = new NpgsqlCommand(
             """
-            select accepted, deciding_stage, rule, rejection_code, message
+            select accepted, deciding_stage, rule, rejection_code, message, execution_id
             from kernel.idempotency where tenant = $1 and key = $2
             """,
             connection, tx);
@@ -863,7 +869,8 @@ public sealed class PostgresExecutionStore : IExecutionStore, IDisposable, IAsyn
             Enum.Parse<AdmissionStage>(reader.GetString(1)),
             reader.GetString(2),
             await reader.IsDBNullAsync(3, ct).ConfigureAwait(false) ? null : reader.GetString(3),
-            reader.GetString(4));
+            reader.GetString(4),
+            new ExecutionId(await reader.IsDBNullAsync(5, ct).ConfigureAwait(false) ? "" : reader.GetString(5)));
     }
 
     private static async Task<IReadOnlyList<EventEnvelope>> ReadEventsAsync(NpgsqlCommand command, CancellationToken ct)

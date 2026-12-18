@@ -6,14 +6,33 @@ using System.Text.Json.Nodes;
 namespace AgentOS.Gateways.Inference;
 
 /// <summary>
+/// Which wire shape an offering's provider speaks. The connections file names it so a host can
+/// route each offering to the matching adapter (ADR-0049).
+/// </summary>
+public enum InferenceAdapterKind
+{
+    /// <summary>OpenAI Chat Completions (OpenAI, OpenRouter, Azure OpenAI, Ollama, vLLM, …).</summary>
+    OpenAiCompatible,
+
+    /// <summary>Anthropic Messages API (<c>x-api-key</c> + <c>/v1/messages</c>).</summary>
+    AnthropicMessages,
+}
+
+/// <summary>
 /// Where one offering is served: the provider's API base URL and its own model id (the two
 /// fields ModelLattice reports as an offering's connection), and the API key. Only the gateway
 /// holds the key (ADR-0015), and <see cref="ToString"/> never shows it.
 /// <see cref="Price"/> is optional; without it a call reports no cost.
+/// <see cref="Adapter"/> chooses which gateway speaks that provider's wire format.
 /// </summary>
 public sealed class ProviderConnection
 {
-    public ProviderConnection(Uri apiBaseUrl, string modelId, string apiKey, TokenPrice? price = null)
+    public ProviderConnection(
+        Uri apiBaseUrl,
+        string modelId,
+        string apiKey,
+        TokenPrice? price = null,
+        InferenceAdapterKind adapter = InferenceAdapterKind.OpenAiCompatible)
     {
         ArgumentNullException.ThrowIfNull(apiBaseUrl);
         ArgumentException.ThrowIfNullOrWhiteSpace(modelId);
@@ -30,10 +49,16 @@ public sealed class ProviderConnection
             throw new ArgumentException("The API base URL must use https, or http on this machine only.", nameof(apiBaseUrl));
         }
 
+        if (adapter is not (InferenceAdapterKind.OpenAiCompatible or InferenceAdapterKind.AnthropicMessages))
+        {
+            throw new ArgumentOutOfRangeException(nameof(adapter));
+        }
+
         ApiBaseUrl = apiBaseUrl;
         ModelId = modelId;
         ApiKey = apiKey;
         Price = price;
+        Adapter = adapter;
     }
 
     public TokenPrice? Price { get; }
@@ -42,9 +67,11 @@ public sealed class ProviderConnection
 
     public string ModelId { get; }
 
+    public InferenceAdapterKind Adapter { get; }
+
     internal string ApiKey { get; }
 
-    public override string ToString() => $"{ModelId} at {ApiBaseUrl}";
+    public override string ToString() => $"{ModelId} at {ApiBaseUrl} ({Adapter})";
 }
 
 /// <summary>What the provider charges for one offering, in USD per million tokens.</summary>
@@ -168,8 +195,10 @@ public sealed class OpenAiCompatibleInferenceGateway : IInferenceGateway
             var body = await response.Content.ReadAsStringAsync(cancellationToken).ConfigureAwait(false);
             if (!response.IsSuccessStatusCode)
             {
+                var code = (int)response.StatusCode;
                 throw new InferenceException(
-                    $"Offering '{offeringId}' failed: the provider answered {(int)response.StatusCode}{Detail(body, connection)}.");
+                    $"Offering '{offeringId}' failed: the provider answered {code}{Detail(body, connection)}.",
+                    isTransportFailure: code >= 500);
             }
 
             return body;
@@ -180,11 +209,13 @@ public sealed class OpenAiCompatibleInferenceGateway : IInferenceGateway
         }
         catch (OperationCanceledException)
         {
-            throw new InferenceException($"Offering '{offeringId}' timed out.");
+            throw new InferenceException($"Offering '{offeringId}' timed out.", isTransportFailure: true);
         }
         catch (HttpRequestException ex)
         {
-            throw new InferenceException($"Offering '{offeringId}' could not be reached: {Redact(ex.Message, connection)}");
+            throw new InferenceException(
+                $"Offering '{offeringId}' could not be reached: {Redact(ex.Message, connection)}",
+                isTransportFailure: true);
         }
         catch (JsonException)
         {
