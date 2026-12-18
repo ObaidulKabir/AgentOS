@@ -165,6 +165,25 @@ public sealed record ProposeSplitCommit(
     long ExpectedRevision,
     IReadOnlyList<SplitWorkItem> Items) : CommitRequest(Tenant, ExecutionId, Idempotency, Event);
 
+/// <summary>Records a proposed delegation (ADR-0051, rule 5): the link is journaled, and the work item stays with its delegator until acceptance.</summary>
+public sealed record DelegateCommit(
+    TenantId Tenant,
+    ExecutionId ExecutionId,
+    IdempotencyRecord Idempotency,
+    PendingEvent Event,
+    long ExpectedRevision,
+    DelegationLink Link) : CommitRequest(Tenant, ExecutionId, Idempotency, Event);
+
+/// <summary>Records an acceptance (ADR-0051, rule 5): the proposed link takes effect and the open step passes to the delegatee.</summary>
+public sealed record AcceptDelegationCommit(
+    TenantId Tenant,
+    ExecutionId ExecutionId,
+    IdempotencyRecord Idempotency,
+    PendingEvent Event,
+    long ExpectedRevision,
+    string WorkItemName,
+    string Delegatee) : CommitRequest(Tenant, ExecutionId, Idempotency, Event);
+
 /// <summary>Records a failed integrity read (ADR-0041). Only the event is appended; the revision advances and nothing else changes.</summary>
 public sealed record RecordArtifactIntegrityFailureCommit(
     TenantId Tenant,

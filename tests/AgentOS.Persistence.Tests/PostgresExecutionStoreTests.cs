@@ -761,6 +761,71 @@ public class PostgresExecutionStoreTests : IAsyncLifetime
         Assert.Equal((200, "Split admitted."), (answer.Status, answer.Body));
     }
 
+    [Fact]
+    public async Task ADelegationAndItsAcceptanceSurviveReopeningAndAreNotRecordedTwice()
+    {
+        var execution = new ExecutionId("exec-delegate");
+        var writer = new Principal(new PrincipalId("Writer"), CommandOrigin.Agent);
+        var editor = new Principal(new PrincipalId("Editor"), CommandOrigin.Agent);
+        var catalog = new AdmissionCatalog(
+            [Operator.Id, writer.Id, editor.Id],
+            [
+                new Grant(Acme, Operator.Id, AdmissionActions.StartExecution),
+                new Grant(Acme, Operator.Id, AdmissionActions.RecordStep),
+                new Grant(Acme, Operator.Id, AdmissionActions.DefineSpace),
+                new Grant(Acme, writer.Id, AdmissionActions.Delegate),
+                new Grant(Acme, editor.Id, AdmissionActions.Delegate),
+            ],
+            [
+                new AutonomyConstraint(writer.Id, AdmissionActions.Delegate, AutonomyVerdict.Allow, 1),
+                new AutonomyConstraint(editor.Id, AdmissionActions.Delegate, AutonomyVerdict.Allow, 1),
+            ]);
+        using (var store = new PostgresExecutionStore(ConnectionString))
+        {
+            var pipeline = new AdmissionPipeline(store, catalog);
+            var started = await pipeline.SubmitAsync(Start(execution));
+            var spaced = await pipeline.SubmitAsync(ModelCall(execution, "space", CommandTypes.DefineSpace, started.State!.Revision,
+                new DefineSpacePayload("Team", "directed", ["Writer", "Editor"])));
+            Assert.True(spaced.Accepted, spaced.Message);
+            var opened = await pipeline.SubmitAsync(ModelCall(execution, "step", CommandTypes.BeginStep, spaced.State!.Revision,
+                new BeginStepPayload("compose", 1, null, "Writer")));
+            Assert.True(opened.Accepted, opened.Message);
+            var proposed = await pipeline.SubmitAsync(AgentCommand(execution, "delegate", CommandTypes.Delegate, writer, opened.State!.Revision,
+                new DelegatePayload("compose", "Editor")));
+            Assert.True(proposed.Accepted, proposed.Message);
+            var accepted = await pipeline.SubmitAsync(AgentCommand(execution, "accept", CommandTypes.AcceptDelegation, editor, proposed.State!.Revision,
+                new AcceptDelegationPayload("compose")));
+            Assert.True(accepted.Accepted, accepted.Message);
+        }
+
+        using var reopened = new PostgresExecutionStore(ConnectionString);
+        var state = (await reopened.FindExecutionAsync(execution))!;
+        var link = Assert.Single(state.Delegations!);
+        Assert.Equal(("Writer", "Editor", 1, DelegationStatus.Accepted), (link.From, link.To, link.Depth, link.Status));
+        Assert.Equal("Editor", state.Steps.Single().Agent);
+
+        // After a restart, a second acceptance under a new key finds nothing awaiting acceptance (ADR-0051, AC-6).
+        var again = await new AdmissionPipeline(reopened, catalog).SubmitAsync(
+            AgentCommand(execution, "accept-again", CommandTypes.AcceptDelegation, editor, state.Revision, new AcceptDelegationPayload("compose")));
+        Assert.False(again.Accepted);
+        Assert.Equal("delegation-not-proposed", again.Rule);
+        Assert.Single((await reopened.FindExecutionAsync(execution))!.Delegations!);
+    }
+
+    private static CommandEnvelope AgentCommand(ExecutionId execution, string key, string type, Principal issuer, long revision, CommandPayload payload) => new(
+        new CommandId("cmd-" + key),
+        key,
+        type,
+        1,
+        new SubjectRef(SubjectKinds.Execution, execution.Value),
+        revision,
+        issuer,
+        Acme,
+        execution,
+        new CorrelationId("corr-1"),
+        null,
+        payload);
+
     private static CommandEnvelope ModelCall(ExecutionId execution, string key, string type, long revision, CommandPayload payload) => new(
         new CommandId("cmd-" + key),
         key,

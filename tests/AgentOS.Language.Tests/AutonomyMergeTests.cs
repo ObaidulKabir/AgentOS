@@ -9,6 +9,14 @@ public class AutonomyMergeTests
     private static AutonomyRule Allow(string action) => new(AutonomyVerdict.Allow, action, null, default);
 
     [Fact]
+    public void ALargerDelegateDepthWidensASmallerOne()
+    {
+        var widening = AutonomyMerge.FindWideningRules([Allow("delegate depth <= 1")], [Allow("delegate depth <= 2")]).ToArray();
+
+        Assert.Single(widening);
+    }
+
+    [Fact]
     public void TwoSplitAllowsMergeToTheSmallerDepth()
     {
         var merged = AutonomyMerge.MergeMostRestrictive([[Allow("split depth <= 3")], [Allow("split depth <= 1")]]);

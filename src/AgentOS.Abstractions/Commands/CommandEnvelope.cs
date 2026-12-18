@@ -43,6 +43,8 @@ public static class CommandTypes
     public const string RecordGateVerdict = "RecordGateVerdict";
     public const string RecordArtifactIntegrityFailure = "RecordArtifactIntegrityFailure";
     public const string ProposeSplit = "ProposeSplit";
+    public const string Delegate = "Delegate";
+    public const string AcceptDelegation = "AcceptDelegation";
     public const string RecordToolAnswer = "RecordToolAnswer";
     public const string SetTimer = "SetTimer";
     public const string CancelTimer = "CancelTimer";
@@ -74,6 +76,8 @@ public static class EventTypes
     public const string GateDecided = "Quality.GateDecided";
     public const string ArtifactIntegrityFailed = "Artifact.IntegrityFailed";
     public const string WorkItemSplit = "WorkItem.Split";
+    public const string DelegationProposed = "Delegation.Proposed";
+    public const string DelegationAccepted = "Delegation.Accepted";
     public const string ToolAnswerRecorded = "Tool.AnswerRecorded";
     public const string TimerSet = "Timer.Set";
     public const string TimerCancelled = "Timer.Cancelled";
@@ -183,6 +187,15 @@ public sealed record SplitItemProposal(string Name, string Instruction, IReadOnl
 /// <see cref="CallKey"/> names the tool call that proposed it, when a model did.
 /// </summary>
 public sealed record ProposeSplitPayload(string ParentWorkItem, IReadOnlyList<SplitItemProposal> Items, string? CallKey = null) : CommandPayload;
+
+/// <summary>
+/// An agent hands its open work item to another agent in a collaboration space they both belong to (ADR-0051, rules 1 and 2).
+/// <see cref="Handoff"/> names artifacts of the execution only. The chain so far is read from the journal, not sent by the caller.
+/// </summary>
+public sealed record DelegatePayload(string WorkItemName, string Delegatee, IReadOnlyList<ArtifactReference>? Handoff = null) : CommandPayload;
+
+/// <summary>The named delegatee takes over a proposed delegation (ADR-0051, rule 5).</summary>
+public sealed record AcceptDelegationPayload(string WorkItemName) : CommandPayload;
 
 /// <summary>
 /// Records the answer to a built-in tool whose effect is itself an admitted command, such as <c>split</c> (ADR-0043). The runtime

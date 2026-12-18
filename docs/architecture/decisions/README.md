@@ -92,6 +92,7 @@ What becomes easier, what becomes harder, and what follow-up work it creates.
 | [0046](0046-authenticating-api-callers.md) | API callers authenticate with bearer tokens from a configured OpenID Connect issuer; a registry of tenants, principals and grants decides what they may do | Charter §13, DM §11.1, §11.3, §11.6, Runtime §13.1 | Accepted, built |
 | [0047](0047-reaction-dispatch-from-event-log.md) | Reactions are dispatched from the execution's ordered event log, once per event, as admitted application commands | AOL §8 (AOL-07), Runtime §5 (RT-03), DM §12.4 | Proposed |
 | [0050](0050-durable-timers.md) | A timer is kernel state with a purpose; firing it is an admitted command, and a fired deadline fails its execution in one commit | Runtime §11 (RT-11), DM §13, AOL `wallTime` | Proposed |
+| [0051](0051-delegate-command.md) | An agent delegates an open work item to a member of its collaboration space through an admitted `Delegate` command, bounded by its delegation depth and never widening authority | DM §4.3, §6.4, §13; Runtime §4.4; ADR-0037 item 4 | Accepted |
 
 ### Deliberately not locked
 
