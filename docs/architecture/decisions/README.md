@@ -90,6 +90,7 @@ What becomes easier, what becomes harder, and what follow-up work it creates.
 | [0044](0044-running-a-contracts-criteria.md) | The quality engine runs a contract's criteria as its own principal: built-in deterministic evaluators bound by the deployment, and calibrated model evaluators at L2 | RQ §8 to §10, §17; Runtime §6.3, §8.6 | Accepted, built |
 | [0045](0045-aopkg-package-format.md) | An .aopkg is a deterministic archive of the canonical CSM, its sources and a lock of content hashes; a host checks it, then runs it from the CSM | Charter §7.2, DM §2.5, §3.2, AOL §3.1, §11.1 | Accepted, built |
 | [0046](0046-authenticating-api-callers.md) | API callers authenticate with bearer tokens from a configured OpenID Connect issuer; a registry of tenants, principals and grants decides what they may do | Charter §13, DM §11.1, §11.3, §11.6, Runtime §13.1 | Accepted, built |
+| [0047](0047-reaction-dispatch-from-event-log.md) | Reactions are dispatched from the execution's ordered event log, once per event, as admitted application commands | AOL §8 (AOL-07), Runtime §5 (RT-03), DM §12.4 | Proposed |
 
 ### Deliberately not locked
 

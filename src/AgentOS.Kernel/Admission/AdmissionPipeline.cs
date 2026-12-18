@@ -50,6 +50,15 @@ public sealed class AdmissionPipeline
     /// <summary>Lets a runtime ask before sending <see cref="CommandTypes.RecordBudgetThreshold"/>; admission still checks.</summary>
     public bool ThresholdCrossed(ExecutionState state) => _catalog.ThresholdCrossed(state);
 
+    /// <summary>Reads an execution's committed events after <paramref name="afterSequence"/>, in sequence order (ADR-0047).</summary>
+    public Task<IReadOnlyList<EventEnvelope>> ExecutionEventsAsync(
+        ExecutionId id, long afterSequence = 0, CancellationToken cancellationToken = default) =>
+        _store.ExecutionEventsAsync(id, afterSequence, cancellationToken);
+
+    /// <summary>Reads the current committed state of an execution, or null when it does not exist.</summary>
+    public Task<ExecutionState?> FindExecutionAsync(ExecutionId id, CancellationToken cancellationToken = default) =>
+        _store.FindExecutionAsync(id, cancellationToken);
+
     public async Task<AdmissionResult> SubmitAsync(CommandEnvelope command, CancellationToken cancellationToken = default)
     {
         ArgumentNullException.ThrowIfNull(command);
