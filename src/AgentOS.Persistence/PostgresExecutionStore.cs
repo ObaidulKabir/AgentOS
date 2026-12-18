@@ -107,6 +107,9 @@ public sealed class PostgresExecutionStore : IExecutionStore, ITimerStore, IDisp
         if (await ScalarAsync(connection, "select to_regclass('kernel.timer')::text", cancellationToken).ConfigureAwait(false) is not string)
             await RunMigrationAsync(connection, "0020_timers.sql", cancellationToken).ConfigureAwait(false);
 
+        if (await ScalarAsync(connection, "select to_regclass('kernel.delegation')::text", cancellationToken).ConfigureAwait(false) is not string)
+            await RunMigrationAsync(connection, "0021_delegations.sql", cancellationToken).ConfigureAwait(false);
+
         const string failureColumn =
             "select 1 from information_schema.columns where table_schema = 'kernel' and table_name = 'model_call' and column_name = 'failed_attempts'";
         if (await ScalarAsync(connection, failureColumn, cancellationToken).ConfigureAwait(false) is null)
@@ -380,6 +383,38 @@ public sealed class PostgresExecutionStore : IExecutionStore, ITimerStore, IDisp
 
                 await AdvanceAsync(connection, tx, splitCommit, splitting.Phase, splitting.Revision + 1, ct).ConfigureAwait(false);
                 return await CommittedAsync(connection, tx, splitCommit, ct).ConfigureAwait(false);
+
+            case DelegateCommit delegateCommit:
+                var delegating = await LockExecutionAsync(connection, tx, delegateCommit.ExecutionId, ct).ConfigureAwait(false);
+                if (delegating is null || delegating.Tenant != delegateCommit.Tenant || delegating.Revision != delegateCommit.ExpectedRevision
+                    || delegating.Phase != ExecutionPhase.Running || delegating.PendingDelegationOf(delegateCommit.Link.WorkItemName) is not null)
+                    return new CommitOutcome(CommitOutcomeKind.Conflict, null, null);
+
+                var delegated = delegateCommit.Link;
+                await ExecuteAsync(connection, tx, ct,
+                    """
+                    insert into kernel.delegation (execution_id, ordinal, work_item_name, delegator, delegatee, depth, status, handoff)
+                    values ($1, $2, $3, $4, $5, $6, $7, $8)
+                    """,
+                    delegateCommit.ExecutionId.Value, (delegating.Delegations?.Count ?? 0) + 1, delegated.WorkItemName, delegated.From,
+                    delegated.To, delegated.Depth, delegated.Status.ToString(), JsonSerializer.Serialize(delegated.Handoff)).ConfigureAwait(false);
+                await AdvanceAsync(connection, tx, delegateCommit, delegating.Phase, delegating.Revision + 1, ct).ConfigureAwait(false);
+                return await CommittedAsync(connection, tx, delegateCommit, ct).ConfigureAwait(false);
+
+            case AcceptDelegationCommit acceptCommit:
+                var accepting = await LockExecutionAsync(connection, tx, acceptCommit.ExecutionId, ct).ConfigureAwait(false);
+                if (accepting is null || accepting.Tenant != acceptCommit.Tenant || accepting.Revision != acceptCommit.ExpectedRevision
+                    || accepting.Phase != ExecutionPhase.Running || accepting.PendingDelegationOf(acceptCommit.WorkItemName) is null)
+                    return new CommitOutcome(CommitOutcomeKind.Conflict, null, null);
+
+                await ExecuteAsync(connection, tx, ct,
+                    "update kernel.delegation set status = $1 where execution_id = $2 and work_item_name = $3 and status = $4",
+                    DelegationStatus.Accepted.ToString(), acceptCommit.ExecutionId.Value, acceptCommit.WorkItemName, DelegationStatus.Proposed.ToString()).ConfigureAwait(false);
+                await ExecuteAsync(connection, tx, ct,
+                    "update kernel.step set agent = $1 where execution_id = $2 and work_item_name = $3 and outcome is null",
+                    acceptCommit.Delegatee, acceptCommit.ExecutionId.Value, acceptCommit.WorkItemName).ConfigureAwait(false);
+                await AdvanceAsync(connection, tx, acceptCommit, accepting.Phase, accepting.Revision + 1, ct).ConfigureAwait(false);
+                return await CommittedAsync(connection, tx, acceptCommit, ct).ConfigureAwait(false);
 
             case RecordArtifactIntegrityFailureCommit integrityCommit:
                 var integrityLocked = await LockExecutionAsync(connection, tx, integrityCommit.ExecutionId, ct).ConfigureAwait(false);
@@ -682,7 +717,27 @@ public sealed class PostgresExecutionStore : IExecutionStore, ITimerStore, IDisp
         var splitItems = await LoadSplitItemsAsync(connection, tx, id, ct).ConfigureAwait(false);
         var gateVerdicts = await LoadGateVerdictsAsync(connection, tx, id, ct).ConfigureAwait(false);
         var timers = await LoadTimersAsync(connection, tx, id, ct).ConfigureAwait(false);
-        return new ExecutionState(id, tenant, application, phase, revision, artifacts, calls, steps, input, thresholdReached, profiles, allocations, capabilityCalls, spaces, interactions, verdicts, splitItems, gateVerdicts, timers);
+        var delegations = await LoadDelegationsAsync(connection, tx, id, ct).ConfigureAwait(false);
+        return new ExecutionState(id, tenant, application, phase, revision, artifacts, calls, steps, input, thresholdReached, profiles, allocations, capabilityCalls, spaces, interactions, verdicts, splitItems, gateVerdicts, timers, delegations);
+    }
+
+    private static async Task<DelegationLink[]> LoadDelegationsAsync(NpgsqlConnection connection, NpgsqlTransaction? tx, ExecutionId id, CancellationToken ct)
+    {
+        await using var command = new NpgsqlCommand(
+            "select work_item_name, delegator, delegatee, depth, status, handoff from kernel.delegation where execution_id = $1 order by ordinal",
+            connection, tx);
+        command.Parameters.AddWithValue(id.Value);
+        await using var reader = await command.ExecuteReaderAsync(ct).ConfigureAwait(false);
+        var links = new List<DelegationLink>();
+        while (await reader.ReadAsync(ct).ConfigureAwait(false))
+        {
+            links.Add(new DelegationLink(
+                reader.GetString(0), reader.GetString(1), reader.GetString(2), reader.GetInt32(3),
+                Enum.Parse<DelegationStatus>(reader.GetString(4)),
+                JsonSerializer.Deserialize<ArtifactReference[]>(reader.GetString(5))!));
+        }
+
+        return links.ToArray();
     }
 
     private static async Task<DurableTimer[]> LoadTimersAsync(NpgsqlConnection connection, NpgsqlTransaction? tx, ExecutionId id, CancellationToken ct)

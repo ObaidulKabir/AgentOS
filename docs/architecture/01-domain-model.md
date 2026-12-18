@@ -850,7 +850,7 @@ Names follow `Noun.PastTense` for events and `VerbNoun` for commands.
 | Objective | `ActivateObjective`, `DecomposeObjective`, `AbandonObjective` | `Objective.Activated`, `Objective.Decomposed`, `Objective.Satisfied`, `Objective.Violated`, `Objective.Failed` |
 | Work | `ProposeWorkItem`, `AssignWork`, `ReleaseAssignment`, `SubmitWork`, `RequestRevision`, `CancelWorkItem` | `WorkItem.Proposed`, `WorkItem.Ready`, `WorkAssigned`, `WorkItem.Submitted`, `WorkItem.Accepted`, `WorkItem.RevisionRequested`, `WorkItem.Failed` |
 | Agents | `InstantiateAgent`, `SuspendAgentInstance`, `TerminateAgentInstance`, `SwitchAgentProfile` | `AgentInstance.Started`, `AgentInstance.Suspended`, `AgentInstance.Terminated`, `Agent.ProfileSwitched` |
-| Collaboration | `CreateSpace`, `AddMember`, `PostInteraction`, `Delegate` | `Space.Created`, `Member.Joined`, `Interaction.Posted`, `Delegation.Accepted` |
+| Collaboration | `CreateSpace`, `AddMember`, `PostInteraction`, `Delegate`, `AcceptDelegation` | `Space.Created`, `Member.Joined`, `Interaction.Posted`, `Delegation.Proposed`, `Delegation.Accepted` (ADR-0051: two commands, a proposal and its acceptance) |
 | Knowledge | `PublishArtifact`, `PromoteMemory`, `InvalidateContext` | `Artifact.Published`, `Memory.Promoted`, `Context.Invalidated` |
 | Resources | `ReserveBudget`, `CommitUsage`, `Allocate` | `Budget.Reserved`, `BudgetThresholdReached`, `Budget.Exhausted`, `Allocation.Made` |
 | Quality | `EvaluateGate`, `WaiveGate` | `QualityGate.Passed`, `QualityGate.Failed`, `QualityGate.Waived`, `Evaluation.Inconclusive` |

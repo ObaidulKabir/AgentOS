@@ -141,6 +141,10 @@ public sealed class AdmissionPipeline
                     AutonomyDecision.RequireApproval => ("require-approval", "This action requires approval, which is not routed yet."),
                     _ => ("default-deny", "The agent has no allow rule for this action."),
                 };
+                if (command.Payload is DelegatePayload or AcceptDelegationPayload)
+                {
+                    rule = "delegate-denied";
+                }
                 return await RejectAsync(epoch, command, AdmissionStage.Autonomy, rule, "autonomy", message, trace, appendToExecution: true, cancellationToken).ConfigureAwait(false);
             }
 
@@ -153,6 +157,24 @@ public sealed class AdmissionPipeline
                 {
                     return await RejectAsync(epoch, command, AdmissionStage.Autonomy, "split-too-deep", "autonomy",
                         $"The split would create items at depth {depth}; the agent's autonomy allows splits to depth {allowed}.", trace, appendToExecution: true, cancellationToken).ConfigureAwait(false);
+                }
+            }
+
+            // A delegation is bounded by its delegator's depth and the smallest one along its chain, then by the space and the
+            // authority rules (ADR-0051, rules 2 to 4). An acceptance is checked again against the delegator of its proposal.
+            if (command.Payload is DelegatePayload delegation && visible is not null)
+            {
+                if (DelegationRefusal(command.Issuer.Id, new PrincipalId(delegation.Delegatee), command.Tenant, visible,
+                    visible.DelegationsOf(delegation.WorkItemName), newLink: true) is { } refusal)
+                {
+                    return await RejectAsync(epoch, command, AdmissionStage.Autonomy, refusal.Rule, "autonomy", refusal.Message, trace, appendToExecution: true, cancellationToken).ConfigureAwait(false);
+                }
+            }
+            else if (command.Payload is AcceptDelegationPayload acceptance && visible?.PendingDelegationOf(acceptance.WorkItemName) is { } proposal)
+            {
+                if (DelegationRefusal(new PrincipalId(proposal.From), new PrincipalId(proposal.To), command.Tenant, visible!, [], newLink: false) is { } refusal)
+                {
+                    return await RejectAsync(epoch, command, AdmissionStage.Autonomy, refusal.Rule, "autonomy", refusal.Message, trace, appendToExecution: true, cancellationToken).ConfigureAwait(false);
                 }
             }
 
@@ -376,6 +398,33 @@ public sealed class AdmissionPipeline
                 })),
                 command.ExpectedRevision ?? throw new InvalidOperationException("State stage requires a revision."),
                 new GateVerdict(gate.WorkItemName, gate.Draft, gate.Contract, gate.Outcome, gate.NotPassed)),
+            DelegatePayload delegation => new DelegateCommit(
+                command.Tenant,
+                command.ExecutionId,
+                record,
+                EventFor(command, EventTypes.DelegationProposed, JsonSerializer.Serialize(new
+                {
+                    workItem = delegation.WorkItemName,
+                    delegatee = delegation.Delegatee,
+                    depth = visible!.DelegationsOf(delegation.WorkItemName).Count + 1,
+                    handoff = (delegation.Handoff ?? []).Select(reference => new { workItemName = reference.WorkItemName, version = reference.Version, contentHash = reference.ContentHash }),
+                })),
+                command.ExpectedRevision ?? throw new InvalidOperationException("State stage requires a revision."),
+                new DelegationLink(
+                    delegation.WorkItemName,
+                    command.Issuer!.Id.Value,
+                    delegation.Delegatee,
+                    visible!.DelegationsOf(delegation.WorkItemName).Count + 1,
+                    DelegationStatus.Proposed,
+                    delegation.Handoff ?? [])),
+            AcceptDelegationPayload acceptance => new AcceptDelegationCommit(
+                command.Tenant,
+                command.ExecutionId,
+                record,
+                EventFor(command, EventTypes.DelegationAccepted, JsonSerializer.Serialize(new { workItem = acceptance.WorkItemName, delegatee = command.Issuer!.Id.Value })),
+                command.ExpectedRevision ?? throw new InvalidOperationException("State stage requires a revision."),
+                acceptance.WorkItemName,
+                command.Issuer!.Id.Value),
             ProposeSplitPayload proposal => new ProposeSplitCommit(
                 command.Tenant,
                 command.ExecutionId,
@@ -705,6 +754,10 @@ public sealed class AdmissionPipeline
                 return CheckText(failed.WorkItemName, "work-item-name", "Work item name", MaxNameLength, out problem)
                     && CheckText(failed.OfferingId, "offering-id", "Offering id", MaxNameLength, out problem)
                     && CheckText(failed.Reason, "reason", "Failure reason", MaxReasonLength, out problem);
+            case CommandTypes.Delegate when command.Payload is DelegatePayload delegation:
+                return TryCheckDelegationShape(delegation, out problem);
+            case CommandTypes.AcceptDelegation when command.Payload is AcceptDelegationPayload acceptance:
+                return CheckText(acceptance.WorkItemName, "work-item-name", "Work item name", MaxNameLength, out problem);
             case CommandTypes.ProposeSplit when command.Payload is ProposeSplitPayload proposal:
                 return CheckText(proposal.ParentWorkItem, "work-item-name", "Parent work item", MaxNameLength, out problem)
                     && TryCheckSplitShape(proposal, out problem);
@@ -899,6 +952,8 @@ public sealed class AdmissionPipeline
             case CommandTypes.Allocate:
             case CommandTypes.RecordArtifactIntegrityFailure:
             case CommandTypes.ProposeSplit:
+            case CommandTypes.Delegate:
+            case CommandTypes.AcceptDelegation:
             case CommandTypes.RecordToolAnswer:
                 problem = new CheckProblem("payload-type-mismatch", "Payload does not match the command type.");
                 return false;
@@ -1625,6 +1680,16 @@ public sealed class AdmissionPipeline
     private bool TryCheckReaction(CommandEnvelope command, ExecutionState? visible, out CheckProblem problem)
     {
         problem = default;
+        if (command.Payload is DelegatePayload delegation)
+        {
+            return TryCheckDelegation(command, visible, delegation, out problem);
+        }
+
+        if (command.Payload is AcceptDelegationPayload acceptance)
+        {
+            return TryCheckAcceptance(command, visible, acceptance, out problem);
+        }
+
         if (command.Payload is ProposeSplitPayload proposedSplit)
         {
             return TryCheckSplit(command, visible, proposedSplit, out problem);
@@ -1865,12 +1930,141 @@ public sealed class AdmissionPipeline
         CommandTypes.RecordGateVerdict => AdmissionActions.QualityVerdict,
         CommandTypes.RecordArtifactIntegrityFailure => AdmissionActions.FailExecution,
         CommandTypes.ProposeSplit => AdmissionActions.WorkSplit,
+        CommandTypes.Delegate => AdmissionActions.Delegate,
+        CommandTypes.AcceptDelegation => AdmissionActions.Delegate,
         CommandTypes.RecordToolAnswer => AdmissionActions.RecordStep,
         CommandTypes.SetTimer => AdmissionActions.SetTimer,
         CommandTypes.CancelTimer => AdmissionActions.SetTimer,
         CommandTypes.FireTimer => AdmissionActions.FireTimer,
         _ => type,
     };
+
+    /// <summary>The shape of a delegation, before any state is read (ADR-0051, rule 1).</summary>
+    private static bool TryCheckDelegationShape(DelegatePayload delegation, out CheckProblem problem)
+    {
+        problem = default;
+        if (!CheckText(delegation.WorkItemName, "work-item-name", "Work item name", MaxNameLength, out problem)
+            || !CheckText(delegation.Delegatee, "delegatee", "Delegatee", MaxNameLength, out problem))
+        {
+            return false;
+        }
+
+        if ((delegation.Handoff ?? []).Any(reference => reference is null))
+        {
+            problem = new CheckProblem("handoff-malformed", "Each handoff names an artifact of this execution.");
+            return false;
+        }
+
+        return true;
+    }
+
+    /// <summary>
+    /// State rules for a delegation (ADR-0051, rules 1 and 6): the execution runs, the work item is open and held by the issuer,
+    /// nothing else awaits acceptance on it, the delegatee is another agent, and each handoff names an artifact of the execution.
+    /// </summary>
+    private static bool TryCheckDelegation(CommandEnvelope command, ExecutionState? visible, DelegatePayload delegation, out CheckProblem problem)
+    {
+        if (!TryCheckRunning(command, visible, out problem))
+        {
+            return false;
+        }
+
+        var step = visible!.Steps.FirstOrDefault(journal => journal.WorkItemName == delegation.WorkItemName);
+        if (step is null || step.Outcome is not null)
+        {
+            problem = new CheckProblem("delegate-not-open", "A delegation needs an open work item.");
+            return false;
+        }
+
+        if (step.Agent is null || step.Agent != command.Issuer!.Id.Value)
+        {
+            problem = new CheckProblem("delegate-not-assignee", "Only the agent working on a work item may delegate it.");
+            return false;
+        }
+
+        if (delegation.Delegatee == command.Issuer.Id.Value)
+        {
+            problem = new CheckProblem("delegate-to-self", "A work item cannot be delegated to the agent that already holds it.");
+            return false;
+        }
+
+        if (visible.PendingDelegationOf(delegation.WorkItemName) is not null)
+        {
+            problem = new CheckProblem("delegation-pending", "This work item already has a delegation awaiting acceptance.");
+            return false;
+        }
+
+        if (!HandoffIsKnown(visible, delegation.Handoff))
+        {
+            problem = new CheckProblem("handoff-not-artifact", "A handoff names an artifact this execution has not published.");
+            return false;
+        }
+
+        return true;
+    }
+
+    /// <summary>State rules for an acceptance (ADR-0051, rule 5): the work item has a proposal awaiting acceptance, and the sender is the agent it names.</summary>
+    private static bool TryCheckAcceptance(CommandEnvelope command, ExecutionState? visible, AcceptDelegationPayload acceptance, out CheckProblem problem)
+    {
+        if (!TryCheckRunning(command, visible, out problem))
+        {
+            return false;
+        }
+
+        if (visible!.PendingDelegationOf(acceptance.WorkItemName) is not { } proposal)
+        {
+            problem = new CheckProblem("delegation-not-proposed", "No delegation of this work item awaits acceptance.");
+            return false;
+        }
+
+        if (proposal.To != command.Issuer!.Id.Value)
+        {
+            problem = new CheckProblem("accept-not-delegatee", "Only the agent the work was delegated to may accept it.");
+            return false;
+        }
+
+        return true;
+    }
+
+    private static bool HandoffIsKnown(ExecutionState state, IReadOnlyList<ArtifactReference>? handoff) =>
+        (handoff ?? []).All(reference => reference is not null && state.Artifacts.Any(artifact =>
+            artifact.WorkItemName == reference.WorkItemName && artifact.Version == reference.Version && artifact.ContentHash == reference.ContentHash));
+
+    private static bool SharesSpace(ExecutionState state, PrincipalId first, PrincipalId second) =>
+        (state.Spaces ?? []).Any(space => space.Members.Contains(first.Value) && space.Members.Contains(second.Value));
+
+    /// <summary>
+    /// Why a delegation, or the acceptance of one, may not proceed on the autonomy side (ADR-0051, rules 2 to 4), or null when it may.
+    /// A new link is also bounded by the smallest depth along its chain (ADR-0005): its delegator's depth and each earlier delegator's.
+    /// </summary>
+    private (string Rule, string Message)? DelegationRefusal(
+        PrincipalId delegator, PrincipalId delegatee, TenantId tenant, ExecutionState visible, IReadOnlyList<DelegationLink> chain, bool newLink)
+    {
+        if (newLink)
+        {
+            var own = _catalog.DelegateDepthFor(delegator);
+            if (own == 0)
+            {
+                return ("delegate-denied", "The agent's autonomy allows no delegation depth.");
+            }
+
+            var allowed = chain.Select(link => _catalog.DelegateDepthFor(new PrincipalId(link.From))).Append(own).Min();
+            var depth = chain.Count + 1;
+            if (depth > allowed)
+            {
+                return ("delegate-too-deep", $"The delegation would make a chain of depth {depth}; the smallest depth along it is {allowed}.");
+            }
+        }
+
+        if (!SharesSpace(visible, delegator, delegatee))
+        {
+            return ("delegate-outside-space", "The delegatee must be a member of a collaboration space that the delegator is in.");
+        }
+
+        return _catalog.WidensAuthority(tenant, delegator, delegatee, _clock.GetUtcNow())
+            ? ("widens-authority", "The delegatee would hold authority that the delegator does not have for this work.")
+            : null;
+    }
 
     private readonly record struct CheckProblem(string Rule, string Message);
 }

@@ -89,6 +89,8 @@ public static partial class StepExplainer
         [EventTypes.GateDecided] = CommandTypes.RecordGateVerdict,
         [EventTypes.ArtifactIntegrityFailed] = CommandTypes.RecordArtifactIntegrityFailure,
         [EventTypes.WorkItemSplit] = CommandTypes.ProposeSplit,
+        [EventTypes.DelegationProposed] = CommandTypes.Delegate,
+        [EventTypes.DelegationAccepted] = CommandTypes.AcceptDelegation,
         [EventTypes.ToolAnswerRecorded] = CommandTypes.RecordToolAnswer,
         [EventTypes.ExecutionFailed] = CommandTypes.FailExecution,
     };

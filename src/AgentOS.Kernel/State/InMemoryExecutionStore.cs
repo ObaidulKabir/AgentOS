@@ -249,6 +249,53 @@ public sealed class InMemoryExecutionStore : IExecutionStore, ITimerStore
                     _idempotency[idemKey] = answer.Idempotency;
                     return new CommitOutcome(CommitOutcomeKind.Committed, answer.Idempotency, answered);
 
+                case DelegateCommit delegateCommit:
+                    if (!_executions.TryGetValue(delegateCommit.ExecutionId, out var delegating)
+                        || delegating.Tenant != delegateCommit.Tenant
+                        || delegating.Revision != delegateCommit.ExpectedRevision
+                        || delegating.Phase != ExecutionPhase.Running
+                        || delegating.PendingDelegationOf(delegateCommit.Link.WorkItemName) is not null)
+                    {
+                        return new CommitOutcome(CommitOutcomeKind.Conflict, null, null);
+                    }
+
+                    var delegated = delegating with
+                    {
+                        Delegations = (delegating.Delegations ?? []).Append(delegateCommit.Link).ToArray(),
+                        Revision = delegating.Revision + 1,
+                    };
+                    AppendExecution(delegated, delegateCommit.Event, delegated.Revision);
+                    _executions[delegated.Id] = delegated;
+                    _idempotency[idemKey] = delegateCommit.Idempotency;
+                    return new CommitOutcome(CommitOutcomeKind.Committed, delegateCommit.Idempotency, delegated);
+
+                case AcceptDelegationCommit acceptCommit:
+                    if (!_executions.TryGetValue(acceptCommit.ExecutionId, out var accepting)
+                        || accepting.Tenant != acceptCommit.Tenant
+                        || accepting.Revision != acceptCommit.ExpectedRevision
+                        || accepting.Phase != ExecutionPhase.Running
+                        || accepting.PendingDelegationOf(acceptCommit.WorkItemName) is null)
+                    {
+                        return new CommitOutcome(CommitOutcomeKind.Conflict, null, null);
+                    }
+
+                    var accepted = accepting with
+                    {
+                        Delegations = (accepting.Delegations ?? []).Select(link =>
+                            link.WorkItemName == acceptCommit.WorkItemName && link.Status == DelegationStatus.Proposed
+                                ? link with { Status = DelegationStatus.Accepted }
+                                : link).ToArray(),
+                        Steps = accepting.Steps.Select(step =>
+                            step.WorkItemName == acceptCommit.WorkItemName && step.Outcome is null
+                                ? step with { Agent = acceptCommit.Delegatee }
+                                : step).ToArray(),
+                        Revision = accepting.Revision + 1,
+                    };
+                    AppendExecution(accepted, acceptCommit.Event, accepted.Revision);
+                    _executions[accepted.Id] = accepted;
+                    _idempotency[idemKey] = acceptCommit.Idempotency;
+                    return new CommitOutcome(CommitOutcomeKind.Committed, acceptCommit.Idempotency, accepted);
+
                 case ProposeSplitCommit splitCommit:
                     if (!_executions.TryGetValue(splitCommit.ExecutionId, out var splitting)
                         || splitting.Tenant != splitCommit.Tenant

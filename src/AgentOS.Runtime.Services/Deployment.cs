@@ -361,10 +361,12 @@ public sealed record Deployment(
                 return false;
         }
 
-        // A split allow must carry its depth: without one it would allow nothing, so it is reported, not dropped (ADR-0043).
-        if (resolved.Key == AdmissionActions.WorkSplit && verdict == AutonomyVerdict.Allow && resolved.Bound is null)
+        // A split or delegate allow must carry its depth: without one it would allow nothing, so it is reported, not dropped (ADR-0043, ADR-0051).
+        if (resolved.Key is AdmissionActions.WorkSplit or AdmissionActions.Delegate && verdict == AutonomyVerdict.Allow && resolved.Bound is null)
         {
-            warnings.Add($"{rule} is not installed: a split needs a depth, written 'allow split depth <= N'");
+            warnings.Add(resolved.Key == AdmissionActions.WorkSplit
+                ? $"{rule} is not installed: a split needs a depth, written 'allow split depth <= N'"
+                : $"{rule} is not installed: a delegation needs a depth, written 'allow delegate depth <= N'");
             return false;
         }
 

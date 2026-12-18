@@ -47,7 +47,7 @@ public static class AutonomyActions
         ["complete"] = (AdmissionActions.CompleteExecution, VerbEnforcement.Admission),
         ["fail"] = (AdmissionActions.FailExecution, VerbEnforcement.Admission),
         ["tools"] = (CapabilityInvoke, VerbEnforcement.Admission),
-        ["delegate"] = ("coordination.delegate", VerbEnforcement.NotYet),
+        ["delegate"] = (AdmissionActions.Delegate, VerbEnforcement.Admission),
         ["message"] = ("coordination.message", VerbEnforcement.NotYet),
         ["split"] = (AdmissionActions.WorkSplit, VerbEnforcement.Admission),
         ["allocate"] = ("resource.allocate", VerbEnforcement.Admission),
@@ -83,6 +83,15 @@ public static class AutonomyActions
                 && int.TryParse(words[3], NumberStyles.None, CultureInfo.InvariantCulture, out var depth)
                 ? new AutonomyAction(verb, AdmissionActions.WorkSplit, VerbEnforcement.Admission, null, depth)
                 : new AutonomyAction(verb, AdmissionActions.WorkSplit, VerbEnforcement.NotYet, "a split rule reads 'split depth <= N'");
+        }
+
+        // A delegate rule reads 'delegate depth <= N' (ADR-0051, rule 4); the depth is its bound. A bare 'delegate' carries none.
+        if (verb == "delegate" && words.Length > 1)
+        {
+            return words.Length == 4 && words[1] == "depth" && words[2] == "<="
+                && int.TryParse(words[3], NumberStyles.None, CultureInfo.InvariantCulture, out var delegateDepth)
+                ? new AutonomyAction(verb, AdmissionActions.Delegate, VerbEnforcement.Admission, null, delegateDepth)
+                : new AutonomyAction(verb, AdmissionActions.Delegate, VerbEnforcement.NotYet, "a delegate rule reads 'delegate depth <= N'");
         }
 
         if (verb == "call" && words.Length > 1)
