@@ -93,6 +93,7 @@ public sealed record PublishArtifactPayload(string WorkItemName, string Artifact
 /// <summary>
 /// Records that a model call is about to be sent. The call itself happens only after this commits (ADR-0014).
 /// <see cref="ReserveUsd"/> is the most the call may cost, reserved before it is sent. Null means the call names no reservation.
+/// <see cref="ReserveTokens"/> is the worst-case token use, reserved before the call is sent. Null means the call names no token reservation.
 /// </summary>
 /// <param name="FallbackFrom">
 /// When this call is the next offering after a transport failure, the offering that failed (ADR-0048).
@@ -101,7 +102,7 @@ public sealed record PublishArtifactPayload(string WorkItemName, string Artifact
 public sealed record BeginModelCallPayload(
     string WorkItemName, string OfferingId, string IdempotencyKey, decimal? ReserveUsd = null, int Turn = 1,
     IReadOnlyList<ArtifactReference>? Inputs = null, IReadOnlyList<InteractionReference>? Reads = null,
-    string? FallbackFrom = null, string? FallbackReason = null) : CommandPayload;
+    string? FallbackFrom = null, string? FallbackReason = null, long? ReserveTokens = null) : CommandPayload;
 
 /// <summary>A reference to one artifact version a model call reads (ADR-0041). The hash must match the published version.</summary>
 public sealed record ArtifactReference(string WorkItemName, int Version, string ContentHash);
@@ -121,9 +122,11 @@ public sealed record RecordModelCallFailurePayload(string WorkItemName, string O
 /// Records the model response for a call whose intent is already journaled. Recovery reuses this instead of calling again.
 /// <see cref="ActualUsd"/> is what the call actually cost, which replaces its reservation. Null when the provider reports no cost:
 /// the reservation then stands as the spend, which is conservative.
+/// <see cref="ActualTokens"/> is the tokens the provider reported. Null keeps the whole token reservation.
 /// </summary>
 public sealed record CompleteModelCallPayload(
-    string WorkItemName, string OfferingId, string Content, decimal? ActualUsd = null, IReadOnlyList<ModelToolRequest>? ToolRequests = null) : CommandPayload;
+    string WorkItemName, string OfferingId, string Content, decimal? ActualUsd = null, IReadOnlyList<ModelToolRequest>? ToolRequests = null,
+    long? ActualTokens = null) : CommandPayload;
 
 /// <summary>A tool the model asked for in one turn (ADR-0039 amendment). <see cref="ArgumentsJson"/> is the model's own text.</summary>
 public sealed record ModelToolRequest(string Id, string Name, string ArgumentsJson);

@@ -256,7 +256,7 @@ public sealed partial class StandardLoop
                 key: "begin:" + callKey,
                 type: CommandTypes.BeginModelCall,
                 revision: state.Revision,
-                payload: new BeginModelCallPayload(key, judge.Id, callKey, step.ReserveUsd, attempt, references),
+                payload: new BeginModelCallPayload(key, judge.Id, callKey, step.ReserveUsd, attempt, references, ReserveTokens: ReserveTokensFor(step, state, judge.Id, JudgeInstruction(model.Rubric) + "\n" + JudgeInput(draft.Content!, inputs))),
                 cancellationToken).ConfigureAwait(false);
             if (!begun.Accepted || begun.State is null)
             {
@@ -307,7 +307,7 @@ public sealed partial class StandardLoop
                 key: "complete:" + journal.IdempotencyKey,
                 type: CommandTypes.CompleteModelCall,
                 revision: state.Revision,
-                payload: new CompleteModelCallPayload(key, journal.OfferingId, answer.Content, answer.CostUsd),
+                payload: new CompleteModelCallPayload(key, journal.OfferingId, answer.Content, answer.CostUsd, ActualTokens: TokenReservation.Used(answer.InputTokens, answer.OutputTokens)),
                 cancellationToken).ConfigureAwait(false);
             if (!completed.Accepted || completed.State is null)
             {

@@ -193,7 +193,8 @@ public sealed partial class StandardLoop
             revision: state.Revision,
             payload: new BeginModelCallPayload(
                 step.WorkItemName, offeringId ?? step.PinnedOfferingId, callKey, step.ReserveUsd, turn,
-                InputsFor(step, state), ReadsOf(step, state), fallbackFrom, fallbackReason),
+                InputsFor(step, state), ReadsOf(step, state), fallbackFrom, fallbackReason,
+                ReserveTokens: ReserveTokensFor(step, state, offeringId ?? step.PinnedOfferingId)),
             cancellationToken).ConfigureAwait(false);
         return !begun.Accepted || begun.State is null
             ? (null, new LocalRunResult(false, start, null, null, begun.Message, Rejection: begun))
@@ -284,7 +285,7 @@ public sealed partial class StandardLoop
             key: "complete:" + callKey,
             type: CommandTypes.CompleteModelCall,
             revision: state.Revision,
-            payload: new CompleteModelCallPayload(step.WorkItemName, turn.OfferingId, content, turn.CostUsd, requests.Length > 0 ? requests : null),
+            payload: new CompleteModelCallPayload(step.WorkItemName, turn.OfferingId, content, turn.CostUsd, requests.Length > 0 ? requests : null, TokenReservation.Used(turn.InputTokens, turn.OutputTokens)),
             cancellationToken).ConfigureAwait(false);
         return !completed.Accepted || completed.State is null
             ? (null, new LocalRunResult(false, start, null, null, completed.Message, Rejection: completed))

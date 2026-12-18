@@ -391,7 +391,7 @@ public sealed class InMemoryExecutionStore : IExecutionStore
                     {
                         ModelCalls = completing.ModelCalls
                             .Select(c => c.WorkItemName == complete.WorkItemName && c.Turn == openCall.Turn
-                                ? c with { Content = complete.Content, ActualUsd = complete.ActualUsd, ToolRequests = complete.ToolRequests }
+                                ? c with { Content = complete.Content, ActualUsd = complete.ActualUsd, ToolRequests = complete.ToolRequests, ActualTokens = complete.ActualTokens }
                                 : c)
                             .ToArray(),
                         Revision = completing.Revision + 1,

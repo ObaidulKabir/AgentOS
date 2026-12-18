@@ -24,7 +24,8 @@ public sealed record WorkStep(
     IReadOnlyList<ArtifactReference>? Inputs = null,
     string? Space = null,
     bool MaySplit = false,
-    IReadOnlyList<string>? FallbackOfferings = null);
+    IReadOnlyList<string>? FallbackOfferings = null,
+    IReadOnlyDictionary<string, long>? OutputLimits = null);
 
 /// <summary>
 /// The command that opens the execution. Every run re-sends it with the same key, which the
@@ -339,7 +340,7 @@ public sealed partial class StandardLoop
                 key: "complete:" + journal.IdempotencyKey,
                 type: CommandTypes.CompleteModelCall,
                 revision: state.Revision,
-                payload: new CompleteModelCallPayload(step.WorkItemName, inference.OfferingId, inference.Content, inference.CostUsd),
+                payload: new CompleteModelCallPayload(step.WorkItemName, inference.OfferingId, inference.Content, inference.CostUsd, ActualTokens: TokenReservation.Used(inference.InputTokens, inference.OutputTokens)),
                 cancellationToken).ConfigureAwait(false);
             if (!completed.Accepted || completed.State is null)
             {
@@ -373,7 +374,8 @@ public sealed partial class StandardLoop
             payload: new BeginModelCallPayload(
                 step.WorkItemName, offeringId, callKey, step.ReserveUsd, turn,
                 Inputs: step.Inputs, Reads: ReadsOf(step, state),
-                FallbackFrom: fallbackFrom, FallbackReason: fallbackReason),
+                FallbackFrom: fallbackFrom, FallbackReason: fallbackReason,
+                ReserveTokens: ReserveTokensFor(step, state, offeringId)),
             cancellationToken).ConfigureAwait(false);
         if (!begun.Accepted || begun.State is null)
         {
@@ -381,6 +383,16 @@ public sealed partial class StandardLoop
         }
 
         return (begun.State, null);
+    }
+
+    /// <summary>
+    /// Reserves the request text plus the offering's maximum output. A missing output limit reserves nothing,
+    /// which a token budget then refuses (ADR-0007).
+    /// </summary>
+    private static long? ReserveTokensFor(WorkStep step, ExecutionState state, string offeringId, string? request = null)
+    {
+        long? max = step.OutputLimits is { } limits && limits.TryGetValue(offeringId, out var output) ? output : null;
+        return TokenReservation.WorstCase(request ?? step.Instruction + "\n" + InputOf(step, state), max);
     }
 
     /// <summary>The pinned offering, then each distinct fallback id (ADR-0048).</summary>

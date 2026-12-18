@@ -161,11 +161,18 @@ public sealed record Deployment(
 
         var modelCalls = new List<ModelCallBudgetRule>();
         var money = new List<MoneyBudgetRule>();
+        var tokens = new List<TokenBudgetRule>();
         foreach (var limit in application.BudgetLimits.Where(limit => limit.IsUpperBound))
         {
             if (limit.Dimension == "money")
             {
                 money.Add(new MoneyBudgetRule(ParseUsd(limit.LimitSource)));
+                continue;
+            }
+
+            if (limit.Dimension == "tokens")
+            {
+                tokens.Add(new TokenBudgetRule(ParseTokens(limit.LimitSource)));
                 continue;
             }
 
@@ -205,7 +212,7 @@ public sealed record Deployment(
             tenant,
             host,
             plan,
-            new AdmissionCatalog(known.Distinct(), grants, autonomy, policies, modelCalls, money, warnAt, profiles),
+            new AdmissionCatalog(known.Distinct(), grants, autonomy, policies, modelCalls, money, warnAt, profiles, tokens: tokens),
             warnings)
         {
             ThresholdSwitches = switches,
@@ -286,7 +293,22 @@ public sealed record Deployment(
             profileOfferings?.Where(entry => entry.Key.Agent == item.Assignee)
                 .ToDictionary(entry => entry.Key.Profile, entry => entry.Value, StringComparer.Ordinal), item.AgentUses, Gates.GetValueOrDefault(item.WorkItemName),
             Catalog.SplitDepthFor(new PrincipalId(item.Assignee)) > 0,
-            chains)).ToArray();
+            chains,
+            OutputLimitsOf(offerings))).ToArray();
+    }
+
+    /// <summary>Maximum output tokens by offering id, from the offerings catalog.</summary>
+    public static IReadOnlyDictionary<string, long>? OutputLimitsOf(OfferingCatalog? offerings)
+    {
+        if (offerings is null)
+        {
+            return null;
+        }
+
+        var limits = offerings.Offerings
+            .Where(offering => offering.MaxOutputTokens is > 0)
+            .ToDictionary(offering => offering.Id, offering => offering.MaxOutputTokens!.Value, StringComparer.Ordinal);
+        return limits.Count == 0 ? null : limits;
     }
 
     /// <summary>Fallback offering ids by starting offering id (ADR-0048).</summary>
@@ -327,6 +349,20 @@ public sealed record Deployment(
 
         return decimal.TryParse(text[..^4].Trim(), NumberStyles.AllowDecimalPoint, CultureInfo.InvariantCulture, out var usd) && usd >= 0
             ? usd
+            : null;
+    }
+
+    /// <summary>Reads a token limit as a non-negative whole number, with an optional "tokens" suffix. Anything else is null.</summary>
+    public static long? ParseTokens(string source)
+    {
+        var text = source.Trim();
+        if (text.EndsWith("tokens", StringComparison.Ordinal))
+        {
+            text = text[..^"tokens".Length].Trim();
+        }
+
+        return long.TryParse(text, NumberStyles.None, CultureInfo.InvariantCulture, out var count) && count >= 0
+            ? count
             : null;
     }
 

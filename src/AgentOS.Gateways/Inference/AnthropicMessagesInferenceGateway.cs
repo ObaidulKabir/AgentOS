@@ -63,7 +63,8 @@ public sealed class AnthropicMessagesInferenceGateway : IInferenceGateway
             throw new InferenceException($"Offering '{request.OfferingId}' returned no text{Detail(body, connection)}.");
         }
 
-        return new InferenceResponse(request.OfferingId, content, CostOf(body, connection.Price));
+        var usage = ReportedTokenUsage.Read(body, "input_tokens", "output_tokens");
+        return new InferenceResponse(request.OfferingId, content, ReportedTokenUsage.Cost(usage.Input, usage.Output, connection.Price), usage.Input, usage.Output);
     }
 
     public async Task<TurnResponse> CompleteTurnAsync(TurnRequest request, CancellationToken cancellationToken = default)
@@ -99,7 +100,8 @@ public sealed class AnthropicMessagesInferenceGateway : IInferenceGateway
             throw new InferenceException($"Offering '{request.OfferingId}' returned neither text nor a tool request{Detail(body, connection)}.");
         }
 
-        return new TurnResponse(request.OfferingId, content, calls, CostOf(body, connection.Price));
+        var usage = ReportedTokenUsage.Read(body, "input_tokens", "output_tokens");
+        return new TurnResponse(request.OfferingId, content, calls, ReportedTokenUsage.Cost(usage.Input, usage.Output, connection.Price), usage.Input, usage.Output);
     }
 
     private ProviderConnection Connection(string offeringId) =>
@@ -321,34 +323,6 @@ public sealed class AnthropicMessagesInferenceGateway : IInferenceGateway
             throw new InferenceException($"Offering '{offeringId}' answered with something other than a Messages response.");
         }
     }
-
-    /// <summary>
-    /// Cost from Anthropic's <c>input_tokens</c> / <c>output_tokens</c> and the configured price. Null when either
-    /// is missing, so the budget keeps the reservation instead of recording a cost that is too low.
-    /// </summary>
-    private static decimal? CostOf(string body, TokenPrice? price)
-    {
-        if (price is null)
-        {
-            return null;
-        }
-
-        using var document = JsonDocument.Parse(body);
-        if (!document.RootElement.TryGetProperty("usage", out var usage)
-            || usage.ValueKind != JsonValueKind.Object
-            || Tokens(usage, "input_tokens") is not { } input
-            || Tokens(usage, "output_tokens") is not { } output)
-        {
-            return null;
-        }
-
-        return ((input * price.InputUsdPerMillion) + (output * price.OutputUsdPerMillion)) / 1_000_000m;
-    }
-
-    private static int? Tokens(JsonElement usage, string name) =>
-        usage.TryGetProperty(name, out var value) && value.ValueKind == JsonValueKind.Number && value.TryGetInt32(out var count) && count >= 0
-            ? count
-            : null;
 
     private static string Detail(string body, ProviderConnection connection)
     {

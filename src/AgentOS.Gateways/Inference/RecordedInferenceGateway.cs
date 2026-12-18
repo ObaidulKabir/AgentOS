@@ -7,7 +7,7 @@ namespace AgentOS.Gateways.Inference;
 public sealed record InferenceRequest(string OfferingId, string WorkItemName, string Instruction, string InputText, string IdempotencyKey);
 
 /// <summary><see cref="CostUsd"/> is what the provider reported for the call, or null when it reported none.</summary>
-public sealed record InferenceResponse(string OfferingId, string Content, decimal? CostUsd = null);
+public sealed record InferenceResponse(string OfferingId, string Content, decimal? CostUsd = null, int? InputTokens = null, int? OutputTokens = null);
 
 /// <param name="IsTransportFailure">
 /// True for provider 5xx, timeouts and unreachable networks — the only failures that advance a fallback chain (ADR-0048).

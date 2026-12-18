@@ -22,7 +22,8 @@ public sealed record ModelOffering(
     IReadOnlyList<string> Capabilities,
     decimal? InputUsdPerMillion,
     decimal? OutputUsdPerMillion,
-    IReadOnlyList<string>? FallbackChain = null);
+    IReadOnlyList<string>? FallbackChain = null,
+    long? MaxOutputTokens = null);
 
 /// <summary>The environment's offerings and the version of that list, which every allocation records.</summary>
 public sealed record OfferingCatalog(string Version, IReadOnlyList<ModelOffering> Offerings)
@@ -93,7 +94,7 @@ public sealed record OfferingCatalog(string Version, IReadOnlyList<ModelOffering
         return new ModelOffering(
             id, family, Text(entry, "provider"), tier, tokens, capabilities,
             Price(entry, "usdPerMillionInputTokens"), Price(entry, "usdPerMillionOutputTokens"),
-            FallbackChain(entry, id));
+            FallbackChain(entry, id), MaxOutput(entry, id));
     }
 
     /// <summary>Reads <c>fallbackChain</c> as an ordered list of other offering ids (ADR-0048).</summary>
@@ -127,6 +128,22 @@ public sealed record OfferingCatalog(string Version, IReadOnlyList<ModelOffering
         }
 
         return list.Count == 0 ? null : list;
+    }
+
+    /// <summary>Reads <c>maxOutputTokens</c> (or <c>max_output_tokens</c>) as a positive token count.</summary>
+    private static long? MaxOutput(JsonElement entry, string id)
+    {
+        if (!entry.TryGetProperty("maxOutputTokens", out var value) && !entry.TryGetProperty("max_output_tokens", out value))
+        {
+            return null;
+        }
+
+        if (value.ValueKind != JsonValueKind.Number || !value.TryGetInt64(out var tokens) || tokens <= 0)
+        {
+            throw new OfferingCatalogException($"offering '{id}' needs \"maxOutputTokens\" as a positive number of tokens");
+        }
+
+        return tokens;
     }
 
     private static string? Text(JsonElement entry, string name) =>

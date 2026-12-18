@@ -558,6 +558,64 @@ public class AdmissionPipelineTests
     }
 
     [Fact]
+    public async Task TokensAreReservedBeforeTheCallAndSettledAtTheTokensUsed()
+    {
+        var (pipeline, _) = TokenPipeline(new TokenBudgetRule(100));
+        var started = await pipeline.SubmitAsync(Start());
+        var missing = await pipeline.SubmitAsync(BeginCall("gather", "begin-none", started.State!.Revision));
+        Assert.Equal("budget-unevaluable", missing.Rule);
+
+        var first = await pipeline.SubmitAsync(BeginCall("gather", "begin-gather", missing.State!.Revision, reserveTokens: 40));
+        Assert.True(first.Accepted, first.Message);
+        Assert.Equal(40, first.State!.ModelCalls.Single().ReservedTokens);
+        Assert.Contains(first.Trace, trace => trace.Stage == AdmissionStage.Budget && trace.Rule == "tokens-reserved");
+
+        var settled = await pipeline.SubmitAsync(CompleteCall("gather", "done-gather", first.State.Revision, 0m, actualTokens: 10));
+        Assert.True(settled.Accepted, settled.Message);
+        Assert.Equal(10, settled.State!.ModelCalls.Single().ActualTokens);
+        Assert.Contains(settled.Trace, trace => trace.Rule == "tokens-settled");
+
+        var second = await pipeline.SubmitAsync(BeginCall("compose", "begin-compose", settled.State.Revision, reserveTokens: 80));
+        Assert.True(second.Accepted, second.Message);
+
+        var over = await pipeline.SubmitAsync(BeginCall("extra", "begin-extra", second.State!.Revision, reserveTokens: 20));
+        Assert.Equal("tokens-exhausted", over.Rule);
+        Assert.Equal("budget", over.RejectionCode);
+    }
+
+    [Fact]
+    public async Task UnknownTokenUsageKeepsTheWholeReservation()
+    {
+        var (pipeline, _) = TokenPipeline(new TokenBudgetRule(100));
+        var started = await pipeline.SubmitAsync(Start());
+        var first = await pipeline.SubmitAsync(BeginCall("gather", "begin-gather", started.State!.Revision, reserveTokens: 60));
+        var settled = await pipeline.SubmitAsync(CompleteCall("gather", "done-gather", first.State!.Revision, 0m));
+
+        Assert.True(settled.Accepted, settled.Message);
+        Assert.Null(settled.State!.ModelCalls.Single().ActualTokens);
+        Assert.Equal(60, settled.State.TokensCommitted());
+
+        var next = await pipeline.SubmitAsync(BeginCall("compose", "begin-compose", settled.State.Revision, reserveTokens: 50));
+        Assert.Equal("tokens-exhausted", next.Rule);
+    }
+
+    [Fact]
+    public async Task ACallThatUsesMoreTokensThanTheBudgetIsStillRecordedAndStopsTheNextCall()
+    {
+        var (pipeline, _) = TokenPipeline(new TokenBudgetRule(100));
+        var started = await pipeline.SubmitAsync(Start());
+        var first = await pipeline.SubmitAsync(BeginCall("gather", "begin-gather", started.State!.Revision, reserveTokens: 40));
+        var settled = await pipeline.SubmitAsync(CompleteCall("gather", "done-gather", first.State!.Revision, 0m, actualTokens: 120));
+
+        Assert.True(settled.Accepted, settled.Message);
+        Assert.Equal(120, settled.State!.ModelCalls.Single().ActualTokens);
+        Assert.Contains(settled.Trace, trace => trace.Rule == "tokens-overrun");
+
+        var next = await pipeline.SubmitAsync(BeginCall("compose", "begin-compose", settled.State.Revision, reserveTokens: 1));
+        Assert.Equal("tokens-exhausted", next.Rule);
+    }
+
+    [Fact]
     public async Task AToolCallIsJournaledBeforeItIsSentAndItsAnswerIsRecorded()
     {
         var (pipeline, store) = Harness();
@@ -825,6 +883,13 @@ public class AdmissionPipelineTests
         return (pipeline, store);
     }
 
+    private static (AdmissionPipeline Pipeline, InMemoryExecutionStore Store) TokenPipeline(params TokenBudgetRule[] rules)
+    {
+        var store = new InMemoryExecutionStore();
+        var pipeline = new AdmissionPipeline(store, Catalog(tokens: rules), new FixedClock(When), new SequentialIds());
+        return (pipeline, store);
+    }
+
     private static (AdmissionPipeline Pipeline, InMemoryExecutionStore Store) BudgetPipeline(
         params ModelCallBudgetRule[] rules)
     {
@@ -833,7 +898,7 @@ public class AdmissionPipelineTests
         return (pipeline, store);
     }
 
-    private static CommandEnvelope BeginCall(string workItem, string key, long revision, decimal? reserveUsd = null) =>
+    private static CommandEnvelope BeginCall(string workItem, string key, long revision, decimal? reserveUsd = null, long? reserveTokens = null) =>
         Build(
             key,
             "exec-1",
@@ -843,10 +908,10 @@ public class AdmissionPipelineTests
             revision,
             CommandTypes.BeginModelCall,
             1,
-            new BeginModelCallPayload(workItem, "pinned-1", "model:" + workItem, reserveUsd),
+            new BeginModelCallPayload(workItem, "pinned-1", "model:" + workItem, reserveUsd, ReserveTokens: reserveTokens),
             target: null);
 
-    private static CommandEnvelope CompleteCall(string workItem, string key, long revision, decimal? actualUsd) =>
+    private static CommandEnvelope CompleteCall(string workItem, string key, long revision, decimal? actualUsd, long? actualTokens = null) =>
         Build(
             key,
             "exec-1",
@@ -856,7 +921,7 @@ public class AdmissionPipelineTests
             revision,
             CommandTypes.CompleteModelCall,
             1,
-            new CompleteModelCallPayload(workItem, "pinned-1", "a summary", actualUsd),
+            new CompleteModelCallPayload(workItem, "pinned-1", "a summary", actualUsd, ActualTokens: actualTokens),
             target: null);
 
     private static (AdmissionPipeline Pipeline, InMemoryExecutionStore Store) PolicyPipeline(
@@ -1104,7 +1169,7 @@ public class AdmissionPipelineTests
         return (pipeline, store);
     }
 
-    private static AdmissionCatalog Catalog(IEnumerable<ModelCallBudgetRule>? modelCalls = null, IEnumerable<MoneyBudgetRule>? money = null) => new(
+    private static AdmissionCatalog Catalog(IEnumerable<ModelCallBudgetRule>? modelCalls = null, IEnumerable<MoneyBudgetRule>? money = null, IEnumerable<TokenBudgetRule>? tokens = null) => new(
         [Operator.Id, Intruder.Id],
         [
             new Grant(Acme, Operator.Id, AdmissionActions.StartExecution),
@@ -1119,7 +1184,8 @@ public class AdmissionPipelineTests
             new Grant(Acme, Operator.Id, AdmissionActions.CapabilityInvoke),
         ],
         modelCalls: modelCalls,
-        money: money);
+        money: money,
+        tokens: tokens);
 
     private static CommandEnvelope Start(
         string key = "k1",

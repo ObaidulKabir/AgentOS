@@ -133,7 +133,8 @@ public sealed class OpenAiCompatibleInferenceGateway : IInferenceGateway
             throw new InferenceException($"Offering '{request.OfferingId}' returned no text{Detail(body, connection)}.");
         }
 
-        return new InferenceResponse(request.OfferingId, content, CostOf(body, connection.Price));
+        var usage = ReportedTokenUsage.Read(body, "prompt_tokens", "completion_tokens");
+        return new InferenceResponse(request.OfferingId, content, ReportedTokenUsage.Cost(usage.Input, usage.Output, connection.Price), usage.Input, usage.Output);
     }
 
     /// <summary>
@@ -175,7 +176,8 @@ public sealed class OpenAiCompatibleInferenceGateway : IInferenceGateway
             throw new InferenceException($"Offering '{request.OfferingId}' returned neither text nor a tool request{Detail(body, connection)}.");
         }
 
-        return new TurnResponse(request.OfferingId, content, calls, CostOf(body, connection.Price));
+        var usage = ReportedTokenUsage.Read(body, "prompt_tokens", "completion_tokens");
+        return new TurnResponse(request.OfferingId, content, calls, ReportedTokenUsage.Cost(usage.Input, usage.Output, connection.Price), usage.Input, usage.Output);
     }
 
     private ProviderConnection Connection(string offeringId) =>
@@ -313,34 +315,6 @@ public sealed class OpenAiCompatibleInferenceGateway : IInferenceGateway
 
         return null;
     }
-
-    /// <summary>
-    /// The call's cost from the token counts the provider reports and the configured price. Null when either
-    /// is missing, so the budget keeps the reservation instead of recording a cost that is too low.
-    /// </summary>
-    private static decimal? CostOf(string body, TokenPrice? price)
-    {
-        if (price is null)
-        {
-            return null;
-        }
-
-        using var document = JsonDocument.Parse(body);
-        if (!document.RootElement.TryGetProperty("usage", out var usage)
-            || usage.ValueKind != JsonValueKind.Object
-            || Tokens(usage, "prompt_tokens") is not { } input
-            || Tokens(usage, "completion_tokens") is not { } output)
-        {
-            return null;
-        }
-
-        return ((input * price.InputUsdPerMillion) + (output * price.OutputUsdPerMillion)) / 1_000_000m;
-    }
-
-    private static int? Tokens(JsonElement usage, string name) =>
-        usage.TryGetProperty(name, out var value) && value.ValueKind == JsonValueKind.Number && value.TryGetInt32(out var count) && count >= 0
-            ? count
-            : null;
 
     /// <summary>The provider's own error message when it sent one, shortened, and never with the key in it.</summary>
     private static string Detail(string body, ProviderConnection connection)

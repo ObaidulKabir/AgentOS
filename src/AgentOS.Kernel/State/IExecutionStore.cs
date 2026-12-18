@@ -95,7 +95,8 @@ public sealed record CompleteModelCallCommit(
     string OfferingId,
     string Content,
     decimal? ActualUsd = null,
-    IReadOnlyList<ModelToolRequest>? ToolRequests = null) : CommitRequest(Tenant, ExecutionId, Idempotency, Event);
+    IReadOnlyList<ModelToolRequest>? ToolRequests = null,
+    long? ActualTokens = null) : CommitRequest(Tenant, ExecutionId, Idempotency, Event);
 
 public sealed record RecordModelCallFailureCommit(
     TenantId Tenant,

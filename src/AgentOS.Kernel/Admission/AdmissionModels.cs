@@ -168,6 +168,13 @@ public sealed record ModelCallBudgetRule(long? HardLimit);
 /// </summary>
 public sealed record MoneyBudgetRule(decimal? HardLimitUsd);
 
+/// <summary>
+/// One application limit on tokens. Each model call reserves its worst case before it is sent, and the
+/// reservation counts until the call settles at the tokens the provider reported (ADR-0007). A null
+/// <see cref="HardLimit"/> means the limit could not be read, so calls are refused rather than allowed.
+/// </summary>
+public sealed record TokenBudgetRule(long? HardLimit);
+
 /// <summary>A profile an agent declares, which it may be switched to.</summary>
 public sealed record DeclaredProfile(string Agent, string Profile);
 
@@ -244,6 +251,7 @@ public sealed class AdmissionCatalog
     private readonly List<PolicyConstraint> _policies;
     private readonly List<ModelCallBudgetRule> _modelCalls;
     private readonly List<MoneyBudgetRule> _money;
+    private readonly List<TokenBudgetRule> _tokens;
     private readonly decimal? _warnAt;
     private readonly HashSet<DeclaredProfile> _profiles;
     private readonly AccessRegistry? _access;
@@ -258,7 +266,8 @@ public sealed class AdmissionCatalog
         decimal? warnAt = null,
         IEnumerable<DeclaredProfile>? profiles = null,
         SplitLimits? splits = null,
-        AccessRegistry? access = null)
+        AccessRegistry? access = null,
+        IEnumerable<TokenBudgetRule>? tokens = null)
     {
         ArgumentNullException.ThrowIfNull(knownPrincipals);
         ArgumentNullException.ThrowIfNull(grants);
@@ -268,6 +277,7 @@ public sealed class AdmissionCatalog
         _policies = policies?.ToList() ?? [];
         _modelCalls = modelCalls?.ToList() ?? [];
         _money = money?.ToList() ?? [];
+        _tokens = tokens?.ToList() ?? [];
         _warnAt = warnAt;
         _profiles = profiles?.ToHashSet() ?? [];
         Splits = splits ?? SplitLimits.Default;
@@ -276,7 +286,7 @@ public sealed class AdmissionCatalog
 
     /// <summary>This catalog, with callers registered in <paramref name="access"/> known and granted as it says (ADR-0046).</summary>
     public AdmissionCatalog WithAccess(AccessRegistry access) =>
-        new(_known, _grants, _autonomy, _policies, _modelCalls, _money, _warnAt, _profiles, Splits, access ?? throw new ArgumentNullException(nameof(access)));
+        new(_known, _grants, _autonomy, _policies, _modelCalls, _money, _warnAt, _profiles, Splits, access ?? throw new ArgumentNullException(nameof(access)), _tokens);
 
     /// <summary>How large splits may grow in this deployment (ADR-0043).</summary>
     public SplitLimits Splits { get; }
@@ -345,6 +355,8 @@ public sealed class AdmissionCatalog
     /// </summary>
     public bool HasMoneyLimit => _money.Count > 0;
 
+    public bool HasTokenLimit => _tokens.Count > 0;
+
     public bool Declares(string agent, string profile) => _profiles.Contains(new DeclaredProfile(agent, profile));
 
     /// <summary>
@@ -359,6 +371,11 @@ public sealed class AdmissionCatalog
 
         var committed = state.ModelCalls.Sum(call => call.ActualUsd ?? call.ReservedUsd ?? 0m);
         if (SmallestMoneyHardLimit is { } money && committed >= money * share)
+        {
+            return true;
+        }
+
+        if (SmallestTokenHardLimit is { } tokens && state.TokensCommitted() >= tokens * share)
         {
             return true;
         }
@@ -391,6 +408,34 @@ public sealed class AdmissionCatalog
 
         var hard = _money.Min(rule => rule.HardLimitUsd!.Value);
         return committed + request.Value > hard
+            ? ModelCallBudgetDecision.Exhausted
+            : ModelCallBudgetDecision.Reserve;
+    }
+
+    /// <summary>The smallest readable token limit, or null when there is no limit or one of them cannot be read.</summary>
+    public long? SmallestTokenHardLimit =>
+        _tokens.Count == 0 || _tokens.Any(rule => rule.HardLimit is null)
+            ? null
+            : _tokens.Min(rule => rule.HardLimit!.Value);
+
+    /// <summary>
+    /// Checks a new token reservation against the smallest token limit. <paramref name="committed"/> is what the
+    /// execution has already spent or reserved. A null <paramref name="request"/> cannot be checked.
+    /// </summary>
+    public ModelCallBudgetDecision ReserveTokens(long committed, long? request)
+    {
+        if (_tokens.Count == 0)
+        {
+            return ModelCallBudgetDecision.NoLimit;
+        }
+
+        if (request is null || _tokens.Any(rule => rule.HardLimit is null))
+        {
+            return ModelCallBudgetDecision.Unevaluable;
+        }
+
+        var hard = _tokens.Min(rule => rule.HardLimit!.Value);
+        return (decimal)committed + request.Value > hard
             ? ModelCallBudgetDecision.Exhausted
             : ModelCallBudgetDecision.Reserve;
     }

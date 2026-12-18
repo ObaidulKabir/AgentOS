@@ -301,7 +301,8 @@ public sealed class LocalWorkRunner
             workInput.Sources,
             spaceName,
             item.MaySplit,
-            item.FallbackChains?.GetValueOrDefault(offering));
+            item.FallbackChains?.GetValueOrDefault(offering),
+            item.OutputLimits);
         var ran = await RunWithSplitsAsync(tenant, issuer, executionId, correlationId, workStep, opening, cancellationToken).ConfigureAwait(false);
         return await ReactAsync(tenant, issuer, executionId, correlationId, item.ApplicationName, ran, thresholdSwitches, cancellationToken).ConfigureAwait(false);
     }
@@ -423,7 +424,8 @@ public sealed class LocalWorkRunner
             Gate: null,
             Inputs: sources,
             Space: null,
-            MaySplit: parent.MaySplit);
+            MaySplit: parent.MaySplit,
+            OutputLimits: parent.OutputLimits);
     }
 
     /// <summary>The versions a step pinned when it began, by work item name (ADR-0041 decision 4).</summary>
@@ -558,7 +560,8 @@ public sealed record PlannedWork(
     IReadOnlyList<string>? AgentUses = null,
     GateDefinition? Gate = null,
     bool MaySplit = false,
-    IReadOnlyDictionary<string, IReadOnlyList<string>>? FallbackChains = null);
+    IReadOnlyDictionary<string, IReadOnlyList<string>>? FallbackChains = null,
+    IReadOnlyDictionary<string, long>? OutputLimits = null);
 
 /// <summary>Choose each work item's offering from <paramref name="Catalog"/> instead of pinning one.</summary>
 public sealed record ModelSelection(AgentOS.Resources.OfferingCatalog Catalog, ModelNeeds Needs);

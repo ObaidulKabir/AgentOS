@@ -252,6 +252,57 @@ public sealed class AdmissionPipeline
             trace.Add(new StageTrace(AdmissionStage.Budget, overrun ? "money-overrun" : "money-settled", StageOutcome.Passed));
         }
 
+        if (command.Type == CommandTypes.BeginModelCall && _catalog.HasTokenLimit)
+        {
+            var reservation = (BeginModelCallPayload)command.Payload;
+            var committed = visible?.TokensCommitted() ?? 0;
+            switch (_catalog.ReserveTokens(committed, reservation.ReserveTokens))
+            {
+                case ModelCallBudgetDecision.Unevaluable:
+                    return await RejectAsync(
+                        epoch,
+                        command,
+                        AdmissionStage.Budget,
+                        "budget-unevaluable",
+                        "budget",
+                        "The token budget cannot be checked: the call names no token reservation, or the limit cannot be read.",
+                        trace,
+                        appendToExecution: true,
+                        cancellationToken).ConfigureAwait(false);
+                case ModelCallBudgetDecision.Exhausted:
+                    return await RejectAsync(
+                        epoch,
+                        command,
+                        AdmissionStage.Budget,
+                        "tokens-exhausted",
+                        "budget",
+                        "The call's reservation would exceed the token budget.",
+                        trace,
+                        appendToExecution: true,
+                        cancellationToken).ConfigureAwait(false);
+                case ModelCallBudgetDecision.Reserve:
+                    trace.Add(new StageTrace(AdmissionStage.Budget, "tokens-reserved", StageOutcome.Passed));
+                    break;
+            }
+        }
+        else if (command.Type == CommandTypes.CompleteModelCall && _catalog.HasTokenLimit)
+        {
+            // Usage is already spent, so settling is never refused. Unknown usage keeps the whole reservation.
+            var done = (CompleteModelCallPayload)command.Payload;
+            var open = visible?.ModelCallOf(done.WorkItemName);
+            var spentByOthers = visible is null
+                ? 0L
+                : visible.TokensCommitted() - (open?.ActualTokens ?? open?.ReservedTokens ?? 0);
+            if (spentByOthers < 0)
+            {
+                spentByOthers = 0;
+            }
+
+            var settled = done.ActualTokens ?? open?.ReservedTokens;
+            var overrun = _catalog.ReserveTokens(spentByOthers, settled) == ModelCallBudgetDecision.Exhausted;
+            trace.Add(new StageTrace(AdmissionStage.Budget, overrun ? "tokens-overrun" : "tokens-settled", StageOutcome.Passed));
+        }
+
         trace.Add(new StageTrace(AdmissionStage.ApprovalRouting, "no-approval-required", StageOutcome.Passed));
 
         return await ApplyAsync(epoch, command, trace, visible, cancellationToken).ConfigureAwait(false);
@@ -290,7 +341,7 @@ public sealed class AdmissionPipeline
                     fallbackReason = begin.FallbackReason,
                 })),
                 command.ExpectedRevision ?? throw new InvalidOperationException("State stage requires a revision."),
-                new ModelCallJournal(begin.WorkItemName, begin.OfferingId, begin.IdempotencyKey, Content: null, ReservedUsd: begin.ReserveUsd, Turn: begin.Turn, Inputs: begin.Inputs, Reads: begin.Reads)),
+                new ModelCallJournal(begin.WorkItemName, begin.OfferingId, begin.IdempotencyKey, Content: null, ReservedUsd: begin.ReserveUsd, Turn: begin.Turn, Inputs: begin.Inputs, Reads: begin.Reads, ReservedTokens: begin.ReserveTokens)),
             CompleteModelCallPayload done => new CompleteModelCallCommit(
                 command.Tenant,
                 command.ExecutionId,
@@ -306,7 +357,8 @@ public sealed class AdmissionPipeline
                 done.OfferingId,
                 done.Content,
                 done.ActualUsd,
-                done.ToolRequests),
+                done.ToolRequests,
+                done.ActualTokens),
             InvokeCapabilityPayload invoke => new InvokeCapabilityCommit(
                 command.Tenant,
                 command.ExecutionId,
@@ -642,6 +694,12 @@ public sealed class AdmissionPipeline
                     return false;
                 }
 
+                if (begin.ReserveTokens is < 0)
+                {
+                    problem = new CheckProblem("reservation", "A token reservation cannot be negative.");
+                    return false;
+                }
+
                 return CheckText(begin.WorkItemName, "work-item-name", "Work item name", MaxNameLength, out problem)
                     && CheckText(begin.OfferingId, "offering-id", "Offering id", MaxNameLength, out problem)
                     && CheckText(begin.IdempotencyKey, "idempotency-key", "Model call idempotency key", MaxIdempotencyKeyLength, out problem);
@@ -649,6 +707,12 @@ public sealed class AdmissionPipeline
                 if (done.ActualUsd is < 0)
                 {
                     problem = new CheckProblem("actual-cost", "An actual cost cannot be negative.");
+                    return false;
+                }
+
+                if (done.ActualTokens is < 0)
+                {
+                    problem = new CheckProblem("actual-tokens", "Token usage cannot be negative.");
                     return false;
                 }
 
