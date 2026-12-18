@@ -14,7 +14,7 @@ namespace AgentOS.Persistence;
 /// Every commit locks that row, so commits are serialized node-wide; tenant rejection sequences
 /// and duplicate creates rely on that.
 /// </summary>
-public sealed class PostgresExecutionStore : IExecutionStore, IDisposable, IAsyncDisposable
+public sealed class PostgresExecutionStore : IExecutionStore, ITimerStore, IDisposable, IAsyncDisposable
 {
     private readonly NpgsqlDataSource _dataSource;
 
@@ -27,7 +27,7 @@ public sealed class PostgresExecutionStore : IExecutionStore, IDisposable, IAsyn
 
     /// <summary>
     /// Opens a store, first bringing the kernel schema up to date: <c>0002</c> on an empty
-    /// database, then <c>0003</c> through <c>0008</c> when what they add is missing. A migration
+    /// database, then each later migration whose additions are missing. A migration
     /// runner replaces this bootstrap later (db/migrations/README.md).
     /// </summary>
     public static async Task<PostgresExecutionStore> OpenAsync(string connectionString, CancellationToken cancellationToken = default)
@@ -103,6 +103,9 @@ public sealed class PostgresExecutionStore : IExecutionStore, IDisposable, IAsyn
 
         if (await ScalarAsync(connection, "select to_regclass('kernel.access_grant')::text", cancellationToken).ConfigureAwait(false) is not string)
             await RunMigrationAsync(connection, "0019_access_registry.sql", cancellationToken).ConfigureAwait(false);
+
+        if (await ScalarAsync(connection, "select to_regclass('kernel.timer')::text", cancellationToken).ConfigureAwait(false) is not string)
+            await RunMigrationAsync(connection, "0020_timers.sql", cancellationToken).ConfigureAwait(false);
 
         const string failureColumn =
             "select 1 from information_schema.columns where table_schema = 'kernel' and table_name = 'model_call' and column_name = 'failed_attempts'";
@@ -189,6 +192,30 @@ public sealed class PostgresExecutionStore : IExecutionStore, IDisposable, IAsyn
             connection);
         command.Parameters.AddWithValue(tenant.Value);
         return await ReadEventsAsync(command, cancellationToken).ConfigureAwait(false);
+    }
+
+    public async Task<IReadOnlyList<DueTimer>> DueTimersAsync(
+        TenantId tenant, string applicationName, DateTimeOffset now, int limit, CancellationToken cancellationToken = default)
+    {
+        await using var connection = await _dataSource.OpenConnectionAsync(cancellationToken).ConfigureAwait(false);
+        await using var command = new NpgsqlCommand(
+            """
+            select t.execution_id, t.name, t.purpose, t.due_at
+            from kernel.timer t join kernel.execution e on e.execution_id = t.execution_id
+            where t.status = 'Set' and t.due_at <= $1 and e.phase = 'Running' and e.tenant = $2 and e.application_name = $3
+            order by t.due_at
+            limit $4
+            """,
+            connection);
+        command.Parameters.AddWithValue(now.ToUniversalTime());
+        command.Parameters.AddWithValue(tenant.Value);
+        command.Parameters.AddWithValue(applicationName);
+        command.Parameters.AddWithValue(limit);
+        await using var reader = await command.ExecuteReaderAsync(cancellationToken).ConfigureAwait(false);
+        var due = new List<DueTimer>();
+        while (await reader.ReadAsync(cancellationToken).ConfigureAwait(false))
+            due.Add(new DueTimer(new ExecutionId(reader.GetString(0)), new DurableTimer(reader.GetString(1), reader.GetString(2), reader.GetFieldValue<DateTimeOffset>(3))));
+        return due;
     }
 
     public async Task<CommitOutcome> CommitAsync(long expectedEpoch, CommitRequest request, CancellationToken cancellationToken = default)
@@ -498,6 +525,33 @@ public sealed class PostgresExecutionStore : IExecutionStore, IDisposable, IAsyn
                 await AdvanceAsync(connection, tx, completeStep, closing.Phase, closing.Revision + 1, ct).ConfigureAwait(false);
                 return await CommittedAsync(connection, tx, completeStep, ct).ConfigureAwait(false);
 
+            case SetTimerCommit setTimer:
+                var timing = await LockExecutionAsync(connection, tx, setTimer.ExecutionId, ct).ConfigureAwait(false);
+                if (timing is null || timing.Tenant != setTimer.Tenant || timing.Revision != setTimer.ExpectedRevision
+                    || timing.Phase != ExecutionPhase.Running || timing.TimerNamed(setTimer.Timer.Name) is not null)
+                    return new CommitOutcome(CommitOutcomeKind.Conflict, null, null);
+
+                await ExecuteAsync(connection, tx, ct,
+                    "insert into kernel.timer (execution_id, ordinal, name, purpose, due_at, status) values ($1, $2, $3, $4, $5, $6)",
+                    setTimer.ExecutionId.Value, (timing.Timers?.Count ?? 0) + 1, setTimer.Timer.Name, setTimer.Timer.Purpose,
+                    setTimer.Timer.DueAt, setTimer.Timer.Status.ToString()).ConfigureAwait(false);
+                await AdvanceAsync(connection, tx, setTimer, timing.Phase, timing.Revision + 1, ct).ConfigureAwait(false);
+                return await CommittedAsync(connection, tx, setTimer, ct).ConfigureAwait(false);
+
+            case EndTimerCommit endTimer:
+                var waiting = await LockExecutionAsync(connection, tx, endTimer.ExecutionId, ct).ConfigureAwait(false);
+                if (waiting is null || waiting.Tenant != endTimer.Tenant || waiting.Revision != endTimer.ExpectedRevision
+                    || waiting.Phase != ExecutionPhase.Running || waiting.TimerNamed(endTimer.TimerName) is not { Status: TimerStatus.Set })
+                    return new CommitOutcome(CommitOutcomeKind.Conflict, null, null);
+
+                await ExecuteAsync(connection, tx, ct,
+                    "update kernel.timer set status = $1 where execution_id = $2 and name = $3",
+                    endTimer.Status.ToString(), endTimer.ExecutionId.Value, endTimer.TimerName).ConfigureAwait(false);
+                await AdvanceAsync(connection, tx, endTimer, waiting.Phase, waiting.Revision + 1, ct).ConfigureAwait(false);
+                if (endTimer.Ending is { } ending)
+                    await AdvanceAsync(connection, tx, endTimer with { Event = ending.Event }, ending.Phase, waiting.Revision + 2, ct).ConfigureAwait(false);
+                return await CommittedAsync(connection, tx, endTimer, ct).ConfigureAwait(false);
+
             case PublishArtifactCommit publish:
                 var publishing = await LockExecutionAsync(connection, tx, publish.ExecutionId, ct).ConfigureAwait(false);
                 if (publishing is null || publishing.Tenant != publish.Tenant || publishing.Revision != publish.ExpectedRevision
@@ -627,7 +681,20 @@ public sealed class PostgresExecutionStore : IExecutionStore, IDisposable, IAsyn
         var verdicts = await LoadVerdictsAsync(connection, tx, id, ct).ConfigureAwait(false);
         var splitItems = await LoadSplitItemsAsync(connection, tx, id, ct).ConfigureAwait(false);
         var gateVerdicts = await LoadGateVerdictsAsync(connection, tx, id, ct).ConfigureAwait(false);
-        return new ExecutionState(id, tenant, application, phase, revision, artifacts, calls, steps, input, thresholdReached, profiles, allocations, capabilityCalls, spaces, interactions, verdicts, splitItems, gateVerdicts);
+        var timers = await LoadTimersAsync(connection, tx, id, ct).ConfigureAwait(false);
+        return new ExecutionState(id, tenant, application, phase, revision, artifacts, calls, steps, input, thresholdReached, profiles, allocations, capabilityCalls, spaces, interactions, verdicts, splitItems, gateVerdicts, timers);
+    }
+
+    private static async Task<DurableTimer[]> LoadTimersAsync(NpgsqlConnection connection, NpgsqlTransaction? tx, ExecutionId id, CancellationToken ct)
+    {
+        await using var command = new NpgsqlCommand(
+            "select name, purpose, due_at, status from kernel.timer where execution_id = $1 order by ordinal", connection, tx);
+        command.Parameters.AddWithValue(id.Value);
+        await using var reader = await command.ExecuteReaderAsync(ct).ConfigureAwait(false);
+        var items = new List<DurableTimer>();
+        while (await reader.ReadAsync(ct).ConfigureAwait(false))
+            items.Add(new DurableTimer(reader.GetString(0), reader.GetString(1), reader.GetFieldValue<DateTimeOffset>(2), Enum.Parse<TimerStatus>(reader.GetString(3))));
+        return items.ToArray();
     }
 
     private static async Task<PublishedArtifact[]> LoadArtifactsAsync(NpgsqlConnection connection, NpgsqlTransaction? tx, ExecutionId id, CancellationToken ct)

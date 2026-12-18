@@ -294,7 +294,8 @@ public class LocalWorkRunnerTests
         var deployment = compiled.Deployment!;
         Assert.Equal(["gather", "compose"], deployment.Plan.Select(item => item.WorkItemName).ToArray());
         Assert.DoesNotContain(deployment.Warnings, warning => warning.Contains("money <= 10 USD", StringComparison.Ordinal));
-        Assert.Contains("budget limit 'wallTime <= deadline' is not enforced yet", deployment.Warnings);
+        Assert.DoesNotContain(deployment.Warnings, warning => warning.Contains("wallTime", StringComparison.Ordinal));
+        Assert.Equal(TimeSpan.FromMinutes(30), deployment.WallTime);
         // Two work items and the gate's one model evaluation share the 10 USD limit.
         Assert.Equal(3.33m, deployment.PlanWith("pinned-1")[0].ReserveUsd);
 

@@ -480,6 +480,32 @@ public class ExecutionApiTests
         string correlation = "corr-1") =>
         new(key, execution, application, correlation, CommandId: "cmd-1");
 
+    [Fact]
+    public async Task AHostThatRestartsFailsAnExecutionWhoseDeadlinePassedWhileItWasDown()
+    {
+        var store = new InMemoryExecutionStore();
+        var host = new Principal(new PrincipalId("aos-host"), CommandOrigin.System);
+        var deployment = Deployment.Compile(SummarizeApp, Acme, host, [new PrincipalId("operator")]).Deployment!;
+        var pipeline = new AdmissionPipeline(store, deployment.Catalog);
+        var executionId = new ExecutionId("exec-1");
+        Task<AdmissionResult> Send(string type, long? revision, CommandPayload payload) => pipeline.SubmitAsync(new CommandEnvelope(
+            new CommandId(type), type, type, 1, new SubjectRef(SubjectKinds.Execution, "exec-1"), revision, host, Acme, executionId, new CorrelationId("corr"), null, payload));
+        await Send(CommandTypes.StartExecution, null, new StartExecutionPayload(deployment.ApplicationName, "x"));
+        Assert.True((await Send(CommandTypes.SetTimer, 1, new SetTimerPayload("deadline", TimerPurposes.Deadline, DateTimeOffset.UtcNow.AddMinutes(-5)))).Accepted);
+
+        // Nobody starts the execution again; the host finds the timer itself.
+        await using var app = ExecutionApi.Create(
+            store, pipeline, ApiAccess.LocalHeaders(), listenUrl: "http://127.0.0.1:0", application: new HostedApplication(deployment, new FirstCallFailsGateway("unused"), "pinned-1"));
+        await app.StartAsync();
+        for (var wait = 0; wait < 500 && (await store.FindExecutionAsync(executionId))!.Phase == ExecutionPhase.Running; wait++)
+        {
+            await Task.Delay(20);
+        }
+
+        Assert.Equal(ExecutionPhase.Failed, (await store.FindExecutionAsync(executionId))!.Phase);
+        Assert.Equal([EventTypes.TimerFired, EventTypes.ExecutionFailed], (await store.ExecutionEventsAsync(executionId)).TakeLast(2).Select(happened => happened.Type));
+    }
+
     private sealed class RunningApi : IAsyncDisposable
     {
         private RunningApi(WebApplication app, HttpClient client, InMemoryExecutionStore store, AdmissionPipeline pipeline)

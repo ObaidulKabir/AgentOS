@@ -63,6 +63,66 @@ public class PostgresExecutionStoreTests : IAsyncLifetime
     }
 
     [Fact]
+    public async Task ATimerDueWhileTheHostIsDownFiresOnceAfterItRestarts()
+    {
+        var host = new Principal(new PrincipalId("aos-host"), CommandOrigin.System);
+        var catalog = new AdmissionCatalog(
+            [host.Id],
+            new[] { AdmissionActions.StartExecution, AdmissionActions.SetTimer, AdmissionActions.FireTimer, AdmissionActions.CancelExecution }
+                .Select(action => new Grant(Acme, host.Id, action)).ToArray());
+        var now = new DateTimeOffset(2026, 12, 18, 9, 0, 0, TimeSpan.Zero);
+        var due = now.AddMinutes(30);
+        async Task<AdmissionResult> Send(AdmissionPipeline pipeline, string execution, string type, CommandPayload payload) =>
+            await pipeline.SubmitAsync(new CommandEnvelope(
+                new CommandId(type + "-" + execution), type + ":" + execution, type, 1, new SubjectRef(SubjectKinds.Execution, execution),
+                (await pipeline.FindExecutionAsync(new ExecutionId(execution)))?.Revision, host, Acme, new ExecutionId(execution), new CorrelationId("corr-" + execution), null, payload));
+
+        using (var store = await PostgresExecutionStore.OpenAsync(ConnectionString))
+        {
+            var before = new AdmissionPipeline(store, catalog, new FixedClock(now));
+            foreach (var execution in new[] { "late", "cancelled-timer", "finished", "later" })
+            {
+                Assert.True((await Send(before, execution, CommandTypes.StartExecution, new StartExecutionPayload("brief", "topic"))).Accepted);
+                var set = await Send(before, execution, CommandTypes.SetTimer, new SetTimerPayload("deadline", TimerPurposes.Deadline, execution == "later" ? due.AddHours(2) : due));
+                Assert.True(set.Accepted, set.Message);
+            }
+
+            Assert.True((await Send(before, "cancelled-timer", CommandTypes.CancelTimer, new CancelTimerPayload("deadline"))).Accepted);
+            Assert.True((await Send(before, "finished", CommandTypes.CancelExecution, new CancelExecutionPayload("stop"))).Accepted);
+        }
+
+        // The host restarts an hour after the deadline, and so does a second one.
+        using var reopened = await PostgresExecutionStore.OpenAsync(ConnectionString);
+        using var second = await PostgresExecutionStore.OpenAsync(ConnectionString);
+        var fired = await Task.WhenAll(new[] { reopened, second }.Select(store =>
+            new TimerService(new AdmissionPipeline(store, catalog, new FixedClock(due.AddHours(1))), store, Acme, "brief", host).FireDueAsync()));
+
+        Assert.Equal(1, fired.Sum());
+        var late = (await reopened.FindExecutionAsync(new ExecutionId("late")))!;
+        Assert.Equal(ExecutionPhase.Failed, late.Phase);
+        Assert.Equal(new DurableTimer("deadline", TimerPurposes.Deadline, due, TimerStatus.Fired), Assert.Single(late.Timers!));
+        var events = await reopened.ExecutionEventsAsync(late.Id);
+        Assert.Equal([EventTypes.ExecutionStarted, EventTypes.TimerSet, EventTypes.TimerFired, EventTypes.ExecutionFailed], events.Select(happened => happened.Type));
+        Assert.Equal([1L, 2L, 3L, 4L], events.Select(happened => happened.Sequence));
+        Assert.Equal((late.Revision, "corr-late"), (events[^1].Sequence, events[^1].CorrelationId.Value));
+        foreach (var (execution, phase, status) in new[]
+        {
+            ("cancelled-timer", ExecutionPhase.Running, TimerStatus.Cancelled),
+            ("finished", ExecutionPhase.Cancelled, TimerStatus.Set),
+            ("later", ExecutionPhase.Running, TimerStatus.Set),
+        })
+        {
+            var state = (await reopened.FindExecutionAsync(new ExecutionId(execution)))!;
+            Assert.Equal((phase, status), (state.Phase, state.TimerNamed("deadline")!.Status));
+        }
+    }
+
+    private sealed class FixedClock(DateTimeOffset now) : TimeProvider
+    {
+        public override DateTimeOffset GetUtcNow() => now;
+    }
+
+    [Fact]
     public async Task OpenReadsADatabaseThatAlreadyHasTheSchema()
     {
         using var store = await PostgresExecutionStore.OpenAsync(ConnectionString);

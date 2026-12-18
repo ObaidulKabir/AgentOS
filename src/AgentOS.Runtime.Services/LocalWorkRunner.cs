@@ -63,6 +63,8 @@ public sealed class LocalWorkRunner
     /// execution someone else started; by default the run starts it as <paramref name="issuer"/>.
     /// <paramref name="applicationInput"/> is stored when this run starts the execution; a run
     /// that resumes one uses the stored input instead, so an execution never mixes two inputs.
+    /// <paramref name="wallTime"/> is how long the execution may take, counted from its start and not from this run. A durable
+    /// timer holds the deadline; when it fires, the execution fails and this run stops without waiting for an open call (ADR-0050).
     /// </summary>
     public async Task<LocalRunResult> RunPlanAsync(
         TenantId tenant,
@@ -76,7 +78,8 @@ public sealed class LocalWorkRunner
         IReadOnlyList<ProfileSwitch>? thresholdSwitches = null,
         ModelSelection? selection = null,
         IReadOnlyList<SpaceDefinition>? spaces = null,
-        IReadOnlyList<CompiledReaction>? reactions = null)
+        IReadOnlyList<CompiledReaction>? reactions = null,
+        TimeSpan? wallTime = null)
     {
         ArgumentNullException.ThrowIfNull(plan);
         if (plan.Count == 0)
@@ -116,8 +119,154 @@ public sealed class LocalWorkRunner
             return new LocalRunResult(false, start, null, null, start.Message, start.State, start);
         }
 
+        var opened = await SetDeadlineAsync(tenant, issuer, executionId, correlationId, start, wallTime, cancellationToken).ConfigureAwait(false);
+        if (!opened.Accepted || opened.State is null)
+        {
+            return new LocalRunResult(false, start, null, null, opened.Message, opened.State, opened);
+        }
+
+        start = start with { State = opened.State };
+        Task<LocalRunResult> Work(CancellationToken token) => RunStartedAsync(
+            tenant, issuer, executionId, correlationId, plan, inPlan, start, opening, thresholdSwitches, selection, spaces, reactions, token);
+        if (opened.State.Phase != ExecutionPhase.Running || opened.State.TimerNamed(DeadlineTimer) is not { Status: TimerStatus.Set } deadline)
+        {
+            return await Work(cancellationToken).ConfigureAwait(false);
+        }
+
+        // A deadline that passed while no run was on the execution fires before any work starts.
+        LocalRunResult? ran = null;
+        if (deadline.DueAt > _pipeline.Clock.GetUtcNow()
+            || !await FireAsync(tenant, issuer, executionId, correlationId, deadline, cancellationToken).ConfigureAwait(false))
+        {
+            using var working = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
+            using var watching = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
+            var watch = WatchAsync(tenant, issuer, executionId, correlationId, deadline, watching.Token);
+            var work = Work(working.Token);
+            try
+            {
+                if (await Task.WhenAny(work, watch).ConfigureAwait(false) == watch && watch is { IsCompletedSuccessfully: true, Result: true })
+                {
+                    await working.CancelAsync().ConfigureAwait(false);
+                }
+
+                ran = await work.ConfigureAwait(false);
+            }
+            catch (OperationCanceledException) when (working.IsCancellationRequested && !cancellationToken.IsCancellationRequested)
+            {
+                // Only the fired deadline cancels the work alone.
+            }
+            finally
+            {
+                await watching.CancelAsync().ConfigureAwait(false);
+                await ((Task)watch).ConfigureAwait(ConfigureAwaitOptions.SuppressThrowing);
+            }
+        }
+
+        var late = await _pipeline.FindExecutionAsync(executionId, cancellationToken).ConfigureAwait(false);
+        if (ran is not null && late?.TimerNamed(DeadlineTimer) is not { Status: TimerStatus.Fired })
+        {
+            return ran;
+        }
+
+        if (late is not null && EffectiveReactions(reactions, thresholdSwitches) is { Count: > 0 } afterwards)
+        {
+            late = (await new ReactionDispatcher(_pipeline, plan[0].ApplicationName, afterwards)
+                .DispatchAsync(tenant, executionId, correlationId, late, cancellationToken).ConfigureAwait(false)).State;
+        }
+
+        return new LocalRunResult(false, start, null, null, AdmissionPipeline.DeadlineReason(deadline), late);
+    }
+
+    /// <summary>The name of the timer that holds an execution's <c>wallTime</c> budget.</summary>
+    public const string DeadlineTimer = "deadline";
+
+    /// <summary>A longer wait is taken in parts, because one delay cannot be as long as a deadline can.</summary>
+    private static readonly TimeSpan LongestWait = TimeSpan.FromDays(1);
+
+    /// <summary>
+    /// Sets the execution's deadline when it has none, counted from its start event, so a run that resumes it gets no more time.
+    /// Returns <paramref name="start"/> when there is nothing to set.
+    /// </summary>
+    private async Task<AdmissionResult> SetDeadlineAsync(
+        TenantId tenant, Principal issuer, ExecutionId executionId, CorrelationId correlationId, AdmissionResult start, TimeSpan? wallTime, CancellationToken cancellationToken)
+    {
+        if (wallTime is not { } allowed || start.State is not { Phase: ExecutionPhase.Running } state || state.TimerNamed(DeadlineTimer) is not null)
+        {
+            return start;
+        }
+
+        var started = (await _pipeline.ExecutionEventsAsync(executionId, cancellationToken: cancellationToken).ConfigureAwait(false))[0].OccurredAt;
+        var due = allowed < DateTimeOffset.MaxValue - started ? started + allowed : DateTimeOffset.MaxValue;
+        return await _sender.SendAsync(
+            TimerService.Set(tenant, issuer, executionId, correlationId, new DurableTimer(DeadlineTimer, TimerPurposes.Deadline, due), state.Revision),
+            cancellationToken).ConfigureAwait(false);
+    }
+
+    /// <summary>Fires a due timer. True when it has fired, here or on another host.</summary>
+    private async Task<bool> FireAsync(
+        TenantId tenant, Principal issuer, ExecutionId executionId, CorrelationId correlationId, DurableTimer timer, CancellationToken cancellationToken)
+    {
+        var state = await _pipeline.FindExecutionAsync(executionId, cancellationToken).ConfigureAwait(false);
+        if (state?.TimerNamed(timer.Name) is { Status: TimerStatus.Set } && state.Phase == ExecutionPhase.Running)
+        {
+            var fired = await _sender.SendAsync(TimerService.Fire(tenant, issuer, executionId, correlationId, timer.Name, state.Revision), cancellationToken).ConfigureAwait(false);
+            state = fired.State ?? state;
+        }
+
+        return state?.TimerNamed(timer.Name) is { Status: TimerStatus.Fired };
+    }
+
+    /// <summary>
+    /// Waits until a timer is due and fires it. The wait is only this host's alarm: the timer is in the store, so a run that
+    /// stops before then loses nothing. It ends only when the timer has fired or the run has.
+    /// </summary>
+    private async Task<bool> WatchAsync(
+        TenantId tenant, Principal issuer, ExecutionId executionId, CorrelationId correlationId, DurableTimer timer, CancellationToken cancellationToken)
+    {
+        while (true)
+        {
+            var left = timer.DueAt - _pipeline.Clock.GetUtcNow();
+            if (left > TimeSpan.Zero)
+            {
+                // A delay may end a little early, so the time is read again after it.
+                await Task.Delay(left < LongestWait ? left + TimeSpan.FromMilliseconds(1) : LongestWait, _pipeline.Clock, cancellationToken).ConfigureAwait(false);
+                continue;
+            }
+
+            try
+            {
+                if (await FireAsync(tenant, issuer, executionId, correlationId, timer, cancellationToken).ConfigureAwait(false))
+                {
+                    return true;
+                }
+            }
+            catch (Exception ex) when (ex is not OperationCanceledException)
+            {
+                // A store that cannot be reached now is tried again; the work reports the same trouble itself.
+            }
+
+            await Task.Delay(TimeSpan.FromSeconds(1), _pipeline.Clock, cancellationToken).ConfigureAwait(false);
+        }
+    }
+
+    /// <summary>Runs the plan on an execution that has started, as <see cref="RunPlanAsync"/> describes.</summary>
+    private async Task<LocalRunResult> RunStartedAsync(
+        TenantId tenant,
+        Principal issuer,
+        ExecutionId executionId,
+        CorrelationId correlationId,
+        IReadOnlyList<PlannedWork> plan,
+        HashSet<string> inPlan,
+        AdmissionResult start,
+        ExecutionStart opening,
+        IReadOnlyList<ProfileSwitch>? thresholdSwitches,
+        ModelSelection? selection,
+        IReadOnlyList<SpaceDefinition>? spaces,
+        IReadOnlyList<CompiledReaction>? reactions,
+        CancellationToken cancellationToken)
+    {
         // Each declared space is defined once, after the start, by the runtime (ADR-0042).
-        var defined = start.State;
+        var defined = start.State!;
         foreach (var space in spaces ?? [])
         {
             if (defined.SpaceNamed(space.Name) is not null)

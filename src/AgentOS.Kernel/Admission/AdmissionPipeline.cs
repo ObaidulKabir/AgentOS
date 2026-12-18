@@ -31,6 +31,9 @@ public sealed class AdmissionPipeline
         _ids = ids ?? new GuidEventIdGenerator();
     }
 
+    /// <summary>The clock that stamps events and decides whether a timer is due. A runtime waits by the same one.</summary>
+    public TimeProvider Clock => _clock;
+
     /// <summary>
     /// Whether a principal holds a grant of <paramref name="action"/> now, for any of <paramref name="resources"/>. For checks
     /// that are not commands, such as reading an execution (ADR-0046).
@@ -107,7 +110,8 @@ public sealed class AdmissionPipeline
         var visible = row is not null && row.Tenant == command.Tenant ? row : null;
         if (!TryCheckState(command, row, visible, out var stateProblem) || !TryCheckReaction(command, visible, out stateProblem))
         {
-            if (stateProblem.Rule == "revision-mismatch")
+            // Not due yet is no decision either: the sender's clock may be ahead, and the timer must still fire under this key later.
+            if (stateProblem.Rule is "revision-mismatch" or TimerNotDue)
             {
                 // A stale view, not a decision: nothing is written and the key stays free, so the
                 // caller retries at the current revision with the same key (Runtime §10).
@@ -397,6 +401,22 @@ public sealed class AdmissionPipeline
                 })),
                 command.ExpectedRevision ?? throw new InvalidOperationException("State stage requires a revision."),
                 new CapabilityCallJournal(answer.WorkItemName, answer.Tool, "none", answer.CallKey, answer.Status, answer.Body)),
+            SetTimerPayload timer => new SetTimerCommit(
+                command.Tenant,
+                command.ExecutionId,
+                record,
+                EventFor(command, EventTypes.TimerSet, JsonSerializer.Serialize(new { timerName = timer.TimerName, purpose = timer.Purpose, dueAt = Stored(timer.DueAt) })),
+                command.ExpectedRevision ?? throw new InvalidOperationException("State stage requires a revision."),
+                new DurableTimer(timer.TimerName, timer.Purpose, Stored(timer.DueAt))),
+            CancelTimerPayload timer => new EndTimerCommit(
+                command.Tenant,
+                command.ExecutionId,
+                record,
+                EventFor(command, EventTypes.TimerCancelled, JsonSerializer.Serialize(new { timerName = timer.TimerName })),
+                command.ExpectedRevision ?? throw new InvalidOperationException("State stage requires a revision."),
+                timer.TimerName,
+                TimerStatus.Cancelled),
+            FireTimerPayload fire => Fire(command, record, visible!.TimerNamed(fire.TimerName)!),
             RecordArtifactIntegrityFailurePayload integrity => new RecordArtifactIntegrityFailureCommit(
                 command.Tenant,
                 command.ExecutionId,
@@ -536,6 +556,30 @@ public sealed class AdmissionPipeline
             _ => throw new InvalidOperationException($"Unexpected commit outcome {outcome.Kind}."),
         };
     }
+
+    /// <summary>The commit for a fired timer: its event, and the transition its purpose has.</summary>
+    private EndTimerCommit Fire(CommandEnvelope command, IdempotencyRecord record, DurableTimer timer) => new(
+        command.Tenant,
+        command.ExecutionId,
+        record,
+        EventFor(command, EventTypes.TimerFired, JsonSerializer.Serialize(new { timerName = timer.Name, purpose = timer.Purpose, dueAt = timer.DueAt })),
+        command.ExpectedRevision ?? throw new InvalidOperationException("State stage requires a revision."),
+        timer.Name,
+        TimerStatus.Fired,
+        timer.Purpose == TimerPurposes.Deadline
+            ? new ExecutionEnding(ExecutionPhase.Failed, EventFor(command, EventTypes.ExecutionFailed, JsonSerializer.Serialize(new { reason = DeadlineReason(timer) })))
+            : null);
+
+    /// <summary>Why an execution failed when <paramref name="timer"/>, a deadline, fired.</summary>
+    public static string DeadlineReason(DurableTimer timer)
+    {
+        ArgumentNullException.ThrowIfNull(timer);
+        return $"The execution passed its deadline of {timer.DueAt.UtcDateTime:yyyy-MM-dd HH:mm:ss} UTC.";
+    }
+
+    /// <summary>A due time as every store keeps it: UTC, in whole milliseconds.</summary>
+    private static DateTimeOffset Stored(DateTimeOffset dueAt) =>
+        DateTimeOffset.FromUnixTimeMilliseconds(dueAt.ToUnixTimeMilliseconds());
 
     private async Task<AdmissionResult?> EarlierAsync(CommandEnvelope command, CancellationToken cancellationToken)
     {
@@ -802,6 +846,18 @@ public sealed class AdmissionPipeline
                 return true;
             case CommandTypes.FailExecution when command.Payload is FailExecutionPayload fail:
                 return CheckText(fail.Reason, "reason", "Failure reason", MaxReasonLength, out problem);
+            case CommandTypes.SetTimer when command.Payload is SetTimerPayload timer:
+                if (!TimerPurposes.IsKnown(timer.Purpose))
+                {
+                    problem = new CheckProblem("timer-purpose", "A timer's purpose must be one the kernel has a transition for.");
+                    return false;
+                }
+
+                return CheckText(timer.TimerName, "timer-name", "Timer name", MaxNameLength, out problem);
+            case CommandTypes.CancelTimer when command.Payload is CancelTimerPayload timer:
+                return CheckText(timer.TimerName, "timer-name", "Timer name", MaxNameLength, out problem);
+            case CommandTypes.FireTimer when command.Payload is FireTimerPayload timer:
+                return CheckText(timer.TimerName, "timer-name", "Timer name", MaxNameLength, out problem);
             case CommandTypes.RecordBudgetThreshold when command.Payload is RecordBudgetThresholdPayload:
                 problem = default;
                 return true;
@@ -819,6 +875,9 @@ public sealed class AdmissionPipeline
                     && CheckText(publish.ArtifactType, "artifact-type", "Artifact type", MaxNameLength, out problem)
                     && CheckText(publish.OfferingId, "offering-id", "Offering id", MaxNameLength, out problem)
                     && CheckText(publish.Content, "content", "Artifact content", MaxPayloadChars, out problem);
+            case CommandTypes.SetTimer:
+            case CommandTypes.CancelTimer:
+            case CommandTypes.FireTimer:
             case CommandTypes.StartExecution:
             case CommandTypes.CancelExecution:
             case CommandTypes.BeginModelCall:
@@ -1459,6 +1518,43 @@ public sealed class AdmissionPipeline
         return true;
     }
 
+    private const string TimerNotDue = "timer-not-due";
+
+    /// <summary>State rules for timers (ADR-0050): the execution runs, a name is used once, and only a timer still set is cancelled or, once due, fired.</summary>
+    private bool TryCheckTimer(CommandEnvelope command, ExecutionState? visible, out CheckProblem problem)
+    {
+        if (!TryCheckRunning(command, visible, out problem))
+        {
+            return false;
+        }
+
+        if (command.Payload is SetTimerPayload set)
+        {
+            if (visible!.TimerNamed(set.TimerName) is not null)
+            {
+                problem = new CheckProblem("timer-exists", "This execution already has a timer with this name.");
+                return false;
+            }
+
+            return true;
+        }
+
+        var name = command.Payload is CancelTimerPayload cancel ? cancel.TimerName : ((FireTimerPayload)command.Payload).TimerName;
+        if (visible!.TimerNamed(name) is not { Status: TimerStatus.Set } timer)
+        {
+            problem = new CheckProblem("timer-not-set", "This execution has no such timer still set.");
+            return false;
+        }
+
+        if (command.Payload is FireTimerPayload && _clock.GetUtcNow() < timer.DueAt)
+        {
+            problem = new CheckProblem(TimerNotDue, "The timer is not due yet.");
+            return false;
+        }
+
+        return true;
+    }
+
     private const int MaxInteractionChars = 4_000;
 
     /// <summary>State rules for spaces and interactions (ADR-0042): the execution runs, the space exists, and both agents are members.</summary>
@@ -1532,6 +1628,11 @@ public sealed class AdmissionPipeline
         if (command.Payload is ProposeSplitPayload proposedSplit)
         {
             return TryCheckSplit(command, visible, proposedSplit, out problem);
+        }
+
+        if (command.Payload is SetTimerPayload or CancelTimerPayload or FireTimerPayload)
+        {
+            return TryCheckTimer(command, visible, out problem);
         }
 
         if (command.Payload is RecordToolAnswerPayload toolAnswer)
@@ -1765,6 +1866,9 @@ public sealed class AdmissionPipeline
         CommandTypes.RecordArtifactIntegrityFailure => AdmissionActions.FailExecution,
         CommandTypes.ProposeSplit => AdmissionActions.WorkSplit,
         CommandTypes.RecordToolAnswer => AdmissionActions.RecordStep,
+        CommandTypes.SetTimer => AdmissionActions.SetTimer,
+        CommandTypes.CancelTimer => AdmissionActions.SetTimer,
+        CommandTypes.FireTimer => AdmissionActions.FireTimer,
         _ => type,
     };
 

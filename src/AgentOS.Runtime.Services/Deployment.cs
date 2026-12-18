@@ -34,6 +34,9 @@ public sealed record Deployment(
     /// <summary>The profile switches the application makes when spend crosses its soft threshold.</summary>
     public IReadOnlyList<ProfileSwitch> ThresholdSwitches { get; init; } = [];
 
+    /// <summary>How long an execution may take from its start: the smallest <c>wallTime</c> limit the application declares (ADR-0050).</summary>
+    public TimeSpan? WallTime { get; init; }
+
     /// <summary>What the application needs from a model, used when offerings are selected rather than pinned.</summary>
     public ModelNeeds? Models { get; init; }
 
@@ -164,11 +167,28 @@ public sealed record Deployment(
 
         var modelCalls = new List<ModelCallBudgetRule>();
         var money = new List<MoneyBudgetRule>();
+        TimeSpan? wallTime = null;
         foreach (var limit in application.BudgetLimits.Where(limit => limit.IsUpperBound))
         {
             if (limit.Dimension == "money")
             {
                 money.Add(new MoneyBudgetRule(ParseUsd(limit.LimitSource)));
+                continue;
+            }
+
+            if (limit.Dimension == "wallTime")
+            {
+                // A limit may name an input. An execution carries one text input, so any other input has its declared default.
+                var named = application.Inputs.FirstOrDefault(input => input.Name == limit.LimitSource.Trim());
+                if (ParseDuration(named is null ? limit.LimitSource : named.DefaultValueSource) is { } allowed)
+                {
+                    wallTime = wallTime is { } smaller && smaller < allowed ? smaller : allowed;
+                }
+                else
+                {
+                    warnings.Add($"budget limit '{limit.Dimension} <= {limit.LimitSource}' is not enforced: it needs a duration, or an input whose default is one");
+                }
+
                 continue;
             }
 
@@ -189,6 +209,8 @@ public sealed record Deployment(
         grants.Add(new Grant(tenant, host.Id, AdmissionActions.RecordBudget));
         grants.Add(new Grant(tenant, host.Id, AdmissionActions.Allocate));
         grants.Add(new Grant(tenant, host.Id, AdmissionActions.DefineSpace));
+        grants.Add(new Grant(tenant, host.Id, AdmissionActions.SetTimer));
+        grants.Add(new Grant(tenant, host.Id, AdmissionActions.FireTimer));
         var profiles = compiled.Nodes.OfType<AgentDefinitionCsm>()
             .SelectMany(agent => agent.Profiles.Select(profile => new DeclaredProfile(agent.Name, profile.Name)))
             .ToList();
@@ -221,6 +243,7 @@ public sealed record Deployment(
             warnings)
         {
             Reactions = reactions,
+            WallTime = wallTime,
             ThresholdSwitches = switches,
             Spaces = spaces,
             Models = ModelNeeds.From(compiled, plan),
@@ -271,6 +294,27 @@ public sealed record Deployment(
         // A gate's model evaluations are model calls charged to the gated work item (ADR-0044), so each one takes a share too.
         var calls = Plan.Count + Gates.Values.Sum(gate => gate.Criteria.Count(criterion => criterion.Evaluation is ModelEvaluation));
         return decimal.Round(hard.Value / calls, 2, MidpointRounding.ToZero);
+    }
+
+    /// <summary>Reads a duration written as a number and a unit (for example "30 min"); anything else is null.</summary>
+    public static TimeSpan? ParseDuration(string? source)
+    {
+        var parts = (source ?? "").Split(' ', StringSplitOptions.RemoveEmptyEntries);
+        if (parts.Length != 2 || !decimal.TryParse(parts[0], NumberStyles.AllowDecimalPoint, CultureInfo.InvariantCulture, out var count))
+        {
+            return null;
+        }
+
+        var ticks = parts[1] switch
+        {
+            "ms" => TimeSpan.TicksPerMillisecond,
+            "sec" => TimeSpan.TicksPerSecond,
+            "min" => TimeSpan.TicksPerMinute,
+            "hour" or "hours" => TimeSpan.TicksPerHour,
+            "day" or "days" => TimeSpan.TicksPerDay,
+            _ => 0L,
+        };
+        return ticks == 0 || count > long.MaxValue / ticks ? null : TimeSpan.FromTicks((long)(count * ticks));
     }
 
     /// <summary>Reads a money limit written as a non-negative amount in USD (for example "10 USD"); anything else is null.</summary>

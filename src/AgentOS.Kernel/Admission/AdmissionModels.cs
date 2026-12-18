@@ -205,6 +205,10 @@ public static class AdmissionActions
     public const string RecordStep = "step.record";
     public const string CompleteExecution = "execution.complete";
     public const string FailExecution = "execution.fail";
+
+    /// <summary>Setting and cancelling durable timers (ADR-0050).</summary>
+    public const string SetTimer = "timer.set";
+    public const string FireTimer = "timer.fire";
     public const string RecordBudget = "budget.record";
     public const string SwitchProfile = "agent.switch-profile";
     public const string Allocate = "resource.allocate";
