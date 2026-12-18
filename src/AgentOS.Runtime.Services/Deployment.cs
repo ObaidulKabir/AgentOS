@@ -1,6 +1,7 @@
 using System.Globalization;
 using AgentOS.Abstractions;
 using AgentOS.Agent.Quality;
+using AgentOS.EventFabric;
 using AgentOS.Kernel.Admission;
 using AgentOS.Kernel.State;
 using AgentOS.Language.Csm;
@@ -27,6 +28,9 @@ public sealed record Deployment(
     /// <summary>The collaboration spaces the application declares; the run defines them after it starts (ADR-0042).</summary>
     public IReadOnlyList<SpaceDefinition> Spaces { get; init; } = [];
 
+    /// <summary>The application's compiled AOL reactions, run by <see cref="ReactionDispatcher"/> (ADR-0047).</summary>
+    public IReadOnlyList<CompiledReaction> Reactions { get; init; } = [];
+
     /// <summary>The profile switches the application makes when spend crosses its soft threshold.</summary>
     public IReadOnlyList<ProfileSwitch> ThresholdSwitches { get; init; } = [];
 
@@ -41,7 +45,7 @@ public sealed record Deployment(
 
     /// <summary>Who the application's reactions act as. They pass admission like any other command (AOL-07).</summary>
     public static Principal Reactor(string applicationName) =>
-        new(new PrincipalId("application:" + applicationName), CommandOrigin.Application);
+        ReactionDispatcher.ReactorPrincipal(applicationName);
 
     /// <summary>Parses, checks and lowers <paramref name="source"/>, then compiles its first application.</summary>
     /// <param name="quality">Evaluator bindings, calibration records and judge offerings for the application's gates (ADR-0044).</param>
@@ -181,6 +185,7 @@ public sealed record Deployment(
         var reactor = Reactor(application.Name);
         known.Add(reactor.Id);
         grants.Add(new Grant(tenant, reactor.Id, AdmissionActions.SwitchProfile));
+        grants.Add(new Grant(tenant, reactor.Id, AdmissionActions.CancelExecution));
         grants.Add(new Grant(tenant, host.Id, AdmissionActions.RecordBudget));
         grants.Add(new Grant(tenant, host.Id, AdmissionActions.Allocate));
         grants.Add(new Grant(tenant, host.Id, AdmissionActions.DefineSpace));
@@ -193,7 +198,15 @@ public sealed record Deployment(
             warnings.Add($"'warn at {application.BudgetWarnAtSource}' is not a percentage, so no threshold is raised");
         }
 
-        var switches = ReactionsOf(application, profiles, warnAt, warnings);
+        var reactions = ReactionCompiler.Compile(application.Name, application.Reactions, profiles, warnAt, warnings);
+        var switches = reactions
+            .Where(reaction => reaction.MatchesEvent(EventTypes.BudgetThresholdReached) && reaction.Guard.IsEvaluable)
+            .SelectMany(reaction => reaction.Statements)
+            .Select(statement => statement.Action)
+            .OfType<SwitchProfileAction>()
+            .Select(action => new ProfileSwitch(action.Agent, action.Profile))
+            .Distinct()
+            .ToList();
         var gates = QualityGates.Build(compiled, plan, quality ?? QualitySetup.Empty, warnings);
 
         var spaces = compiled.Nodes.OfType<ApplicationVersionCsm>().FirstOrDefault()?.Spaces
@@ -207,49 +220,12 @@ public sealed record Deployment(
             new AdmissionCatalog(known.Distinct(), grants, autonomy, policies, modelCalls, money, warnAt, profiles),
             warnings)
         {
+            Reactions = reactions,
             ThresholdSwitches = switches,
             Spaces = spaces,
             Models = ModelNeeds.From(compiled, plan),
             Gates = gates,
         };
-    }
-
-    /// <summary>
-    /// The profile switches to make on <c>Budget.ThresholdReached</c>. Everything else a reaction says is
-    /// reported in <paramref name="warnings"/>, so its author is never led to think it runs.
-    /// </summary>
-    private static List<ProfileSwitch> ReactionsOf(
-        ApplicationVersionCsm application, List<DeclaredProfile> profiles, decimal? warnAt, List<string> warnings)
-    {
-        var switches = new List<ProfileSwitch>();
-        foreach (var reaction in application.Reactions)
-        {
-            var guard = reaction.WhereSource?.Replace(" ", "", StringComparison.Ordinal);
-            if (reaction.EventType != EventTypes.BudgetThresholdReached || guard is not (null or "event.scope==execution"))
-            {
-                var condition = reaction.WhereSource is null ? "" : " where " + reaction.WhereSource;
-                warnings.Add($"reaction 'on {reaction.EventType}{condition}' is not run yet");
-                continue;
-            }
-
-            foreach (var command in reaction.Commands)
-            {
-                if (command.Kind != "switch" || command.Args.Count != 2 || !profiles.Contains(new DeclaredProfile(command.Args[0], command.Args[1])))
-                {
-                    warnings.Add($"reaction command '{command.Kind} {string.Join(' ', command.Args)}' is not run yet");
-                }
-                else if (warnAt is null)
-                {
-                    warnings.Add($"reaction 'on {reaction.EventType}' never fires: the budget declares no 'warn at' percentage");
-                }
-                else
-                {
-                    switches.Add(new ProfileSwitch(command.Args[0], command.Args[1]));
-                }
-            }
-        }
-
-        return switches;
     }
 
     /// <summary>Reads "80%" as 0.8; anything outside 0% to 100% is null.</summary>

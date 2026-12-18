@@ -1,6 +1,7 @@
 using AgentOS.Abstractions;
 using AgentOS.Agent;
 using AgentOS.Agent.Quality;
+using AgentOS.EventFabric;
 using AgentOS.Gateways.Inference;
 using AgentOS.Kernel.Admission;
 using AgentOS.Kernel.State;
@@ -74,7 +75,8 @@ public sealed class LocalWorkRunner
         CancellationToken cancellationToken = default,
         IReadOnlyList<ProfileSwitch>? thresholdSwitches = null,
         ModelSelection? selection = null,
-        IReadOnlyList<SpaceDefinition>? spaces = null)
+        IReadOnlyList<SpaceDefinition>? spaces = null,
+        IReadOnlyList<CompiledReaction>? reactions = null)
     {
         ArgumentNullException.ThrowIfNull(plan);
         if (plan.Count == 0)
@@ -144,6 +146,20 @@ public sealed class LocalWorkRunner
             defined = definition.State;
         }
 
+        var effectiveReactions = EffectiveReactions(reactions, thresholdSwitches);
+        var dispatcher = effectiveReactions.Count > 0
+            ? new ReactionDispatcher(_pipeline, plan[0].ApplicationName, effectiveReactions)
+            : null;
+        if (dispatcher is not null)
+        {
+            var initial = await dispatcher.DispatchAsync(tenant, executionId, correlationId, defined, cancellationToken).ConfigureAwait(false);
+            defined = initial.State;
+            if (defined.Phase == ExecutionPhase.Cancelled)
+            {
+                return new LocalRunResult(false, start, null, null, "Execution was cancelled by a reaction.", defined);
+            }
+        }
+
         var runs = new Dictionary<string, Task<LocalRunResult>>(StringComparer.Ordinal);
         foreach (var item in plan)
         {
@@ -152,13 +168,19 @@ public sealed class LocalWorkRunner
 
             // Task.Run so a root item does not run to completion here before its siblings start.
             runs[item.WorkItemName] = Task.Run(
-                () => RunWhenReadyAsync(tenant, issuer, executionId, correlationId, item, dependencies, defined, opening, thresholdSwitches ?? [], selection, cancellationToken, spaceName),
+                () => RunWhenReadyAsync(tenant, issuer, executionId, correlationId, item, dependencies, start, defined, opening, dispatcher, selection, cancellationToken, spaceName),
                 cancellationToken);
         }
 
         var results = await Task.WhenAll(plan.Select(item => runs[item.WorkItemName])).ConfigureAwait(false);
-        var revision = results.Max(result => result.State?.Revision ?? 0);
+        var current = await _pipeline.FindExecutionAsync(executionId, cancellationToken).ConfigureAwait(false);
+        var revision = Math.Max(current?.Revision ?? 0, results.Max(result => result.State?.Revision ?? 0));
         var byItem = plan.Select((item, index) => (item.WorkItemName, Result: results[index])).ToArray();
+
+        if (current?.Phase == ExecutionPhase.Cancelled)
+        {
+            return new LocalRunResult(false, start, null, null, "Execution was cancelled.", current);
+        }
 
         // A refusal anywhere means the execution can never finish, whatever else failed first.
         var refused = byItem.FirstOrDefault(entry => entry.Result.Rejection is { IsGovernanceRejection: true });
@@ -168,7 +190,10 @@ public sealed class LocalWorkRunner
                 tenant, issuer, executionId, correlationId, "fail", CommandTypes.FailExecution, revision,
                 new FailExecutionPayload($"Work item '{refused.WorkItemName}' was refused at {rejection.DecidingStage} ({rejection.Rule}): {rejection.Message}")),
                 cancellationToken).ConfigureAwait(false);
-            return failed.Accepted ? refused.Result with { State = failed.State } : refused.Result;
+            var finalState = failed.State is not null && dispatcher is not null
+                ? (await dispatcher.DispatchAsync(tenant, executionId, correlationId, failed.State, cancellationToken).ConfigureAwait(false)).State
+                : failed.State;
+            return failed.Accepted ? refused.Result with { State = finalState } : refused.Result;
         }
 
         // A version that fails its hash ends the execution with the recorded evidence; its content is never used (ADR-0041).
@@ -179,7 +204,10 @@ public sealed class LocalWorkRunner
                 tenant, issuer, executionId, correlationId, "fail", CommandTypes.FailExecution, revision,
                 new FailExecutionPayload(StandardLoop.Shorten(tampered.Result.Failure ?? $"Work item '{tampered.WorkItemName}' read a version that fails its content hash."))),
                 cancellationToken).ConfigureAwait(false);
-            return failed.Accepted ? tampered.Result with { State = failed.State } : tampered.Result;
+            var finalState = failed.State is not null && dispatcher is not null
+                ? (await dispatcher.DispatchAsync(tenant, executionId, correlationId, failed.State, cancellationToken).ConfigureAwait(false)).State
+                : failed.State;
+            return failed.Accepted ? tampered.Result with { State = finalState } : tampered.Result;
         }
 
         var gaveUp = byItem.FirstOrDefault(entry => entry.Result.ModelCallGaveUp || entry.Result.Infeasible);
@@ -189,7 +217,10 @@ public sealed class LocalWorkRunner
                 tenant, issuer, executionId, correlationId, "fail", CommandTypes.FailExecution, revision,
                 new FailExecutionPayload(StandardLoop.Shorten(gaveUp.Result.Failure ?? $"The model call for '{gaveUp.WorkItemName}' gave up."))),
                 cancellationToken).ConfigureAwait(false);
-            return failed.Accepted ? gaveUp.Result with { State = failed.State } : gaveUp.Result;
+            var finalState = failed.State is not null && dispatcher is not null
+                ? (await dispatcher.DispatchAsync(tenant, executionId, correlationId, failed.State, cancellationToken).ConfigureAwait(false)).State
+                : failed.State;
+            return failed.Accepted ? gaveUp.Result with { State = finalState } : gaveUp.Result;
         }
 
         var firstFailure = byItem.FirstOrDefault(entry => !entry.Result.Completed);
@@ -203,9 +234,38 @@ public sealed class LocalWorkRunner
             tenant, issuer, executionId, correlationId, "complete", CommandTypes.CompleteExecution, revision,
             new CompleteExecutionPayload()), cancellationToken).ConfigureAwait(false);
 
-        return completed.Accepted
-            ? last with { State = completed.State }
-            : last with { Completed = false, Failure = completed.Message, State = completed.State, Rejection = completed };
+        if (!completed.Accepted)
+        {
+            return last with { Completed = false, Failure = completed.Message, State = completed.State, Rejection = completed };
+        }
+
+        var completedState = completed.State is not null && dispatcher is not null
+            ? (await dispatcher.DispatchAsync(tenant, executionId, correlationId, completed.State, cancellationToken).ConfigureAwait(false)).State
+            : completed.State;
+        return last with { State = completedState };
+    }
+
+    private static IReadOnlyList<CompiledReaction> EffectiveReactions(
+        IReadOnlyList<CompiledReaction>? reactions, IReadOnlyList<ProfileSwitch>? thresholdSwitches)
+    {
+        if (reactions is not null)
+        {
+            return reactions;
+        }
+
+        if (thresholdSwitches is { Count: > 0 })
+        {
+            return
+            [
+                new CompiledReaction(
+                    "threshold-switches",
+                    EventTypes.BudgetThresholdReached,
+                    ReactionGuard.Always,
+                    thresholdSwitches.Select((sw, index) => new ReactionStatement(index + 1, new SwitchProfileAction(sw.Agent, sw.Profile))).ToArray()),
+            ];
+        }
+
+        return [];
     }
 
     private static CommandEnvelope ExecutionCommand(
@@ -231,9 +291,10 @@ public sealed class LocalWorkRunner
         CorrelationId correlationId,
         PlannedWork item,
         IReadOnlyList<(string Name, Task<LocalRunResult> Run)> dependencies,
+        AdmissionResult start,
         ExecutionState started,
         ExecutionStart? opening,
-        IReadOnlyList<ProfileSwitch> thresholdSwitches,
+        ReactionDispatcher? dispatcher,
         ModelSelection? selection,
         CancellationToken cancellationToken,
         string? spaceName = null)
@@ -253,6 +314,17 @@ public sealed class LocalWorkRunner
             {
                 latest = result.State;
             }
+        }
+
+        var refreshed = await _pipeline.FindExecutionAsync(executionId, cancellationToken).ConfigureAwait(false);
+        if (refreshed is not null && refreshed.Revision > latest.Revision)
+        {
+            latest = refreshed;
+        }
+
+        if (latest.Phase == ExecutionPhase.Cancelled)
+        {
+            return new LocalRunResult(false, start, null, null, "Execution was cancelled.", latest);
         }
 
         // The input is read before any allocation or call. A version whose content fails its hash is recorded and the item stops here (ADR-0041).
@@ -302,7 +374,7 @@ public sealed class LocalWorkRunner
             spaceName,
             item.MaySplit);
         var ran = await RunWithSplitsAsync(tenant, issuer, executionId, correlationId, workStep, opening, cancellationToken).ConfigureAwait(false);
-        return await ReactAsync(tenant, issuer, executionId, correlationId, item.ApplicationName, ran, thresholdSwitches, cancellationToken).ConfigureAwait(false);
+        return await ReactAsync(tenant, issuer, executionId, correlationId, ran, dispatcher, cancellationToken).ConfigureAwait(false);
     }
 
     /// <summary>
@@ -493,49 +565,31 @@ public sealed class LocalWorkRunner
     }
 
     /// <summary>
-    /// Records a newly crossed budget threshold, then makes the application's profile switches. Both use a key
-    /// fixed per execution, so a resumed run finishes a reaction that was cut short and never repeats one.
-    /// A refused switch is recorded by admission and leaves the work as it is.
+    /// Records a newly crossed budget threshold, then dispatches any new events from the execution's
+    /// ordered event log through <paramref name="dispatcher"/> (ADR-0047). Each reaction command's
+    /// idempotency key is derived from the reaction id, statement position, and triggering event id,
+    /// so a resumed run finishes a reaction that was cut short and never repeats one.
     /// </summary>
     private async Task<LocalRunResult> ReactAsync(
-        TenantId tenant, Principal issuer, ExecutionId executionId, CorrelationId correlationId, string applicationName,
-        LocalRunResult ran, IReadOnlyList<ProfileSwitch> switches, CancellationToken cancellationToken)
+        TenantId tenant, Principal issuer, ExecutionId executionId, CorrelationId correlationId,
+        LocalRunResult ran, ReactionDispatcher? dispatcher, CancellationToken cancellationToken)
     {
         var state = ran.State;
-        if (switches.Count == 0 || state is null || state.Phase != ExecutionPhase.Running)
+        if (dispatcher is null || state is null)
         {
             return ran;
         }
 
-        if (!state.BudgetThresholdReached)
+        if (state.Phase == ExecutionPhase.Running && !state.BudgetThresholdReached && _pipeline.ThresholdCrossed(state))
         {
-            // Sent only once crossed: a refusal would be remembered under the key and block the real one.
-            if (!_pipeline.ThresholdCrossed(state))
-            {
-                return ran;
-            }
-
             var recorded = await _sender.SendAsync(ExecutionCommand(
                 tenant, issuer, executionId, correlationId, "threshold", CommandTypes.RecordBudgetThreshold, state.Revision,
                 new RecordBudgetThresholdPayload()), cancellationToken).ConfigureAwait(false);
-            if (recorded.State is null || !recorded.State.BudgetThresholdReached)
-            {
-                return ran;
-            }
-
-            state = recorded.State;
+            state = recorded.State ?? state;
         }
 
-        var reactor = Deployment.Reactor(applicationName);
-        foreach (var change in switches.Where(change => state.ProfileOf(change.Agent) != change.Profile).ToList())
-        {
-            var sent = await _sender.SendAsync(ExecutionCommand(
-                tenant, reactor, executionId, correlationId, "switch-" + change.Agent + "-" + change.Profile, CommandTypes.SwitchAgentProfile,
-                state.Revision, new SwitchAgentProfilePayload(change.Agent, change.Profile)), cancellationToken).ConfigureAwait(false);
-            state = sent.State ?? state;
-        }
-
-        return ran with { State = state };
+        var dispatched = await dispatcher.DispatchAsync(tenant, executionId, correlationId, state, cancellationToken).ConfigureAwait(false);
+        return ran with { State = dispatched.State };
     }
 }
 

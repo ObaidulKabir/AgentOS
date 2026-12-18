@@ -30,6 +30,7 @@ public class PortBoundaryTests
         yield return [Assembly.Load("AgentOS.Language")];
         yield return [Assembly.Load("AgentOS.Compiler")];
         yield return [Assembly.Load("AgentOS.Kernel")];
+        yield return [Assembly.Load("AgentOS.EventFabric")];
     }
 
     [Theory]

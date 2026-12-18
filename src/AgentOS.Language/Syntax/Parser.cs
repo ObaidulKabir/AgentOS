@@ -41,6 +41,20 @@ public sealed class Parser
         return new Parser(tokens, diagnostics).ParseModuleFile();
     }
 
+    /// <summary>Parses a standalone AOL expression (for example a reaction's <c>where</c> guard) and reports trailing tokens.</summary>
+    public static Expr ParseStandaloneExpression(string source, DiagnosticBag diagnostics)
+    {
+        var tokens = new Lexer(source, diagnostics).Tokenize();
+        var parser = new Parser(tokens, diagnostics);
+        var expr = parser.ParseExpression();
+        if (!parser.Is(SyntaxKind.EndOfFile))
+        {
+            diagnostics.ReportError("AOL2099", $"Unexpected token '{parser.Current.Text}' after expression", parser.Current.Span);
+        }
+
+        return expr;
+    }
+
     // ----- token stream helpers -----
 
     private Token Current => _tokens[_pos];

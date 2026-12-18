@@ -23,6 +23,7 @@
     <ProjectReference Include="..\..\src\AgentOS.Language\AgentOS.Language.csproj" />
     <ProjectReference Include="..\..\src\AgentOS.Compiler\AgentOS.Compiler.csproj" />
     <ProjectReference Include="..\..\src\AgentOS.Kernel\AgentOS.Kernel.csproj" />
+    <ProjectReference Include="..\..\src\AgentOS.EventFabric\AgentOS.EventFabric.csproj" />
   </ItemGroup>
 
 </Project>

@@ -40,6 +40,7 @@ public static class AutonomyActions
     {
         ["start"] = (AdmissionActions.StartExecution, VerbEnforcement.Admission),
         ["cancel"] = (AdmissionActions.CancelExecution, VerbEnforcement.Admission),
+        ["switch"] = (AdmissionActions.SwitchProfile, VerbEnforcement.Admission),
         ["publish"] = (AdmissionActions.PublishArtifact, VerbEnforcement.Admission),
         ["call"] = (AdmissionActions.ModelCall, VerbEnforcement.Admission),
         ["step"] = (AdmissionActions.RecordStep, VerbEnforcement.Admission),

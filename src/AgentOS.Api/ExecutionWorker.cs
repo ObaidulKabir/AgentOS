@@ -95,7 +95,9 @@ public sealed class ExecutionWorker : BackgroundService
                 run.Opening,
                 stoppingToken,
                 deployment.ThresholdSwitches,
-                _application.Selection).ConfigureAwait(false);
+                _application.Selection,
+                deployment.Spaces,
+                deployment.Reactions).ConfigureAwait(false);
             if (!result.Completed)
             {
                 _logger.LogWarning("Execution {ExecutionId} stopped: {Failure}", run.ExecutionId.Value, result.Failure);
