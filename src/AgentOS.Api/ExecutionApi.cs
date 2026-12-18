@@ -6,6 +6,7 @@ using AgentOS.Abstractions;
 using AgentOS.Agent;
 using AgentOS.Kernel.Admission;
 using AgentOS.Kernel.State;
+using AgentOS.Runtime.Services;
 
 namespace AgentOS.Api;
 
@@ -71,6 +72,12 @@ public static class ExecutionApi
             builder.Services.AddSingleton(pipeline);
             builder.Services.AddSingleton<ExecutionWorker>();
             builder.Services.AddHostedService(services => services.GetRequiredService<ExecutionWorker>());
+            if (store is ITimerStore timers)
+            {
+                var deployment = application.Deployment;
+                builder.Services.AddSingleton(new TimerService(pipeline, timers, deployment.Tenant, deployment.ApplicationName, deployment.Host));
+                builder.Services.AddHostedService<TimerWorker>();
+            }
         }
 
         if (access.IsLocalHeaders)

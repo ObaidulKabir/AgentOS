@@ -659,7 +659,8 @@ public static class Cli
             thresholdSwitches: deployment.ThresholdSwitches,
             spaces: deployment.Spaces,
             selection: selection,
-            reactions: deployment.Reactions).ConfigureAwait(false);
+            reactions: deployment.Reactions,
+            wallTime: deployment.WallTime).ConfigureAwait(false);
 
         var state = result.State;
         if (!result.Completed || state is null)

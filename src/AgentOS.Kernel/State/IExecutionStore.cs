@@ -26,6 +26,21 @@ public interface IExecutionStore
 }
 
 /// <summary>
+/// The port a timer service finds due timers through (ADR-0017). It only reads: a timer fires by an admitted
+/// <see cref="CommandTypes.FireTimer"/>, which checks it again.
+/// </summary>
+public interface ITimerStore
+{
+    /// <summary>
+    /// Timers still set on running executions of one application in one tenant that are due at <paramref name="now"/>, earliest first.
+    /// </summary>
+    Task<IReadOnlyList<DueTimer>> DueTimersAsync(
+        TenantId tenant, string applicationName, DateTimeOffset now, int limit, CancellationToken cancellationToken = default);
+}
+
+public sealed record DueTimer(ExecutionId ExecutionId, DurableTimer Timer);
+
+/// <summary>
 /// Remembered outcome of a command. A later command with the same tenant and key returns this
 /// instead of taking effect again (Domain Model §12.4).
 /// </summary>
@@ -199,6 +214,30 @@ public sealed record PublishArtifactCommit(
     PendingEvent Event,
     long ExpectedRevision,
     PublishedArtifact Artifact) : CommitRequest(Tenant, ExecutionId, Idempotency, Event);
+
+public sealed record SetTimerCommit(
+    TenantId Tenant,
+    ExecutionId ExecutionId,
+    IdempotencyRecord Idempotency,
+    PendingEvent Event,
+    long ExpectedRevision,
+    DurableTimer Timer) : CommitRequest(Tenant, ExecutionId, Idempotency, Event);
+
+/// <summary>
+/// Moves a set timer to <paramref name="Status"/>. <paramref name="Ending"/> is what firing it does to the execution, if anything:
+/// its event takes the next sequence number in the same commit, so a fired deadline and its failed execution are never apart.
+/// </summary>
+public sealed record EndTimerCommit(
+    TenantId Tenant,
+    ExecutionId ExecutionId,
+    IdempotencyRecord Idempotency,
+    PendingEvent Event,
+    long ExpectedRevision,
+    string TimerName,
+    TimerStatus Status,
+    ExecutionEnding? Ending = null) : CommitRequest(Tenant, ExecutionId, Idempotency, Event);
+
+public sealed record ExecutionEnding(ExecutionPhase Phase, PendingEvent Event);
 
 public sealed record ApplyTransitionCommit(
     TenantId Tenant,

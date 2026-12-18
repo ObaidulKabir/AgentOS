@@ -104,6 +104,19 @@ public sealed record SplitWorkItem(string WorkItemName, string Parent, int Depth
 }
 
 /// <summary>
+/// A timer stored with its execution (ADR-0014 rule 6, ADR-0050). <see cref="Purpose"/> is one of <see cref="TimerPurposes"/>.
+/// A timer of an execution that has ended stays as it was and never fires.
+/// </summary>
+public sealed record DurableTimer(string Name, string Purpose, DateTimeOffset DueAt, TimerStatus Status = TimerStatus.Set);
+
+public enum TimerStatus
+{
+    Set,
+    Fired,
+    Cancelled,
+}
+
+/// <summary>
 /// Authoritative condition of one execution. <see cref="Revision"/> is the sequence number of
 /// the latest event in this execution's stream, so a command's expected revision and the event
 /// order cannot drift apart (ADR-0003). <see cref="Input"/> is what the execution was started
@@ -128,8 +141,12 @@ public sealed record ExecutionState(
     IReadOnlyList<Interaction>? Interactions = null,
     IReadOnlyList<QualityVerdict>? Verdicts = null,
     IReadOnlyList<SplitWorkItem>? SplitItems = null,
-    IReadOnlyList<GateVerdict>? GateVerdicts = null)
+    IReadOnlyList<GateVerdict>? GateVerdicts = null,
+    IReadOnlyList<DurableTimer>? Timers = null)
 {
+    /// <summary>The timer with this name, or null when none was set.</summary>
+    public DurableTimer? TimerNamed(string name) => Timers?.FirstOrDefault(timer => timer.Name == name);
+
     /// <summary>The gate verdict on one draft of a work item, or null when none was recorded (ADR-0044).</summary>
     public GateVerdict? GateVerdictOf(string workItemName, int draft) =>
         GateVerdicts?.FirstOrDefault(verdict => verdict.WorkItemName == workItemName && verdict.Draft == draft);

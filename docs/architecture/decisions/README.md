@@ -91,6 +91,7 @@ What becomes easier, what becomes harder, and what follow-up work it creates.
 | [0045](0045-aopkg-package-format.md) | An .aopkg is a deterministic archive of the canonical CSM, its sources and a lock of content hashes; a host checks it, then runs it from the CSM | Charter §7.2, DM §2.5, §3.2, AOL §3.1, §11.1 | Accepted, built |
 | [0046](0046-authenticating-api-callers.md) | API callers authenticate with bearer tokens from a configured OpenID Connect issuer; a registry of tenants, principals and grants decides what they may do | Charter §13, DM §11.1, §11.3, §11.6, Runtime §13.1 | Accepted, built |
 | [0047](0047-reaction-dispatch-from-event-log.md) | Reactions are dispatched from the execution's ordered event log, once per event, as admitted application commands | AOL §8 (AOL-07), Runtime §5 (RT-03), DM §12.4 | Proposed |
+| [0050](0050-durable-timers.md) | A timer is kernel state with a purpose; firing it is an admitted command, and a fired deadline fails its execution in one commit | Runtime §11 (RT-11), DM §13, AOL `wallTime` | Proposed |
 
 ### Deliberately not locked
 

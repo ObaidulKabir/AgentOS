@@ -66,6 +66,9 @@
     <EmbeddedResource Include="..\..\db\migrations\0019_access_registry.sql">
       <LogicalName>AgentOS.Persistence.0019_access_registry.sql</LogicalName>
     </EmbeddedResource>
+    <EmbeddedResource Include="..\..\db\migrations\0020_timers.sql">
+      <LogicalName>AgentOS.Persistence.0020_timers.sql</LogicalName>
+    </EmbeddedResource>
   </ItemGroup>
 
 </Project>

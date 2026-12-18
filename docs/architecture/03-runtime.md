@@ -538,6 +538,7 @@ When a kernel node is lost, the new owner loads current state (already durable) 
 
 - Deadlines, retry back-off, approval timeouts, maintenance-objective checks (`check every 1 day`) and lease expiry are **durable timers** stored with the execution's state and created by commands.
 - A timer service fires due timers as `FireTimer` commands to the owning kernel node, which emits `Timer.Fired` and applies the timer's transition. Timers survive restarts and fire at least once; the receiving transition is idempotent.
+- **Implemented 2026-12-18 [PROPOSED — [ADR-0050](decisions/0050-durable-timers.md)]:** `SetTimer`, `CancelTimer` and `FireTimer`, the timer service in the API host, and the `wallTime` budget as a deadline that fails its execution. Retry back-off, approval timeouts and periodic checks do not use timers yet.
 - Time is an explicit input: events carry `occurredAt`, and guards read time from events, never from an ambient clock (AOL §6.1). This keeps admission decisions reproducible during audit.
 - **Retry limit for a model call [PROPOSED; count implemented 2026-12-16].** A model call that kept failing used to
   leave its execution `Running` forever, because every resume called the model again (design review 2026-11-30,
@@ -546,7 +547,7 @@ When a kernel node is lost, the new owner loads current state (already durable) 
   emits `ModelCall.Failed`. Once the count reaches the limit (default 3), the runner issues `FailExecution`, so the
   execution ends `Failed` (Domain Model §12.1), and a resume after the last attempt never calls the model again.
   No timer is needed for this, because AgentOS retries only when a run is resumed, never on a schedule.
-  **Still open:** back-off between *automatic* retries, which needs the durable timers above; and making the limit
+  **Still open:** back-off between *automatic* retries, which can now use the durable timers above; and making the limit
   an admitted, policy-overridable setting (ADR-0004). Today it is a host setting, not declared in AOL.
 
 ---
