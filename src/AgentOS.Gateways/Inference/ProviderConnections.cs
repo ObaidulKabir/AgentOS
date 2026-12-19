@@ -10,6 +10,7 @@ public sealed class ProviderConfigurationException(string message) : Exception(m
 /// id and the name of the environment variable that holds the key. The file never holds a key,
 /// so it can be committed and shared. An offering may also give its price, as both
 /// <c>usdPerMillionInputTokens</c> and <c>usdPerMillionOutputTokens</c>, so that calls report their cost,
+/// an optional <c>maxOutputTokens</c>, the most tokens one answer may have,
 /// and an optional <c>adapter</c> (<c>openai-compatible</c> by default, or <c>anthropic-messages</c>)
 /// so a host routes the offering to the matching gateway (ADR-0049).
 /// <code>
@@ -90,9 +91,10 @@ public static class ProviderConnections
 
         var price = Price(entry, offering);
         var adapter = Adapter(entry, offering);
+        var maxOutputTokens = MaxOutputTokens(entry, offering);
         try
         {
-            return new ProviderConnection(uri, modelId, key, price, adapter);
+            return new ProviderConnection(uri, modelId, key, price, adapter, maxOutputTokens);
         }
         catch (ArgumentException)
         {
@@ -121,6 +123,18 @@ public static class ProviderConnections
             _ => throw new ProviderConfigurationException(
                 $"offering '{offering}' has an unknown adapter; use \"openai-compatible\" or \"anthropic-messages\""),
         };
+    }
+
+    private static int? MaxOutputTokens(JsonElement entry, string offering)
+    {
+        if (!entry.TryGetProperty("maxOutputTokens", out var value))
+        {
+            return null;
+        }
+
+        return value.ValueKind == JsonValueKind.Number && value.TryGetInt32(out var limit) && limit > 0
+            ? limit
+            : throw new ProviderConfigurationException($"offering '{offering}' needs \"maxOutputTokens\" as a positive whole number, or omit it");
     }
 
     private static TokenPrice? Price(JsonElement entry, string offering)

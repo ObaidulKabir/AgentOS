@@ -55,6 +55,17 @@ public class ProviderConnectionsTests
             """, Environment);
 
         Assert.Equal(new TokenPrice(0.15m, 0.6m), connections["brief"].Price);
+        Assert.Null(connections["brief"].MaxOutputTokens);
+    }
+
+    [Fact]
+    public void ReadsAnOfferingsOutputLimit()
+    {
+        var connections = ProviderConnections.Parse("""
+            {"offerings": {"brief": {"apiBaseUrl": "https://x.test/v1", "modelId": "m", "apiKeyEnv": "OPENROUTER_API_KEY", "maxOutputTokens": 16000}}}
+            """, Environment);
+
+        Assert.Equal(16000, connections["brief"].MaxOutputTokens);
     }
 
     [Theory]
@@ -62,6 +73,12 @@ public class ProviderConnectionsTests
         "offering 'brief' needs both")]
     [InlineData("""{"offerings": {"brief": {"apiBaseUrl": "https://x.test/v1", "modelId": "m", "apiKeyEnv": "OPENROUTER_API_KEY", "usdPerMillionInputTokens": 1, "usdPerMillionOutputTokens": -1}}}""",
         "offering 'brief' needs both")]
+    [InlineData("""{"offerings": {"brief": {"apiBaseUrl": "https://x.test/v1", "modelId": "m", "apiKeyEnv": "OPENROUTER_API_KEY", "maxOutputTokens": 0}}}""",
+        "offering 'brief' needs \"maxOutputTokens\"")]
+    [InlineData("""{"offerings": {"brief": {"apiBaseUrl": "https://x.test/v1", "modelId": "m", "apiKeyEnv": "OPENROUTER_API_KEY", "maxOutputTokens": 1.5}}}""",
+        "offering 'brief' needs \"maxOutputTokens\"")]
+    [InlineData("""{"offerings": {"brief": {"apiBaseUrl": "https://x.test/v1", "modelId": "m", "apiKeyEnv": "OPENROUTER_API_KEY", "maxOutputTokens": "16000"}}}""",
+        "offering 'brief' needs \"maxOutputTokens\"")]
     [InlineData("not json", "provider connections are not valid JSON")]
     [InlineData("""{"offerings": {}}""", "provider connections name no offering")]
     [InlineData("""{"models": {}}""", "provider connections need an \"offerings\" object")]

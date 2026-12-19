@@ -55,6 +55,36 @@ public class AnthropicMessagesInferenceGatewayTests
         Assert.Equal(cost is null ? null : decimal.Parse(cost, System.Globalization.CultureInfo.InvariantCulture), response.CostUsd);
     }
 
+    [Theory]
+    [InlineData(null, 8192)]
+    [InlineData(16000, 16000)]
+    public async Task SendsTheConfiguredOutputLimitOrItsOwn(int? configured, int expected)
+    {
+        var provider = FakeProvider.Answering(HttpStatusCode.OK, PlainAnswer);
+
+        await LimitedGateway(provider, configured).CompleteAsync(Request());
+
+        using var body = JsonDocument.Parse(Assert.Single(provider.Sent).Body);
+        Assert.Equal(expected, body.RootElement.GetProperty("max_tokens").GetInt32());
+    }
+
+    [Fact]
+    public async Task AnAnswerCutOffAtItsLimitIsAFailedCall()
+    {
+        var provider = FakeProvider.Answering(HttpStatusCode.OK, """{"content":[{"type":"text","text":"Half a bri"}],"stop_reason":"max_tokens"}""");
+
+        var failure = await Assert.ThrowsAsync<InferenceException>(() => LimitedGateway(provider, 10).CompleteAsync(Request()));
+
+        Assert.StartsWith("Offering 'claude' was cut off at its output limit of 10 tokens", failure.Message);
+        Assert.False(failure.IsTransportFailure);
+    }
+
+    private static AnthropicMessagesInferenceGateway LimitedGateway(FakeProvider provider, int? limit) =>
+        new(new Dictionary<string, ProviderConnection>
+        {
+            ["claude"] = new(new Uri("https://api.anthropic.com/v1"), "m", Key, null, InferenceAdapterKind.AnthropicMessages, limit),
+        }, new HttpClient(provider));
+
     [Fact]
     public async Task AToolRequestIsReturnedWithItsIdNameAndArguments()
     {

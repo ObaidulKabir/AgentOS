@@ -46,7 +46,7 @@ public sealed class AnthropicMessagesInferenceGateway : IInferenceGateway
         var payload = new JsonObject
         {
             ["model"] = connection.ModelId,
-            ["max_tokens"] = DefaultMaxTokens,
+            ["max_tokens"] = connection.MaxOutputTokens ?? DefaultMaxTokens,
             ["system"] = request.Instruction,
             ["messages"] = new JsonArray(new JsonObject { ["role"] = "user", ["content"] = request.InputText }),
         };
@@ -75,7 +75,7 @@ public sealed class AnthropicMessagesInferenceGateway : IInferenceGateway
         var payload = new JsonObject
         {
             ["model"] = connection.ModelId,
-            ["max_tokens"] = DefaultMaxTokens,
+            ["max_tokens"] = connection.MaxOutputTokens ?? DefaultMaxTokens,
             ["messages"] = messages,
         };
         if (!string.IsNullOrWhiteSpace(system))
@@ -266,6 +266,11 @@ public sealed class AnthropicMessagesInferenceGateway : IInferenceGateway
             || blocks.ValueKind != JsonValueKind.Array)
         {
             throw new InferenceException($"Offering '{offeringId}' answered with something other than a Messages response.");
+        }
+
+        if (root.TryGetProperty("stop_reason", out var stop) && stop.ValueKind == JsonValueKind.String && stop.GetString() == "max_tokens")
+        {
+            throw AnswerLimit.Exceeded(offeringId, connection);
         }
 
         string? text = null;
