@@ -294,7 +294,8 @@ public class LocalWorkRunnerTests
         var deployment = compiled.Deployment!;
         Assert.Equal(["gather", "compose"], deployment.Plan.Select(item => item.WorkItemName).ToArray());
         Assert.DoesNotContain(deployment.Warnings, warning => warning.Contains("money <= 10 USD", StringComparison.Ordinal));
-        Assert.Contains("budget limit 'wallTime <= deadline' is not enforced yet", deployment.Warnings);
+        Assert.DoesNotContain(deployment.Warnings, warning => warning.Contains("wallTime", StringComparison.Ordinal));
+        Assert.Equal(TimeSpan.FromMinutes(30), deployment.WallTime);
         // Two work items and the gate's one model evaluation share the 10 USD limit.
         Assert.Equal(3.33m, deployment.PlanWith("pinned-1")[0].ReserveUsd);
 
@@ -523,7 +524,9 @@ public class LocalWorkRunnerTests
         Assert.True(deployment.Catalog.HasTokenLimit);
         Assert.Equal(1000, deployment.Catalog.SmallestTokenHardLimit);
         Assert.DoesNotContain(deployment.Warnings, warning => warning.Contains("tokens", StringComparison.Ordinal));
-        Assert.Contains(deployment.Warnings, warning => warning.Contains("wallTime", StringComparison.Ordinal));
+        // A time limit beside it is enforced too (ADR-0050).
+        Assert.Equal(TimeSpan.FromMinutes(30), deployment.WallTime);
+        Assert.DoesNotContain(deployment.Warnings, warning => warning.Contains("wallTime", StringComparison.Ordinal));
     }
 
     [Fact]
@@ -668,7 +671,6 @@ public class LocalWorkRunnerTests
         Assert.Equal(
             [
                 "autonomy rule 'allow tools with effects read . *' of agent 'Summarizer' is not enforced yet: the kernel does not check effect classes yet, so a rule with an effect filter is not installed",
-                "autonomy rule 'deny delegate' of agent 'Summarizer' is not enforced yet: no admitted command is checked as 'coordination.delegate'",
                 "autonomy rule 'deny message' of agent 'Summarizer' is not enforced yet: no admitted command is checked as 'coordination.message'",
                 "autonomy rule 'allow spend <= 2 USD per assignment' of agent 'Summarizer' is a spend limit for one agent, which is not enforced yet: only the application's money budget is",
                 "autonomy rule 'deny teleport' of agent 'Summarizer' names no known action and is ignored",
@@ -679,6 +681,32 @@ public class LocalWorkRunnerTests
         Assert.Equal(AutonomyDecision.Allow, deployment.Catalog.AutonomyFor(agent, AdmissionActions.PublishArtifact));
         // A split with a depth is enforced now, with its depth as the limit (ADR-0043).
         Assert.Equal(1, deployment.Catalog.SplitDepthFor(agent));
+    }
+
+    [Fact]
+    public void ADelegationAllowWithoutADepthIsNotInstalledAndIsReported()
+    {
+        var deployment = Summarizer("allow call", "allow publish", "allow delegate");
+
+        Assert.Contains("autonomy rule 'allow delegate' of agent 'Summarizer' is not installed: a delegation needs a depth, written 'allow delegate depth <= N'", deployment.Warnings);
+        Assert.Equal(0, deployment.Catalog.DelegateDepthFor(new PrincipalId("Summarizer")));
+    }
+
+    [Fact]
+    public void ADelegationDepthIsInstalledAsTheAgentsLimit()
+    {
+        var deployment = Summarizer("allow call", "allow publish", "allow delegate depth <= 2");
+
+        Assert.Equal(2, deployment.Catalog.DelegateDepthFor(new PrincipalId("Summarizer")));
+    }
+
+    [Fact]
+    public void ADenyDelegateIsEnforcedAndNotReported()
+    {
+        var deployment = Summarizer("allow call", "allow publish", "deny delegate");
+
+        Assert.DoesNotContain(deployment.Warnings, warning => warning.Contains("delegate", StringComparison.Ordinal));
+        Assert.Equal(AutonomyDecision.Deny, deployment.Catalog.AutonomyFor(new PrincipalId("Summarizer"), AdmissionActions.Delegate));
     }
 
     [Theory]
@@ -692,7 +720,9 @@ public class LocalWorkRunnerTests
     [InlineData("cancel", AdmissionActions.CancelExecution, VerbEnforcement.Admission)]
     [InlineData("complete", AdmissionActions.CompleteExecution, VerbEnforcement.Admission)]
     [InlineData("fail", AdmissionActions.FailExecution, VerbEnforcement.Admission)]
-    [InlineData("delegate", "coordination.delegate", VerbEnforcement.NotYet)]
+    [InlineData("delegate", "coordination.delegate", VerbEnforcement.Admission)]
+    [InlineData("delegate depth <= 1", "coordination.delegate", VerbEnforcement.Admission)]
+    [InlineData("delegate depth < 1", "coordination.delegate", VerbEnforcement.NotYet)]
     [InlineData("message Researcher", "coordination.message:Researcher", VerbEnforcement.Admission)]
     [InlineData("split depth <= 1", AdmissionActions.WorkSplit, VerbEnforcement.Admission)]
     [InlineData("split", AdmissionActions.WorkSplit, VerbEnforcement.Admission)]

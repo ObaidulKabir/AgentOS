@@ -476,7 +476,8 @@ public class CliTests
 
         Assert.Equal(0, exitCode);
         Assert.DoesNotContain("money <= 10 USD", stderr);
-        Assert.Contains("warning: budget limit 'wallTime <= deadline' is not enforced yet", stderr);
+        Assert.DoesNotContain("wallTime", stderr);
+        Assert.Contains("event 2 Timer.Set", stdout);
         Assert.DoesNotContain("run failed", stderr);
         Assert.Contains("work gather by Researcher", stdout);
         Assert.Contains("work compose by Writer", stdout);
@@ -487,8 +488,8 @@ public class CliTests
         Assert.Contains("Agent.ProfileSwitched", stdout);
         // The gate records each criterion, the judge's call and its verdict before the brief is published.
         Assert.Contains("Quality.GateDecided", stdout);
-        Assert.Contains("event 21 Execution.Completed", stdout);
-        Assert.DoesNotContain("event 22", stdout);
+        Assert.Contains("event 22 Execution.Completed", stdout);
+        Assert.DoesNotContain("event 23", stdout);
         Assert.Contains("remediation step 'escalate model' is not run yet", stderr);
         Assert.Contains("has no --profile-offering", stderr);
         Assert.Equal(ExecutionPhase.Completed, (await store.FindExecutionAsync(new ExecutionId("market-brief")))!.Phase);

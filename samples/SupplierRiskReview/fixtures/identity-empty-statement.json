@@ -1,0 +1,6 @@
+{
+  "lei": "EXAMPLE0000SUPPLIER1",
+  "facts": [
+    { "id": "i1", "statement": "", "source": "https://registry.example.test/lei-records/EXAMPLE0000SUPPLIER1" }
+  ]
+}

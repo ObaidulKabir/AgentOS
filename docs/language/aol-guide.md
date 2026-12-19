@@ -172,7 +172,7 @@ application SummarizeOnce {
 aos: run failed — The model-call budget is exhausted.
 ```
 
-The smaller cap wins when several `modelCalls` caps are written. A `modelCalls` cap that is not a plain whole number is not treated as unlimited. Money, tokens, and wall time are not charged yet.
+The smaller cap wins when several `modelCalls` caps are written. A `modelCalls` cap that is not a plain whole number is not treated as unlimited. Tokens are not charged yet.
 
 ## Run it
 
@@ -252,15 +252,13 @@ The reference application is [`samples/MarketBrief/MarketBrief.aol`](../../sampl
 dotnet run --project src/AgentOS.Cli -- run --local samples/MarketBrief/MarketBrief.aol --offering pinned-1 --input "EU payments" --recording pinned.txt --execution market-brief
 ```
 
-The wall-time limit and the quality gate that is not run are reported on the error stream. A token limit is enforced: each call reserves its request (about four characters per token) plus the offering's `maxOutputTokens` before it is sent, then settles at the tokens the provider reports, or keeps the whole reservation when usage is missing. A reservation that would pass the limit is refused. The money limit is enforced: each planned call reserves an equal share of it before the call is sent, and a call is refused when its share no longer fits. After the call, its real cost replaces the reservation when the provider connection gives a price (see [Call a real model](#call-a-real-model)); otherwise the reservation counts as the cost. A call that costs more than was left keeps its response, and the next call is refused. The per-agent `spend` rules are not enforced yet.
+`wallTime <= deadline` gives the execution 30 minutes, the default of its `deadline` input, counted from its start. A timer stored with the execution holds the deadline. When it fires, the execution fails with the reason, and an open model call is stopped. Running the program again does not give it more time. A limit can also be written directly, as in `wallTime <= 10 min`.
+
+The quality gate that is not run is reported on the error stream. A token limit is enforced: each call reserves its request (about four characters per token) plus the offering's `maxOutputTokens` before it is sent, then settles at the tokens the provider reports, or keeps the whole reservation when usage is missing. A reservation that would pass the limit is refused. The money limit is enforced: each planned call reserves an equal share of it before the call is sent, and a call is refused when its share no longer fits. After the call, its real cost replaces the reservation when the provider connection gives a price (see [Call a real model](#call-a-real-model)); otherwise the reservation counts as the cost. A call that costs more than was left keeps its response, and the next call is refused. The per-agent `spend` rules are not enforced yet.
 
 `warn at 80%` raises `Budget.ThresholdReached` once, after the work item during which money (spent plus reserved) or model calls reached that share of the limit. A reaction on it may `switch` an agent to one of its profiles, which affects work not yet started. With a pinned `--offering`, say which offering a profile uses with `--profile-offering Writer.fast=<offering id>`; without it the switch is recorded and the offering stays the same. With [`--offerings`](#let-agent-os-choose-the-model), the profile's own requirements choose instead. The REST API cannot map a profile to a pinned offering. Other reactions, other reaction commands and quality gates are reported as not run.
 
-```text
-aos: warning: budget limit 'wallTime <= deadline' is not enforced yet
-```
-
-The standard stream is the two artifacts and the fourteen events. A recording reports no cost, so both reservations count as spend and the 80% warning is reached after the second call. `compose` starts after `gather` has published, and both artifacts are the recording:
+The standard stream is the two artifacts and the fifteen events. A recording reports no cost, so both reservations count as spend and the 80% warning is reached after the second call. `compose` starts after `gather` has published, and both artifacts are the recording:
 
 ```text
 execution market-brief
@@ -271,19 +269,20 @@ work compose by Writer
 offering pinned-1
 a short summary
 event 1 Execution.Started
-event 2 Step.Started
-event 3 ModelCall.IntentRecorded
-event 4 ModelCall.Completed
-event 5 Artifact.Published
-event 6 Step.Completed
-event 7 Step.Started
-event 8 ModelCall.IntentRecorded
-event 9 ModelCall.Completed
-event 10 Artifact.Published
-event 11 Step.Completed
-event 12 Budget.ThresholdReached
-event 13 Agent.ProfileSwitched
-event 14 Execution.Completed
+event 2 Timer.Set
+event 3 Step.Started
+event 4 ModelCall.IntentRecorded
+event 5 ModelCall.Completed
+event 6 Artifact.Published
+event 7 Step.Completed
+event 8 Step.Started
+event 9 ModelCall.IntentRecorded
+event 10 ModelCall.Completed
+event 11 Artifact.Published
+event 12 Step.Completed
+event 13 Budget.ThresholdReached
+event 14 Agent.ProfileSwitched
+event 15 Execution.Completed
 ```
 
 Change `pinned.txt` to `a different summary` and run the first program again, with the same execution id:
@@ -332,6 +331,14 @@ curl -N -H "X-AgentOS-Tenant: local" -H "X-AgentOS-Principal: aos-api" http://12
 ```
 
 The start is admitted, then a background worker runs the work items under the same autonomy, policy and budget rules as `aos run`, and the stream closes after `Execution.Completed` (or `Execution.Failed` when governance refuses a work item). A start naming any other application is refused with 404 before anything is written. Sending the same start again resumes an execution that stopped before finishing, for example because a model call failed; it does nothing to a finished one. A model call gets three failed attempts in all, counted across resumes; the third fails the execution with `Execution.Failed`, naming the work item and the last failure. The input is stored when the execution is created, so a resuming start needs no input, and an input it does send is ignored.
+
+To ask why a step did what it did, name its work item:
+
+```text
+curl -H "X-AgentOS-Tenant: local" -H "X-AgentOS-Principal: aos-api" "http://127.0.0.1:5000/v1/executions/demo0002/explanation?workItem=summarize"
+```
+
+The answer lists the artifact versions the step read, the offering it ran on and why, each command about the step with the admission stage and rule that decided it, its tool calls, and its gate results with their evidence. It comes only from what the execution recorded, and needs the same `execution.read` grant as the other reads. It never holds prompt, answer or tool text: evidence that quotes a draft gives the position in the draft instead, and a judge's written rationale is marked as withheld. A tool name is left out when the model asked for something that is not a name.
 
 ### Callers and tokens
 
@@ -603,7 +610,7 @@ application MarketBrief {
 
 An application collects the inputs a run receives, optional outputs and config, one budget, collaboration spaces, objectives, policies, and reactions.
 
-A budget limit uses `<=` or `>=`. `warn at 80%` is a threshold, not a limit. `80%` is a percentage quantity. Other quantity units are `USD`, `EUR`, `GBP`, `tokens`, `min`, `sec`, `hour`, `hours`, `day`, `days`, and `ms`. The local run enforces `modelCalls <= n` for a whole number `n`. Each work item reserves one call. Money, tokens, and wall time are not charged, and `warn at` does not emit an event.
+A budget limit uses `<=` or `>=`. `warn at 80%` is a threshold, not a limit. `80%` is a percentage quantity. Other quantity units are `USD`, `EUR`, `GBP`, `tokens`, `min`, `sec`, `hour`, `hours`, `day`, `days`, and `ms`. The local run enforces `modelCalls <= n` for a whole number `n`. Each work item reserves one call. `wallTime` takes a duration, or an input whose default is one, and fails the execution when that time has passed since its start. Token limits are not enforced yet.
 
 A space lists its members. The pattern name, such as `directed`, is recorded.
 

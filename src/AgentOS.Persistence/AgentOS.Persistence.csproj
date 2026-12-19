@@ -66,11 +66,17 @@
     <EmbeddedResource Include="..\..\db\migrations\0019_access_registry.sql">
       <LogicalName>AgentOS.Persistence.0019_access_registry.sql</LogicalName>
     </EmbeddedResource>
-    <EmbeddedResource Include="..\..\db\migrations\0020_idempotency_execution_id.sql">
-      <LogicalName>AgentOS.Persistence.0020_idempotency_execution_id.sql</LogicalName>
+    <EmbeddedResource Include="..\..\db\migrations\0020_timers.sql">
+      <LogicalName>AgentOS.Persistence.0020_timers.sql</LogicalName>
     </EmbeddedResource>
-    <EmbeddedResource Include="..\..\db\migrations\0021_model_call_tokens.sql">
-      <LogicalName>AgentOS.Persistence.0021_model_call_tokens.sql</LogicalName>
+    <EmbeddedResource Include="..\..\db\migrations\0021_delegations.sql">
+      <LogicalName>AgentOS.Persistence.0021_delegations.sql</LogicalName>
+    </EmbeddedResource>
+    <EmbeddedResource Include="..\..\db\migrations\0022_idempotency_execution_id.sql">
+      <LogicalName>AgentOS.Persistence.0022_idempotency_execution_id.sql</LogicalName>
+    </EmbeddedResource>
+    <EmbeddedResource Include="..\..\db\migrations\0023_model_call_tokens.sql">
+      <LogicalName>AgentOS.Persistence.0023_model_call_tokens.sql</LogicalName>
     </EmbeddedResource>
   </ItemGroup>
 

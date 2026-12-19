@@ -41,25 +41,29 @@ public sealed class ModelNeeds
         return new ModelNeeds(agents, gates);
     }
 
-    /// <summary>Chooses an offering for one work item. A profile's requirement replaces the agent's of the same name.</summary>
-    public ModelAllocation Choose(OfferingCatalog catalog, string workItemName, string agentName, string? profileName)
+    /// <summary>Chooses an offering for one work item by the requirements of its agent and its gates.</summary>
+    public ModelAllocation Choose(OfferingCatalog catalog, string workItemName, string agentName, string? profileName) =>
+        ModelSelector.Select(catalog, RequirementsOf(agentName, profileName), _gates.GetValueOrDefault(workItemName) ?? []);
+
+    /// <summary>What an agent requires of a model under a profile. A profile's requirement replaces the agent's of the same name.</summary>
+    public IReadOnlyList<ModelNeed> RequirementsOf(string agentName, string? profileName)
     {
         _agents.TryGetValue(agentName, out var agent);
         var profile = agent?.Profiles.FirstOrDefault(candidate => candidate.Name == profileName);
         var changed = Needs(profile?.ModelRequirements ?? []);
-        var needs = Needs(agent?.ModelRequirements ?? [])
+        return Needs(agent?.ModelRequirements ?? [])
             .Where(need => changed.All(other => other.Name != need.Name))
             .Concat(changed)
             .ToList();
-        return ModelSelector.Select(catalog, needs, _gates.GetValueOrDefault(workItemName) ?? []);
     }
 
-    /// <summary>The allocation as recorded in its event.</summary>
-    public static string Describe(ModelAllocation allocation) => JsonSerializer.Serialize(
+    /// <summary>The allocation as recorded in its event, with the requirements it was chosen by.</summary>
+    public static string Describe(ModelAllocation allocation, IReadOnlyList<ModelNeed> requirements) => JsonSerializer.Serialize(
         new
         {
             allocation.CatalogVersion,
             allocation.Objective,
+            Requirements = requirements.Select(need => (need.Required ? "require " : "prefer ") + need.Name + (need.Comparison is null ? "" : " " + need.Comparison)),
             allocation.Candidates,
             allocation.Excluded,
             allocation.EvaluatorPlan,

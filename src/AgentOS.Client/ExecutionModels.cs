@@ -1,0 +1,88 @@
+using System.Text.Json;
+using System.Text.Json.Serialization;
+
+namespace AgentOS.Client;
+
+/// <summary>
+/// A request to start one execution. Its identity is fixed when it is created, so sending the same request again, after a
+/// timeout for example, returns the same execution and never starts a second one.
+/// </summary>
+public sealed class StartRequest
+{
+    /// <param name="applicationName">The deployed application to start.</param>
+    /// <param name="input">The application's input text.</param>
+    /// <param name="executionId">The new execution's id; a random one when omitted.</param>
+    /// <param name="idempotencyKey">
+    /// The key that makes a repeat safe; derived from the execution id when omitted. A key given here needs an
+    /// <paramref name="executionId"/> too: the server remembers the key's decision, not which execution it was for, so a
+    /// repeat must name the same one.
+    /// </param>
+    /// <param name="correlationId">Ties the execution to the caller's own work; the execution id when omitted.</param>
+    public StartRequest(string applicationName, string input = "", string? executionId = null, string? idempotencyKey = null, string? correlationId = null)
+    {
+        ArgumentException.ThrowIfNullOrWhiteSpace(applicationName);
+        ArgumentNullException.ThrowIfNull(input);
+        if (idempotencyKey is not null && string.IsNullOrWhiteSpace(executionId))
+        {
+            throw new ArgumentException("An idempotency key needs an execution id, so that a repeat names the same execution.", nameof(idempotencyKey));
+        }
+
+        ApplicationName = applicationName;
+        Input = input;
+        ExecutionId = string.IsNullOrWhiteSpace(executionId) ? "exec-" + Guid.NewGuid().ToString("n") : executionId;
+        IdempotencyKey = idempotencyKey ?? "start:" + ExecutionId;
+        CorrelationId = correlationId ?? ExecutionId;
+    }
+
+    public string ApplicationName { get; }
+
+    public string Input { get; }
+
+    public string ExecutionId { get; }
+
+    public string IdempotencyKey { get; }
+
+    public string CorrelationId { get; }
+}
+
+/// <summary>An execution as the server last recorded it.</summary>
+public sealed record Execution(string Id, string Tenant, string ApplicationName, string Phase, long Revision, string Input)
+{
+    [JsonIgnore]
+    public bool HasEnded => Phase != "Running";
+
+    [JsonIgnore]
+    public bool Succeeded => Phase == "Completed";
+}
+
+/// <summary>One admission stage a command passed through, and what it decided.</summary>
+public sealed record AdmissionStageResult(string Stage, string Rule, string Outcome);
+
+/// <summary>An admitted start. <see cref="Duplicate"/> means an earlier request had already started this execution.</summary>
+public sealed record StartResult(Execution Execution, bool Duplicate, string DecidingStage, string Rule, IReadOnlyList<AdmissionStageResult> Trace);
+
+/// <summary>One recorded event of an execution. <see cref="Sequence"/> orders it and is the position to resume after.</summary>
+public sealed record ExecutionEvent(
+    string Id,
+    string Type,
+    long Sequence,
+    DateTimeOffset OccurredAt,
+    string Actor,
+    string Origin,
+    string CorrelationId,
+    string? CausationId,
+    JsonElement Payload)
+{
+    /// <summary>Whether this event ended the execution.</summary>
+    [JsonIgnore]
+    public bool EndsExecution => Type is "Execution.Completed" or "Execution.Failed" or "Execution.Cancelled";
+}
+
+/// <summary>
+/// How an execution ended. <see cref="EndEvent"/> is the event that ended it, whose payload holds the reason of a failure;
+/// it is null when the caller asked to follow from that event or later.
+/// </summary>
+public sealed record ExecutionOutcome(Execution Execution, ExecutionEvent? EndEvent)
+{
+    public bool Succeeded => Execution.Succeeded;
+}

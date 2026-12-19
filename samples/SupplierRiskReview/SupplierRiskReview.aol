@@ -1,0 +1,164 @@
+/// Three agents review a supplier's risk from a public company registry. Two of them read the registry at the same time,
+/// one for the supplier's identity and one for who owns it; a third rates the risk from both. It differs from Market Brief
+/// in structure: no space, no reactions, two readers feeding one writer, and a gate that checks sections instead of citations.
+module acme.procurement.supplier
+
+import std.tools.registry.LegalEntity
+import std.tools.registry.UltimateParent
+
+type Fact {
+  id: Text where size(id) >= 1
+  statement: Text where size(statement) >= 1
+  source: Url
+}
+
+artifact IdentityFindings {
+  lei: Text where size(lei) == 20
+  facts: List<Fact> where size(facts) in 1..20
+}
+
+artifact OwnershipFindings {
+  lei: Text where size(lei) == 20
+  facts: List<Fact> where size(facts) in 1..20
+}
+
+artifact RiskReview {
+  identity: Text
+  ownership: Text
+  rating: Text
+  recommendation: Text
+}
+
+capability ConfirmIdentity(lei: Text) -> IdentityFindings {
+  effects read.external
+}
+
+capability TraceOwnership(lei: Text) -> OwnershipFindings {
+  effects read.external
+}
+
+capability RateRisk(identity: IdentityFindings, ownership: OwnershipFindings) -> RiskReview {
+  effects none
+}
+
+agent IdentityAnalyst {
+  role """
+    You confirm who a supplier is. You are given its legal entity identifier (LEI), 20 characters.
+    Look it up once with the LegalEntity tool. Report its legal name, its status, its jurisdiction
+    and when its registration was last renewed. Number each fact [i1], [i2] and so on.
+    Report only what the registry says. If it has no record, say so as a fact.
+    """
+  provides ConfirmIdentity
+  uses LegalEntity
+
+  model {
+    require toolUse
+    prefer lowerCost
+  }
+
+  autonomy {
+    allow call
+    allow publish
+    allow tools
+  }
+}
+
+agent OwnershipAnalyst {
+  role """
+    You find out who owns a supplier. You are given its legal entity identifier (LEI), 20 characters.
+    Look up its ultimate parent once with the UltimateParent tool. Report the parent's legal name,
+    its status and its jurisdiction. Number each fact [o1], [o2] and so on.
+    Status 404 means the registry reports no ultimate parent: say so as a fact, never guess an owner.
+    """
+  provides TraceOwnership
+  uses UltimateParent
+
+  model {
+    require toolUse
+    prefer lowerCost
+  }
+
+  autonomy {
+    allow call
+    allow publish
+    allow tools
+  }
+}
+
+agent RiskReviewer {
+  role """
+    You rate the risk of buying from a supplier, from its identity and ownership findings only.
+    Write four short sections with these headings: Identity, Ownership, Risk rating, Recommendation.
+    Rate the risk Low, Medium or High and say which findings led to it, by their ids, such as [i1] or [o1].
+    State what the findings do not show.
+    """
+  provides RateRisk
+
+  model {
+    require contextWindow >= 32k tokens
+  }
+
+  autonomy {
+    allow call
+    allow publish
+    deny tools
+  }
+}
+
+evaluator RequiredSections(subject: RiskReview) -> Score
+  implemented by dotnet "Acme.Procurement.Quality.RequiredSectionsEvaluator"
+  effects none
+
+evaluator Grounding(subject: RiskReview, identity: IdentityFindings, ownership: OwnershipFindings) -> Score
+  judged by model {
+    rubric = """
+      Score from 0 to 1 how well the rating and every statement in the review
+      follow from the identity and ownership findings.
+      A rating that ignores an adverse finding scores below 0.5.
+      """
+    model { require tier >= advanced }
+  }
+
+evaluator Brevity(subject: RiskReview) -> Score
+  implemented by dotnet "Acme.Procurement.Quality.BrevityEvaluator"
+  effects none
+
+contract RiskReviewAcceptance(identity: IdentityFindings, ownership: OwnershipFindings) for RiskReview {
+  require RequiredSections(subject) == 1.0
+  require Grounding(subject, identity, ownership) >= 0.75
+    independent by modelFamily
+  advise Brevity(subject) >= 1.0
+
+  remediate {
+    revise max 1
+    fail
+  }
+}
+
+application SupplierRiskReview {
+  input lei: Text
+
+  budget {
+    money <= 4 USD
+    modelCalls <= 12
+  }
+
+  objective ReviewSupplier achievement {
+    work identify = ConfirmIdentity(lei) by IdentityAnalyst
+    work trace = TraceOwnership(lei) by OwnershipAnalyst
+    work rate = RateRisk(identify.output, trace.output) by RiskReviewer
+      accept RiskReviewAcceptance(identify.output, trace.output)
+    outcome review = rate.output
+  }
+}
+
+test "complete identity findings satisfy the refinements" {
+  given findings = fixture("fixtures/identity-ok.json")
+  expect size(findings.lei) == 20
+  expect size(findings.facts) in 1..20
+}
+
+test "a fact without a statement is caught" {
+  given findings = fixture("fixtures/identity-empty-statement.json")
+  expect !findings.facts.all(f, size(f.statement) >= 1)
+}

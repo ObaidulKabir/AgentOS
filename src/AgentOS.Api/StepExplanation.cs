@@ -1,0 +1,269 @@
+using System.Text.Json;
+using System.Text.RegularExpressions;
+using AgentOS.Abstractions;
+using AgentOS.Kernel.Admission;
+using AgentOS.Kernel.State;
+
+namespace AgentOS.Api;
+
+/// <summary>
+/// Why one step did what it did (Runtime §14). Everything comes from what the execution recorded, never from the application
+/// deployed now, so a later deployment does not change the answer. It has no times, so a resumed execution explains itself
+/// exactly as one that was not interrupted; the event at each <c>sequence</c> has them.
+/// </summary>
+/// <param name="Agent">The agent the step runs for; null when the step has not begun or was recorded without one.</param>
+/// <param name="Outcome">Null while the step is open.</param>
+/// <param name="SplitFrom">The work item this one was split off from, if any.</param>
+/// <param name="Read">The artifact versions the step pinned when it began.</param>
+public sealed record StepExplanation(
+    string ExecutionId,
+    long Revision,
+    string WorkItem,
+    string? Agent,
+    string? Outcome,
+    string? SplitFrom,
+    IReadOnlyList<ArtifactVersion> Read,
+    OfferingChoice? Offering,
+    IReadOnlyList<ModelCallSummary> ModelCalls,
+    IReadOnlyList<ToolCallSummary> ToolCalls,
+    IReadOnlyList<CommandDecision> Commands,
+    IReadOnlyList<GateResult> Gates,
+    IReadOnlyList<ArtifactVersion> Published);
+
+public sealed record ArtifactVersion(string WorkItem, int Version, string ContentHash);
+
+/// <summary>The offering of the step's latest model call, or the one allocated when it has made none.</summary>
+/// <param name="ChosenBy"><c>selection</c> when the runtime chose it by requirements, <c>pinned</c> when the host named it.</param>
+/// <param name="Reason">For a selection, the record made when it was chosen: requirements, candidates and why others were excluded.</param>
+public sealed record OfferingChoice(string? Id, string ChosenBy, string? Profile, JsonElement? Reason);
+
+/// <param name="Read">The artifact versions this call read.</param>
+/// <param name="Messages">The space messages this call read, by sequence number.</param>
+public sealed record ModelCallSummary(
+    int Turn, string Offering, bool Answered, int FailedAttempts, decimal? ReservedUsd, decimal? ActualUsd,
+    IReadOnlyList<ArtifactVersion> Read, IReadOnlyList<MessageRead> Messages);
+
+public sealed record MessageRead(string Space, int Sequence, string? Sender);
+
+/// <param name="Tool">Null when the model asked for something that is not a tool's name, because that is its own text.</param>
+public sealed record ToolCallSummary(string? Tool, string EffectClass, int? Status);
+
+/// <summary>One command about the step and the kernel's decision on it.</summary>
+/// <param name="Sequence">Its event in the execution's log; null for one refused before the execution was read.</param>
+public sealed record CommandDecision(long? Sequence, string Command, string Issuer, string Origin, bool Admitted, string DecidingStage, string Rule);
+
+/// <param name="Outcome">Null when the gate has not decided on this draft.</param>
+public sealed record GateResult(int Draft, string? Contract, string? Outcome, IReadOnlyList<string> NotPassed, IReadOnlyList<CriterionResult> Criteria);
+
+/// <param name="Rationale">Null when a model wrote it; <paramref name="RationaleWithheld"/> is then true.</param>
+public sealed record CriterionResult(
+    string Criterion, string Outcome, bool Mandatory, decimal? Score, decimal? Confidence, string? Rationale, bool RationaleWithheld,
+    IReadOnlyList<EvidenceItem> Evidence, IReadOnlyList<ModelCallSummary> Evaluations);
+
+/// <summary>
+/// One piece of evidence. Evidence that quotes the draft has no <see cref="Text"/>: <see cref="DraftStart"/> and
+/// <see cref="Length"/> say which characters of the draft it is about.
+/// </summary>
+public sealed record EvidenceItem(string? Text, string? Kind, int? DraftStart, int? Length);
+
+/// <summary>
+/// Builds a <see cref="StepExplanation"/>. Prompt, answer and tool text are left out (the caller may read those as events):
+/// text is shown only where the runtime is known to have written it, so anything new is withheld until it is added here.
+/// </summary>
+public static partial class StepExplainer
+{
+    private static readonly IReadOnlyDictionary<string, string> CommandOf = new Dictionary<string, string>(StringComparer.Ordinal)
+    {
+        [EventTypes.ArtifactPublished] = CommandTypes.PublishArtifact,
+        [EventTypes.ModelCallIntentRecorded] = CommandTypes.BeginModelCall,
+        [EventTypes.ModelCallCompleted] = CommandTypes.CompleteModelCall,
+        [EventTypes.ModelCallFailed] = CommandTypes.RecordModelCallFailure,
+        [EventTypes.StepStarted] = CommandTypes.BeginStep,
+        [EventTypes.StepCompleted] = CommandTypes.CompleteStep,
+        [EventTypes.AllocationMade] = CommandTypes.Allocate,
+        [EventTypes.AllocationInfeasible] = CommandTypes.Allocate,
+        [EventTypes.CapabilityInvocationRecorded] = CommandTypes.InvokeCapability,
+        [EventTypes.CapabilityInvocationCompleted] = CommandTypes.CompleteCapabilityInvocation,
+        [EventTypes.SpaceInteractionPosted] = CommandTypes.PostInteraction,
+        [EventTypes.QualityVerdictRecorded] = CommandTypes.RecordQualityVerdict,
+        [EventTypes.GateDecided] = CommandTypes.RecordGateVerdict,
+        [EventTypes.ArtifactIntegrityFailed] = CommandTypes.RecordArtifactIntegrityFailure,
+        [EventTypes.WorkItemSplit] = CommandTypes.ProposeSplit,
+        [EventTypes.DelegationProposed] = CommandTypes.Delegate,
+        [EventTypes.DelegationAccepted] = CommandTypes.AcceptDelegation,
+        [EventTypes.ToolAnswerRecorded] = CommandTypes.RecordToolAnswer,
+        [EventTypes.ExecutionFailed] = CommandTypes.FailExecution,
+    };
+
+    [GeneratedRegex("^[A-Za-z_][A-Za-z0-9_]{0,63}$")]
+    private static partial Regex ToolName();
+
+    /// <summary>Evidence the built-in evaluators write themselves, from ids, counts and the deployment's own terms.</summary>
+    [GeneratedRegex(@"^(Valid finding ids: (none|c\d+(, c\d+)*…?)|Length \d+ of at most \d+|Missing: .*)$", RegexOptions.Singleline)]
+    private static partial Regex RuntimeEvidence();
+
+    /// <param name="tenantRejections">Rejections of the execution's tenant that are not in the execution's own log.</param>
+    /// <returns>Null when the execution recorded nothing about <paramref name="workItem"/>.</returns>
+    public static StepExplanation? Explain(
+        ExecutionState state, IReadOnlyList<EventEnvelope> events, IReadOnlyList<EventEnvelope> tenantRejections, string workItem)
+    {
+        ArgumentNullException.ThrowIfNull(state);
+        ArgumentNullException.ThrowIfNull(events);
+        ArgumentNullException.ThrowIfNull(tenantRejections);
+        ArgumentException.ThrowIfNullOrWhiteSpace(workItem);
+
+        // Events committed after the state was read are left for the next call, so one answer describes one revision.
+        var about = events.Where(item => item.Sequence <= state.Revision).Where(item => IsAbout(item, state.Id, workItem)).ToArray();
+        var split = state.SplitItems?.FirstOrDefault(item => item.WorkItemName == workItem);
+        if (about.Length == 0 && split is null)
+        {
+            return null;
+        }
+
+        var step = state.Steps.FirstOrDefault(journal => journal.WorkItemName == workItem);
+        var agent = step?.Agent ?? split?.Agent;
+        var decisions = about.Select(item => Decision(item, item.Sequence))
+            .Concat(tenantRejections
+                .Where(item => item.ExecutionId == state.Id && agent is not null && item.Actor.Id.Value == agent && IsAbout(item, state.Id, workItem))
+                .Select(item => Decision(item, null)))
+            .ToArray();
+
+        return new StepExplanation(
+            state.Id.Value,
+            state.Revision,
+            workItem,
+            agent,
+            step?.Outcome,
+            split?.Parent,
+            Versions(step?.Inputs),
+            Offering(state, about, workItem),
+            Calls(state, workItem),
+            (state.CapabilityCalls ?? []).Where(call => call.WorkItemName == workItem)
+                .Select(call => new ToolCallSummary(ToolName().IsMatch(call.Capability) ? call.Capability : null, call.EffectClass, call.Status)).ToArray(),
+            decisions,
+            Gates(state, workItem),
+            state.Artifacts.Where(artifact => artifact.WorkItemName == workItem)
+                .Select(artifact => new ArtifactVersion(artifact.WorkItemName, artifact.Version, artifact.ContentHash)).ToArray());
+    }
+
+    /// <summary>
+    /// Whether an event is about a work item: its payload names the item, or a model evaluation of its gate. A rejection's
+    /// payload names only its command, whose id the runtime ends with the execution and the work item.
+    /// </summary>
+    private static bool IsAbout(EventEnvelope item, ExecutionId execution, string workItem)
+    {
+        using var payload = JsonDocument.Parse(item.PayloadJson);
+        var named = Text(payload.RootElement, "workItemName") ?? Text(payload.RootElement, "parent");
+        return named is not null
+            ? named == workItem || named.StartsWith(workItem + "#gate:", StringComparison.Ordinal)
+            : item.CausationId.EndsWith("-" + execution.Value + "-" + workItem, StringComparison.Ordinal)
+                || (item.CausationId.StartsWith("allocate-" + workItem + "-", StringComparison.Ordinal)
+                    && item.CausationId.EndsWith("-execution-" + execution.Value, StringComparison.Ordinal));
+    }
+
+    private static CommandDecision Decision(EventEnvelope item, long? sequence)
+    {
+        if (item.Type != EventTypes.CommandRejected)
+        {
+            // An event is written only by a command that every stage let through (ADR-0003).
+            return new CommandDecision(sequence, CommandOf.GetValueOrDefault(item.Type, item.Type), item.Actor.Id.Value, item.Actor.Origin.ToString(),
+                true, nameof(AdmissionStage.Apply), "applied");
+        }
+
+        using var payload = JsonDocument.Parse(item.PayloadJson);
+        return new CommandDecision(sequence, Text(payload.RootElement, "commandType") ?? item.Type, item.Actor.Id.Value, item.Actor.Origin.ToString(),
+            false, Text(payload.RootElement, "stage") ?? "", Text(payload.RootElement, "rule") ?? "");
+    }
+
+    private static OfferingChoice? Offering(ExecutionState state, IReadOnlyList<EventEnvelope> about, string workItem)
+    {
+        var used = state.ModelCallOf(workItem)?.OfferingId;
+        foreach (var item in about.Reverse().Where(item => item.Type is EventTypes.AllocationMade or EventTypes.AllocationInfeasible))
+        {
+            using var payload = JsonDocument.Parse(item.PayloadJson);
+            var chosen = Text(payload.RootElement, "offeringId");
+            if (used is null || chosen == used)
+            {
+                return new OfferingChoice(chosen, "selection", Text(payload.RootElement, "profile"), Record(Text(payload.RootElement, "record")));
+            }
+        }
+
+        return used is null ? null : new OfferingChoice(used, "pinned", null, null);
+    }
+
+    private static JsonElement? Record(string? json)
+    {
+        try
+        {
+            return json is null ? null : JsonSerializer.Deserialize<JsonElement>(json);
+        }
+        catch (JsonException)
+        {
+            return null;
+        }
+    }
+
+    private static ModelCallSummary[] Calls(ExecutionState state, string journalName) =>
+        state.ModelCalls.Where(call => call.WorkItemName == journalName).OrderBy(call => call.Turn)
+            .Select(call => new ModelCallSummary(
+                call.Turn, call.OfferingId, call.Content is not null, call.FailedAttempts, call.ReservedUsd, call.ActualUsd, Versions(call.Inputs),
+                (call.Reads ?? []).Select(read => new MessageRead(read.Space, read.Sequence,
+                    state.Interactions?.FirstOrDefault(message => message.Space == read.Space && message.Sequence == read.Sequence)?.Sender)).ToArray()))
+            .ToArray();
+
+    private static GateResult[] Gates(ExecutionState state, string workItem)
+    {
+        var verdicts = (state.Verdicts ?? []).Where(verdict => verdict.WorkItemName == workItem).ToArray();
+        var decided = (state.GateVerdicts ?? []).Where(gate => gate.WorkItemName == workItem).ToDictionary(gate => gate.Draft);
+        return verdicts.Select(verdict => verdict.Draft).Concat(decided.Keys).Distinct().Order()
+            .Select(draft =>
+            {
+                var gate = decided.GetValueOrDefault(draft);
+                var text = state.ModelCalls.FirstOrDefault(call => call.WorkItemName == workItem && call.Turn == draft)?.Content ?? "";
+                return new GateResult(draft, gate?.Contract, gate?.Outcome, gate?.NotPassed ?? [],
+                    verdicts.Where(verdict => verdict.Draft == draft).Select(verdict => Criterion(state, verdict, text)).ToArray());
+            })
+            .ToArray();
+    }
+
+    private static CriterionResult Criterion(ExecutionState state, QualityVerdict verdict, string draft)
+    {
+        var evaluations = Calls(state, $"{verdict.WorkItemName}#gate:{verdict.Criterion}:{verdict.Draft}");
+        // Once a model has judged the criterion, its rationale may be that model's answer.
+        var withheld = evaluations.Length > 0 && !string.IsNullOrEmpty(verdict.Rationale);
+        return new CriterionResult(
+            verdict.Criterion, verdict.Outcome, verdict.Mandatory, verdict.Score, verdict.Confidence,
+            withheld ? null : verdict.Rationale, withheld, verdict.Evidence.Select(item => Evidence(item, draft)).ToArray(), evaluations);
+    }
+
+    private static EvidenceItem Evidence(string item, string draft)
+    {
+        if (RuntimeEvidence().IsMatch(item))
+        {
+            return new EvidenceItem(item, null, null, null);
+        }
+
+        const string Uncited = "Uncited: ";
+        if (!item.StartsWith(Uncited, StringComparison.Ordinal))
+        {
+            return new EvidenceItem(null, null, null, null);
+        }
+
+        // Long evidence is cut and ends with an ellipsis, so only what is before it is looked for.
+        var quoted = item[Uncited.Length..];
+        var start = draft.IndexOf(quoted, StringComparison.Ordinal);
+        if (start < 0 && quoted.EndsWith('…'))
+        {
+            quoted = quoted[..^1];
+            start = draft.IndexOf(quoted, StringComparison.Ordinal);
+        }
+
+        return start < 0 ? new EvidenceItem(null, "Uncited", null, null) : new EvidenceItem(null, "Uncited", start, quoted.Length);
+    }
+
+    private static ArtifactVersion[] Versions(IReadOnlyList<ArtifactReference>? references) =>
+        (references ?? []).Select(reference => new ArtifactVersion(reference.WorkItemName, reference.Version, reference.ContentHash)).ToArray();
+
+    private static string? Text(JsonElement payload, string name) =>
+        payload.ValueKind == JsonValueKind.Object && payload.TryGetProperty(name, out var value) && value.ValueKind == JsonValueKind.String ? value.GetString() : null;
+}

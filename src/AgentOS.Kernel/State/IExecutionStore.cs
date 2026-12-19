@@ -26,6 +26,21 @@ public interface IExecutionStore
 }
 
 /// <summary>
+/// The port a timer service finds due timers through (ADR-0017). It only reads: a timer fires by an admitted
+/// <see cref="CommandTypes.FireTimer"/>, which checks it again.
+/// </summary>
+public interface ITimerStore
+{
+    /// <summary>
+    /// Timers still set on running executions of one application in one tenant that are due at <paramref name="now"/>, earliest first.
+    /// </summary>
+    Task<IReadOnlyList<DueTimer>> DueTimersAsync(
+        TenantId tenant, string applicationName, DateTimeOffset now, int limit, CancellationToken cancellationToken = default);
+}
+
+public sealed record DueTimer(ExecutionId ExecutionId, DurableTimer Timer);
+
+/// <summary>
 /// Remembered outcome of a command. A later command with the same tenant and key returns this
 /// instead of taking effect again (Domain Model §12.4). <see cref="ExecutionId"/> is the execution
 /// the original command named, so a replay that names another id still returns that execution
@@ -154,6 +169,25 @@ public sealed record ProposeSplitCommit(
     long ExpectedRevision,
     IReadOnlyList<SplitWorkItem> Items) : CommitRequest(Tenant, ExecutionId, Idempotency, Event);
 
+/// <summary>Records a proposed delegation (ADR-0051, rule 5): the link is journaled, and the work item stays with its delegator until acceptance.</summary>
+public sealed record DelegateCommit(
+    TenantId Tenant,
+    ExecutionId ExecutionId,
+    IdempotencyRecord Idempotency,
+    PendingEvent Event,
+    long ExpectedRevision,
+    DelegationLink Link) : CommitRequest(Tenant, ExecutionId, Idempotency, Event);
+
+/// <summary>Records an acceptance (ADR-0051, rule 5): the proposed link takes effect and the open step passes to the delegatee.</summary>
+public sealed record AcceptDelegationCommit(
+    TenantId Tenant,
+    ExecutionId ExecutionId,
+    IdempotencyRecord Idempotency,
+    PendingEvent Event,
+    long ExpectedRevision,
+    string WorkItemName,
+    string Delegatee) : CommitRequest(Tenant, ExecutionId, Idempotency, Event);
+
 /// <summary>Records a failed integrity read (ADR-0041). Only the event is appended; the revision advances and nothing else changes.</summary>
 public sealed record RecordArtifactIntegrityFailureCommit(
     TenantId Tenant,
@@ -203,6 +237,30 @@ public sealed record PublishArtifactCommit(
     PendingEvent Event,
     long ExpectedRevision,
     PublishedArtifact Artifact) : CommitRequest(Tenant, ExecutionId, Idempotency, Event);
+
+public sealed record SetTimerCommit(
+    TenantId Tenant,
+    ExecutionId ExecutionId,
+    IdempotencyRecord Idempotency,
+    PendingEvent Event,
+    long ExpectedRevision,
+    DurableTimer Timer) : CommitRequest(Tenant, ExecutionId, Idempotency, Event);
+
+/// <summary>
+/// Moves a set timer to <paramref name="Status"/>. <paramref name="Ending"/> is what firing it does to the execution, if anything:
+/// its event takes the next sequence number in the same commit, so a fired deadline and its failed execution are never apart.
+/// </summary>
+public sealed record EndTimerCommit(
+    TenantId Tenant,
+    ExecutionId ExecutionId,
+    IdempotencyRecord Idempotency,
+    PendingEvent Event,
+    long ExpectedRevision,
+    string TimerName,
+    TimerStatus Status,
+    ExecutionEnding? Ending = null) : CommitRequest(Tenant, ExecutionId, Idempotency, Event);
+
+public sealed record ExecutionEnding(ExecutionPhase Phase, PendingEvent Event);
 
 public sealed record ApplyTransitionCommit(
     TenantId Tenant,

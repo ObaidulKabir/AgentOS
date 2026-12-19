@@ -46,6 +46,8 @@ jobs:
           repository: ObaidulKabir/DevWeave
           ref: ${{ env.DEVWEAVE_REF }}
           path: DevWeave
+          # Read access to the private DevWeave repository. The default token cannot read another repository.
+          token: ${{ secrets.DEVWEAVE_READ_TOKEN }}
 
       - uses: actions/setup-dotnet@v4
         with:

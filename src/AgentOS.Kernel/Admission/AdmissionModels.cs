@@ -212,6 +212,10 @@ public static class AdmissionActions
     public const string RecordStep = "step.record";
     public const string CompleteExecution = "execution.complete";
     public const string FailExecution = "execution.fail";
+
+    /// <summary>Setting and cancelling durable timers (ADR-0050).</summary>
+    public const string SetTimer = "timer.set";
+    public const string FireTimer = "timer.fire";
     public const string RecordBudget = "budget.record";
     public const string SwitchProfile = "agent.switch-profile";
     public const string Allocate = "resource.allocate";
@@ -219,6 +223,9 @@ public static class AdmissionActions
     public const string DefineSpace = "space.define";
     /// <summary>Splitting an agent's own work item (ADR-0037, ADR-0043).</summary>
     public const string WorkSplit = "work.split";
+
+    /// <summary>Delegating an open work item to another agent in a shared space (ADR-0051). Accepting one is checked under the same key.</summary>
+    public const string Delegate = "coordination.delegate";
     /// <summary>Recording criterion results and gate verdicts: the quality engine's own action (ADR-0044).</summary>
     public const string QualityVerdict = "quality.verdict";
     /// <summary>The bare action for posting an interaction: a grant to post at all (ADR-0042).</summary>
@@ -295,11 +302,52 @@ public sealed class AdmissionCatalog
     /// The deepest level an agent's splits may reach (ADR-0043 decision 4): 0 unless its autonomy allows <c>work.split</c>.
     /// When several allow rules carry a depth, the smallest wins (ADR-0005). An allow with no depth allows nothing.
     /// </summary>
-    public int SplitDepthFor(PrincipalId agent) =>
-        AutonomyFor(agent, AdmissionActions.WorkSplit) != AutonomyDecision.Allow
+    public int SplitDepthFor(PrincipalId agent) => DepthFor(agent, AdmissionActions.WorkSplit);
+
+    /// <summary>
+    /// The deepest delegation chain an agent may start (ADR-0051, rule 4): 0 unless its autonomy allows <c>coordination.delegate</c>.
+    /// When several allow rules carry a depth, the smallest wins, as for splits.
+    /// </summary>
+    public int DelegateDepthFor(PrincipalId agent) => DepthFor(agent, AdmissionActions.Delegate);
+
+    private int DepthFor(PrincipalId agent, string actionKey) =>
+        AutonomyFor(agent, actionKey) != AutonomyDecision.Allow
             ? 0
-            : _autonomy.Where(rule => rule.Agent == agent && rule.ActionKey == AdmissionActions.WorkSplit && rule.Verdict == AutonomyVerdict.Allow)
+            : _autonomy.Where(rule => rule.Agent == agent && rule.ActionKey == actionKey && rule.Verdict == AutonomyVerdict.Allow)
                 .Select(rule => rule.Limit ?? 0).DefaultIfEmpty(0).Min();
+
+    /// <summary>
+    /// Whether <paramref name="delegatee"/> would hold authority over the work that <paramref name="delegator"/> lacks (ADR-0051, rule 3;
+    /// ADR-0005). Each grant of the delegatee in force now must be covered by a grant of the delegator. Each action the delegatee is
+    /// allowed must be allowed to the delegator, and the delegatee's depth for it must not exceed the delegator's. A delegatee with an
+    /// allow and no depth, where the delegator has one, counts as wider.
+    /// </summary>
+    public bool WidensAuthority(TenantId tenant, PrincipalId delegator, PrincipalId delegatee, DateTimeOffset now)
+    {
+        var delegatorGrants = _grants.Concat(_access?.GrantsOf(tenant, delegator) ?? [])
+            .Where(grant => grant.Tenant == tenant && grant.Principal == delegator)
+            .ToArray();
+        var grantWidens = _grants.Concat(_access?.GrantsOf(tenant, delegatee) ?? [])
+            .Where(grant => grant.Tenant == tenant && grant.Principal == delegatee && (grant.Expires is null || now < grant.Expires))
+            .Any(grant => !delegatorGrants.Any(own => own.Action == grant.Action && own.Permits([grant.Resource], now)));
+        if (grantWidens)
+        {
+            return true;
+        }
+
+        return _autonomy
+            .Where(rule => rule.Agent == delegatee && rule.Verdict == AutonomyVerdict.Allow)
+            .Select(rule => rule.ActionKey)
+            .Distinct()
+            .Any(key => AutonomyFor(delegator, key) != AutonomyDecision.Allow
+                || (SmallestLimit(delegator, key) is { } bound && (SmallestLimit(delegatee, key) is not { } delegateeBound || delegateeBound > bound)));
+    }
+
+    private int? SmallestLimit(PrincipalId agent, string actionKey) =>
+        _autonomy
+            .Where(rule => rule.Agent == agent && rule.ActionKey == actionKey && rule.Verdict == AutonomyVerdict.Allow && rule.Limit is not null)
+            .Select(rule => rule.Limit)
+            .Min();
 
     /// <summary>A principal the deployment declared, or one registered in the tenant (ADR-0046).</summary>
     public bool IsKnown(TenantId tenant, PrincipalId principal) =>

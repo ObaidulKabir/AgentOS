@@ -7,7 +7,7 @@ namespace AgentOS.Kernel.State;
 /// processes an execution's commits serially (ADR-0003). PostgreSQL replaces this behind the
 /// same port; callers should not depend on it being in memory.
 /// </summary>
-public sealed class InMemoryExecutionStore : IExecutionStore
+public sealed class InMemoryExecutionStore : IExecutionStore, ITimerStore
 {
     private readonly object _gate = new();
     private long _epoch = 1;
@@ -66,6 +66,22 @@ public sealed class InMemoryExecutionStore : IExecutionStore
         {
             IReadOnlyList<EventEnvelope> events = _rejections.TryGetValue(tenant, out var list) ? list.ToArray() : [];
             return Task.FromResult(events);
+        }
+    }
+
+    public Task<IReadOnlyList<DueTimer>> DueTimersAsync(
+        TenantId tenant, string applicationName, DateTimeOffset now, int limit, CancellationToken cancellationToken = default)
+    {
+        lock (_gate)
+        {
+            IReadOnlyList<DueTimer> due = _executions.Values
+                .Where(state => state.Tenant == tenant && state.ApplicationName == applicationName && state.Phase == ExecutionPhase.Running)
+                .SelectMany(state => (state.Timers ?? []).Select(timer => new DueTimer(state.Id, timer)))
+                .Where(entry => entry.Timer.Status == TimerStatus.Set && entry.Timer.DueAt <= now)
+                .OrderBy(entry => entry.Timer.DueAt)
+                .Take(limit)
+                .ToArray();
+            return Task.FromResult(due);
         }
     }
 
@@ -232,6 +248,53 @@ public sealed class InMemoryExecutionStore : IExecutionStore
                     _executions[answered.Id] = answered;
                     _idempotency[idemKey] = answer.Idempotency;
                     return new CommitOutcome(CommitOutcomeKind.Committed, answer.Idempotency, answered);
+
+                case DelegateCommit delegateCommit:
+                    if (!_executions.TryGetValue(delegateCommit.ExecutionId, out var delegating)
+                        || delegating.Tenant != delegateCommit.Tenant
+                        || delegating.Revision != delegateCommit.ExpectedRevision
+                        || delegating.Phase != ExecutionPhase.Running
+                        || delegating.PendingDelegationOf(delegateCommit.Link.WorkItemName) is not null)
+                    {
+                        return new CommitOutcome(CommitOutcomeKind.Conflict, null, null);
+                    }
+
+                    var delegated = delegating with
+                    {
+                        Delegations = (delegating.Delegations ?? []).Append(delegateCommit.Link).ToArray(),
+                        Revision = delegating.Revision + 1,
+                    };
+                    AppendExecution(delegated, delegateCommit.Event, delegated.Revision);
+                    _executions[delegated.Id] = delegated;
+                    _idempotency[idemKey] = delegateCommit.Idempotency;
+                    return new CommitOutcome(CommitOutcomeKind.Committed, delegateCommit.Idempotency, delegated);
+
+                case AcceptDelegationCommit acceptCommit:
+                    if (!_executions.TryGetValue(acceptCommit.ExecutionId, out var accepting)
+                        || accepting.Tenant != acceptCommit.Tenant
+                        || accepting.Revision != acceptCommit.ExpectedRevision
+                        || accepting.Phase != ExecutionPhase.Running
+                        || accepting.PendingDelegationOf(acceptCommit.WorkItemName) is null)
+                    {
+                        return new CommitOutcome(CommitOutcomeKind.Conflict, null, null);
+                    }
+
+                    var accepted = accepting with
+                    {
+                        Delegations = (accepting.Delegations ?? []).Select(link =>
+                            link.WorkItemName == acceptCommit.WorkItemName && link.Status == DelegationStatus.Proposed
+                                ? link with { Status = DelegationStatus.Accepted }
+                                : link).ToArray(),
+                        Steps = accepting.Steps.Select(step =>
+                            step.WorkItemName == acceptCommit.WorkItemName && step.Outcome is null
+                                ? step with { Agent = acceptCommit.Delegatee }
+                                : step).ToArray(),
+                        Revision = accepting.Revision + 1,
+                    };
+                    AppendExecution(accepted, acceptCommit.Event, accepted.Revision);
+                    _executions[accepted.Id] = accepted;
+                    _idempotency[idemKey] = acceptCommit.Idempotency;
+                    return new CommitOutcome(CommitOutcomeKind.Committed, acceptCommit.Idempotency, accepted);
 
                 case ProposeSplitCommit splitCommit:
                     if (!_executions.TryGetValue(splitCommit.ExecutionId, out var splitting)
@@ -476,6 +539,52 @@ public sealed class InMemoryExecutionStore : IExecutionStore
                     _executions[closed.Id] = closed;
                     _idempotency[idemKey] = completeStep.Idempotency;
                     return new CommitOutcome(CommitOutcomeKind.Committed, completeStep.Idempotency, closed);
+
+                case SetTimerCommit setTimer:
+                    if (!_executions.TryGetValue(setTimer.ExecutionId, out var timing)
+                        || timing.Tenant != setTimer.Tenant
+                        || timing.Revision != setTimer.ExpectedRevision
+                        || timing.Phase != ExecutionPhase.Running
+                        || timing.TimerNamed(setTimer.Timer.Name) is not null)
+                    {
+                        return new CommitOutcome(CommitOutcomeKind.Conflict, null, null);
+                    }
+
+                    var timed = timing with
+                    {
+                        Timers = (timing.Timers ?? []).Append(setTimer.Timer).ToArray(),
+                        Revision = timing.Revision + 1,
+                    };
+                    AppendExecution(timed, setTimer.Event, timed.Revision);
+                    _executions[timed.Id] = timed;
+                    _idempotency[idemKey] = setTimer.Idempotency;
+                    return new CommitOutcome(CommitOutcomeKind.Committed, setTimer.Idempotency, timed);
+
+                case EndTimerCommit endTimer:
+                    if (!_executions.TryGetValue(endTimer.ExecutionId, out var waiting)
+                        || waiting.Tenant != endTimer.Tenant
+                        || waiting.Revision != endTimer.ExpectedRevision
+                        || waiting.Phase != ExecutionPhase.Running
+                        || waiting.TimerNamed(endTimer.TimerName) is not { Status: TimerStatus.Set })
+                    {
+                        return new CommitOutcome(CommitOutcomeKind.Conflict, null, null);
+                    }
+
+                    var ended = waiting with
+                    {
+                        Timers = waiting.Timers!.Select(timer => timer.Name == endTimer.TimerName ? timer with { Status = endTimer.Status } : timer).ToArray(),
+                        Revision = waiting.Revision + 1,
+                    };
+                    AppendExecution(ended, endTimer.Event, ended.Revision);
+                    if (endTimer.Ending is { } ending)
+                    {
+                        ended = ended with { Phase = ending.Phase, Revision = ended.Revision + 1 };
+                        AppendExecution(ended, ending.Event, ended.Revision);
+                    }
+
+                    _executions[ended.Id] = ended;
+                    _idempotency[idemKey] = endTimer.Idempotency;
+                    return new CommitOutcome(CommitOutcomeKind.Committed, endTimer.Idempotency, ended);
 
                 case PublishArtifactCommit publish:
                     if (!_executions.TryGetValue(publish.ExecutionId, out var publishing)

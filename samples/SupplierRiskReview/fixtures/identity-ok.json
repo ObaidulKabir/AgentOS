@@ -1,0 +1,7 @@
+{
+  "lei": "EXAMPLE0000SUPPLIER1",
+  "facts": [
+    { "id": "i1", "statement": "The supplier's legal name is Northwind Components Ltd.", "source": "https://registry.example.test/lei-records/EXAMPLE0000SUPPLIER1" },
+    { "id": "i2", "statement": "Its registration has lapsed.", "source": "https://registry.example.test/lei-records/EXAMPLE0000SUPPLIER1" }
+  ]
+}

@@ -1,4 +1,4 @@
-# 0050 — A repeated start key returns the original execution
+# 0052 — A repeated start key returns the original execution
 
 | Field | Value |
 |---|---|
@@ -26,5 +26,5 @@ Separately, `GET /v1/executions/{id}/events/stream` set status and content type 
 
 ## Consequences
 
-- Migration `0020_idempotency_execution_id` adds `execution_id` on `kernel.idempotency`.
+- Migration `0022_idempotency_execution_id` adds `execution_id` on `kernel.idempotency`.
 - API tests cover quiet-stream headers and key replay with a mismatched execution id.

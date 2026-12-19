@@ -1,6 +1,7 @@
 using AgentOS.Abstractions;
 using AgentOS.Agent;
 using AgentOS.Agent.Quality;
+using AgentOS.EventFabric;
 using AgentOS.Gateways.Inference;
 using AgentOS.Kernel.Admission;
 using AgentOS.Kernel.State;
@@ -62,6 +63,8 @@ public sealed class LocalWorkRunner
     /// execution someone else started; by default the run starts it as <paramref name="issuer"/>.
     /// <paramref name="applicationInput"/> is stored when this run starts the execution; a run
     /// that resumes one uses the stored input instead, so an execution never mixes two inputs.
+    /// <paramref name="wallTime"/> is how long the execution may take, counted from its start and not from this run. A durable
+    /// timer holds the deadline; when it fires, the execution fails and this run stops without waiting for an open call (ADR-0050).
     /// </summary>
     public async Task<LocalRunResult> RunPlanAsync(
         TenantId tenant,
@@ -74,7 +77,9 @@ public sealed class LocalWorkRunner
         CancellationToken cancellationToken = default,
         IReadOnlyList<ProfileSwitch>? thresholdSwitches = null,
         ModelSelection? selection = null,
-        IReadOnlyList<SpaceDefinition>? spaces = null)
+        IReadOnlyList<SpaceDefinition>? spaces = null,
+        IReadOnlyList<CompiledReaction>? reactions = null,
+        TimeSpan? wallTime = null)
     {
         ArgumentNullException.ThrowIfNull(plan);
         if (plan.Count == 0)
@@ -114,8 +119,154 @@ public sealed class LocalWorkRunner
             return new LocalRunResult(false, start, null, null, start.Message, start.State, start);
         }
 
+        var opened = await SetDeadlineAsync(tenant, issuer, executionId, correlationId, start, wallTime, cancellationToken).ConfigureAwait(false);
+        if (!opened.Accepted || opened.State is null)
+        {
+            return new LocalRunResult(false, start, null, null, opened.Message, opened.State, opened);
+        }
+
+        start = start with { State = opened.State };
+        Task<LocalRunResult> Work(CancellationToken token) => RunStartedAsync(
+            tenant, issuer, executionId, correlationId, plan, inPlan, start, opening, thresholdSwitches, selection, spaces, reactions, token);
+        if (opened.State.Phase != ExecutionPhase.Running || opened.State.TimerNamed(DeadlineTimer) is not { Status: TimerStatus.Set } deadline)
+        {
+            return await Work(cancellationToken).ConfigureAwait(false);
+        }
+
+        // A deadline that passed while no run was on the execution fires before any work starts.
+        LocalRunResult? ran = null;
+        if (deadline.DueAt > _pipeline.Clock.GetUtcNow()
+            || !await FireAsync(tenant, issuer, executionId, correlationId, deadline, cancellationToken).ConfigureAwait(false))
+        {
+            using var working = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
+            using var watching = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
+            var watch = WatchAsync(tenant, issuer, executionId, correlationId, deadline, watching.Token);
+            var work = Work(working.Token);
+            try
+            {
+                if (await Task.WhenAny(work, watch).ConfigureAwait(false) == watch && watch is { IsCompletedSuccessfully: true, Result: true })
+                {
+                    await working.CancelAsync().ConfigureAwait(false);
+                }
+
+                ran = await work.ConfigureAwait(false);
+            }
+            catch (OperationCanceledException) when (working.IsCancellationRequested && !cancellationToken.IsCancellationRequested)
+            {
+                // Only the fired deadline cancels the work alone.
+            }
+            finally
+            {
+                await watching.CancelAsync().ConfigureAwait(false);
+                await ((Task)watch).ConfigureAwait(ConfigureAwaitOptions.SuppressThrowing);
+            }
+        }
+
+        var late = await _pipeline.FindExecutionAsync(executionId, cancellationToken).ConfigureAwait(false);
+        if (ran is not null && late?.TimerNamed(DeadlineTimer) is not { Status: TimerStatus.Fired })
+        {
+            return ran;
+        }
+
+        if (late is not null && EffectiveReactions(reactions, thresholdSwitches) is { Count: > 0 } afterwards)
+        {
+            late = (await new ReactionDispatcher(_pipeline, plan[0].ApplicationName, afterwards)
+                .DispatchAsync(tenant, executionId, correlationId, late, cancellationToken).ConfigureAwait(false)).State;
+        }
+
+        return new LocalRunResult(false, start, null, null, AdmissionPipeline.DeadlineReason(deadline), late);
+    }
+
+    /// <summary>The name of the timer that holds an execution's <c>wallTime</c> budget.</summary>
+    public const string DeadlineTimer = "deadline";
+
+    /// <summary>A longer wait is taken in parts, because one delay cannot be as long as a deadline can.</summary>
+    private static readonly TimeSpan LongestWait = TimeSpan.FromDays(1);
+
+    /// <summary>
+    /// Sets the execution's deadline when it has none, counted from its start event, so a run that resumes it gets no more time.
+    /// Returns <paramref name="start"/> when there is nothing to set.
+    /// </summary>
+    private async Task<AdmissionResult> SetDeadlineAsync(
+        TenantId tenant, Principal issuer, ExecutionId executionId, CorrelationId correlationId, AdmissionResult start, TimeSpan? wallTime, CancellationToken cancellationToken)
+    {
+        if (wallTime is not { } allowed || start.State is not { Phase: ExecutionPhase.Running } state || state.TimerNamed(DeadlineTimer) is not null)
+        {
+            return start;
+        }
+
+        var started = (await _pipeline.ExecutionEventsAsync(executionId, cancellationToken: cancellationToken).ConfigureAwait(false))[0].OccurredAt;
+        var due = allowed < DateTimeOffset.MaxValue - started ? started + allowed : DateTimeOffset.MaxValue;
+        return await _sender.SendAsync(
+            TimerService.Set(tenant, issuer, executionId, correlationId, new DurableTimer(DeadlineTimer, TimerPurposes.Deadline, due), state.Revision),
+            cancellationToken).ConfigureAwait(false);
+    }
+
+    /// <summary>Fires a due timer. True when it has fired, here or on another host.</summary>
+    private async Task<bool> FireAsync(
+        TenantId tenant, Principal issuer, ExecutionId executionId, CorrelationId correlationId, DurableTimer timer, CancellationToken cancellationToken)
+    {
+        var state = await _pipeline.FindExecutionAsync(executionId, cancellationToken).ConfigureAwait(false);
+        if (state?.TimerNamed(timer.Name) is { Status: TimerStatus.Set } && state.Phase == ExecutionPhase.Running)
+        {
+            var fired = await _sender.SendAsync(TimerService.Fire(tenant, issuer, executionId, correlationId, timer.Name, state.Revision), cancellationToken).ConfigureAwait(false);
+            state = fired.State ?? state;
+        }
+
+        return state?.TimerNamed(timer.Name) is { Status: TimerStatus.Fired };
+    }
+
+    /// <summary>
+    /// Waits until a timer is due and fires it. The wait is only this host's alarm: the timer is in the store, so a run that
+    /// stops before then loses nothing. It ends only when the timer has fired or the run has.
+    /// </summary>
+    private async Task<bool> WatchAsync(
+        TenantId tenant, Principal issuer, ExecutionId executionId, CorrelationId correlationId, DurableTimer timer, CancellationToken cancellationToken)
+    {
+        while (true)
+        {
+            var left = timer.DueAt - _pipeline.Clock.GetUtcNow();
+            if (left > TimeSpan.Zero)
+            {
+                // A delay may end a little early, so the time is read again after it.
+                await Task.Delay(left < LongestWait ? left + TimeSpan.FromMilliseconds(1) : LongestWait, _pipeline.Clock, cancellationToken).ConfigureAwait(false);
+                continue;
+            }
+
+            try
+            {
+                if (await FireAsync(tenant, issuer, executionId, correlationId, timer, cancellationToken).ConfigureAwait(false))
+                {
+                    return true;
+                }
+            }
+            catch (Exception ex) when (ex is not OperationCanceledException)
+            {
+                // A store that cannot be reached now is tried again; the work reports the same trouble itself.
+            }
+
+            await Task.Delay(TimeSpan.FromSeconds(1), _pipeline.Clock, cancellationToken).ConfigureAwait(false);
+        }
+    }
+
+    /// <summary>Runs the plan on an execution that has started, as <see cref="RunPlanAsync"/> describes.</summary>
+    private async Task<LocalRunResult> RunStartedAsync(
+        TenantId tenant,
+        Principal issuer,
+        ExecutionId executionId,
+        CorrelationId correlationId,
+        IReadOnlyList<PlannedWork> plan,
+        HashSet<string> inPlan,
+        AdmissionResult start,
+        ExecutionStart opening,
+        IReadOnlyList<ProfileSwitch>? thresholdSwitches,
+        ModelSelection? selection,
+        IReadOnlyList<SpaceDefinition>? spaces,
+        IReadOnlyList<CompiledReaction>? reactions,
+        CancellationToken cancellationToken)
+    {
         // Each declared space is defined once, after the start, by the runtime (ADR-0042).
-        var defined = start.State;
+        var defined = start.State!;
         foreach (var space in spaces ?? [])
         {
             if (defined.SpaceNamed(space.Name) is not null)
@@ -144,6 +295,20 @@ public sealed class LocalWorkRunner
             defined = definition.State;
         }
 
+        var effectiveReactions = EffectiveReactions(reactions, thresholdSwitches);
+        var dispatcher = effectiveReactions.Count > 0
+            ? new ReactionDispatcher(_pipeline, plan[0].ApplicationName, effectiveReactions)
+            : null;
+        if (dispatcher is not null)
+        {
+            var initial = await dispatcher.DispatchAsync(tenant, executionId, correlationId, defined, cancellationToken).ConfigureAwait(false);
+            defined = initial.State;
+            if (defined.Phase == ExecutionPhase.Cancelled)
+            {
+                return new LocalRunResult(false, start, null, null, "Execution was cancelled by a reaction.", defined);
+            }
+        }
+
         var runs = new Dictionary<string, Task<LocalRunResult>>(StringComparer.Ordinal);
         foreach (var item in plan)
         {
@@ -152,13 +317,19 @@ public sealed class LocalWorkRunner
 
             // Task.Run so a root item does not run to completion here before its siblings start.
             runs[item.WorkItemName] = Task.Run(
-                () => RunWhenReadyAsync(tenant, issuer, executionId, correlationId, item, dependencies, defined, opening, thresholdSwitches ?? [], selection, cancellationToken, spaceName),
+                () => RunWhenReadyAsync(tenant, issuer, executionId, correlationId, item, dependencies, start, defined, opening, dispatcher, selection, cancellationToken, spaceName),
                 cancellationToken);
         }
 
         var results = await Task.WhenAll(plan.Select(item => runs[item.WorkItemName])).ConfigureAwait(false);
-        var revision = results.Max(result => result.State?.Revision ?? 0);
+        var current = await _pipeline.FindExecutionAsync(executionId, cancellationToken).ConfigureAwait(false);
+        var revision = Math.Max(current?.Revision ?? 0, results.Max(result => result.State?.Revision ?? 0));
         var byItem = plan.Select((item, index) => (item.WorkItemName, Result: results[index])).ToArray();
+
+        if (current?.Phase == ExecutionPhase.Cancelled)
+        {
+            return new LocalRunResult(false, start, null, null, "Execution was cancelled.", current);
+        }
 
         // A refusal anywhere means the execution can never finish, whatever else failed first.
         var refused = byItem.FirstOrDefault(entry => entry.Result.Rejection is { IsGovernanceRejection: true });
@@ -168,7 +339,10 @@ public sealed class LocalWorkRunner
                 tenant, issuer, executionId, correlationId, "fail", CommandTypes.FailExecution, revision,
                 new FailExecutionPayload($"Work item '{refused.WorkItemName}' was refused at {rejection.DecidingStage} ({rejection.Rule}): {rejection.Message}")),
                 cancellationToken).ConfigureAwait(false);
-            return failed.Accepted ? refused.Result with { State = failed.State } : refused.Result;
+            var finalState = failed.State is not null && dispatcher is not null
+                ? (await dispatcher.DispatchAsync(tenant, executionId, correlationId, failed.State, cancellationToken).ConfigureAwait(false)).State
+                : failed.State;
+            return failed.Accepted ? refused.Result with { State = finalState } : refused.Result;
         }
 
         // A version that fails its hash ends the execution with the recorded evidence; its content is never used (ADR-0041).
@@ -179,7 +353,10 @@ public sealed class LocalWorkRunner
                 tenant, issuer, executionId, correlationId, "fail", CommandTypes.FailExecution, revision,
                 new FailExecutionPayload(StandardLoop.Shorten(tampered.Result.Failure ?? $"Work item '{tampered.WorkItemName}' read a version that fails its content hash."))),
                 cancellationToken).ConfigureAwait(false);
-            return failed.Accepted ? tampered.Result with { State = failed.State } : tampered.Result;
+            var finalState = failed.State is not null && dispatcher is not null
+                ? (await dispatcher.DispatchAsync(tenant, executionId, correlationId, failed.State, cancellationToken).ConfigureAwait(false)).State
+                : failed.State;
+            return failed.Accepted ? tampered.Result with { State = finalState } : tampered.Result;
         }
 
         var gaveUp = byItem.FirstOrDefault(entry => entry.Result.ModelCallGaveUp || entry.Result.Infeasible);
@@ -189,7 +366,10 @@ public sealed class LocalWorkRunner
                 tenant, issuer, executionId, correlationId, "fail", CommandTypes.FailExecution, revision,
                 new FailExecutionPayload(StandardLoop.Shorten(gaveUp.Result.Failure ?? $"The model call for '{gaveUp.WorkItemName}' gave up."))),
                 cancellationToken).ConfigureAwait(false);
-            return failed.Accepted ? gaveUp.Result with { State = failed.State } : gaveUp.Result;
+            var finalState = failed.State is not null && dispatcher is not null
+                ? (await dispatcher.DispatchAsync(tenant, executionId, correlationId, failed.State, cancellationToken).ConfigureAwait(false)).State
+                : failed.State;
+            return failed.Accepted ? gaveUp.Result with { State = finalState } : gaveUp.Result;
         }
 
         var firstFailure = byItem.FirstOrDefault(entry => !entry.Result.Completed);
@@ -203,9 +383,38 @@ public sealed class LocalWorkRunner
             tenant, issuer, executionId, correlationId, "complete", CommandTypes.CompleteExecution, revision,
             new CompleteExecutionPayload()), cancellationToken).ConfigureAwait(false);
 
-        return completed.Accepted
-            ? last with { State = completed.State }
-            : last with { Completed = false, Failure = completed.Message, State = completed.State, Rejection = completed };
+        if (!completed.Accepted)
+        {
+            return last with { Completed = false, Failure = completed.Message, State = completed.State, Rejection = completed };
+        }
+
+        var completedState = completed.State is not null && dispatcher is not null
+            ? (await dispatcher.DispatchAsync(tenant, executionId, correlationId, completed.State, cancellationToken).ConfigureAwait(false)).State
+            : completed.State;
+        return last with { State = completedState };
+    }
+
+    private static IReadOnlyList<CompiledReaction> EffectiveReactions(
+        IReadOnlyList<CompiledReaction>? reactions, IReadOnlyList<ProfileSwitch>? thresholdSwitches)
+    {
+        if (reactions is not null)
+        {
+            return reactions;
+        }
+
+        if (thresholdSwitches is { Count: > 0 })
+        {
+            return
+            [
+                new CompiledReaction(
+                    "threshold-switches",
+                    EventTypes.BudgetThresholdReached,
+                    ReactionGuard.Always,
+                    thresholdSwitches.Select((sw, index) => new ReactionStatement(index + 1, new SwitchProfileAction(sw.Agent, sw.Profile))).ToArray()),
+            ];
+        }
+
+        return [];
     }
 
     private static CommandEnvelope ExecutionCommand(
@@ -231,9 +440,10 @@ public sealed class LocalWorkRunner
         CorrelationId correlationId,
         PlannedWork item,
         IReadOnlyList<(string Name, Task<LocalRunResult> Run)> dependencies,
+        AdmissionResult start,
         ExecutionState started,
         ExecutionStart? opening,
-        IReadOnlyList<ProfileSwitch> thresholdSwitches,
+        ReactionDispatcher? dispatcher,
         ModelSelection? selection,
         CancellationToken cancellationToken,
         string? spaceName = null)
@@ -253,6 +463,17 @@ public sealed class LocalWorkRunner
             {
                 latest = result.State;
             }
+        }
+
+        var refreshed = await _pipeline.FindExecutionAsync(executionId, cancellationToken).ConfigureAwait(false);
+        if (refreshed is not null && refreshed.Revision > latest.Revision)
+        {
+            latest = refreshed;
+        }
+
+        if (latest.Phase == ExecutionPhase.Cancelled)
+        {
+            return new LocalRunResult(false, start, null, null, "Execution was cancelled.", latest);
         }
 
         // The input is read before any allocation or call. A version whose content fails its hash is recorded and the item stops here (ADR-0041).
@@ -304,7 +525,7 @@ public sealed class LocalWorkRunner
             item.FallbackChains?.GetValueOrDefault(offering),
             item.OutputLimits);
         var ran = await RunWithSplitsAsync(tenant, issuer, executionId, correlationId, workStep, opening, cancellationToken).ConfigureAwait(false);
-        return await ReactAsync(tenant, issuer, executionId, correlationId, item.ApplicationName, ran, thresholdSwitches, cancellationToken).ConfigureAwait(false);
+        return await ReactAsync(tenant, issuer, executionId, correlationId, ran, dispatcher, cancellationToken).ConfigureAwait(false);
     }
 
     /// <summary>
@@ -475,7 +696,7 @@ public sealed class LocalWorkRunner
         var choice = selection.Needs.Choose(selection.Catalog, item.WorkItemName, item.Assignee, profile);
         var command = ExecutionCommand(
             tenant, issuer, executionId, correlationId, "allocate-" + item.WorkItemName + "-" + (profile ?? "default"), CommandTypes.Allocate,
-            state.Revision, new AllocatePayload(item.WorkItemName, item.Assignee, profile, choice.ChosenId, ModelNeeds.Describe(choice)));
+            state.Revision, new AllocatePayload(item.WorkItemName, item.Assignee, profile, choice.ChosenId, ModelNeeds.Describe(choice, selection.Needs.RequirementsOf(item.Assignee, profile))));
         var sent = await _sender.SendAsync(command, cancellationToken).ConfigureAwait(false);
         var start = sent;
         if (!sent.Accepted || sent.State is null)
@@ -496,49 +717,31 @@ public sealed class LocalWorkRunner
     }
 
     /// <summary>
-    /// Records a newly crossed budget threshold, then makes the application's profile switches. Both use a key
-    /// fixed per execution, so a resumed run finishes a reaction that was cut short and never repeats one.
-    /// A refused switch is recorded by admission and leaves the work as it is.
+    /// Records a newly crossed budget threshold, then dispatches any new events from the execution's
+    /// ordered event log through <paramref name="dispatcher"/> (ADR-0047). Each reaction command's
+    /// idempotency key is derived from the reaction id, statement position, and triggering event id,
+    /// so a resumed run finishes a reaction that was cut short and never repeats one.
     /// </summary>
     private async Task<LocalRunResult> ReactAsync(
-        TenantId tenant, Principal issuer, ExecutionId executionId, CorrelationId correlationId, string applicationName,
-        LocalRunResult ran, IReadOnlyList<ProfileSwitch> switches, CancellationToken cancellationToken)
+        TenantId tenant, Principal issuer, ExecutionId executionId, CorrelationId correlationId,
+        LocalRunResult ran, ReactionDispatcher? dispatcher, CancellationToken cancellationToken)
     {
         var state = ran.State;
-        if (switches.Count == 0 || state is null || state.Phase != ExecutionPhase.Running)
+        if (dispatcher is null || state is null)
         {
             return ran;
         }
 
-        if (!state.BudgetThresholdReached)
+        if (state.Phase == ExecutionPhase.Running && !state.BudgetThresholdReached && _pipeline.ThresholdCrossed(state))
         {
-            // Sent only once crossed: a refusal would be remembered under the key and block the real one.
-            if (!_pipeline.ThresholdCrossed(state))
-            {
-                return ran;
-            }
-
             var recorded = await _sender.SendAsync(ExecutionCommand(
                 tenant, issuer, executionId, correlationId, "threshold", CommandTypes.RecordBudgetThreshold, state.Revision,
                 new RecordBudgetThresholdPayload()), cancellationToken).ConfigureAwait(false);
-            if (recorded.State is null || !recorded.State.BudgetThresholdReached)
-            {
-                return ran;
-            }
-
-            state = recorded.State;
+            state = recorded.State ?? state;
         }
 
-        var reactor = Deployment.Reactor(applicationName);
-        foreach (var change in switches.Where(change => state.ProfileOf(change.Agent) != change.Profile).ToList())
-        {
-            var sent = await _sender.SendAsync(ExecutionCommand(
-                tenant, reactor, executionId, correlationId, "switch-" + change.Agent + "-" + change.Profile, CommandTypes.SwitchAgentProfile,
-                state.Revision, new SwitchAgentProfilePayload(change.Agent, change.Profile)), cancellationToken).ConfigureAwait(false);
-            state = sent.State ?? state;
-        }
-
-        return ran with { State = state };
+        var dispatched = await dispatcher.DispatchAsync(tenant, executionId, correlationId, state, cancellationToken).ConfigureAwait(false);
+        return ran with { State = dispatched.State };
     }
 }
 

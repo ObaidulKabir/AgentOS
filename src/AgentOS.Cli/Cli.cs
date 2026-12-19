@@ -469,7 +469,13 @@ public static class Cli
             stderr.WriteLine($"aos: warning: {warning}");
         }
 
-        foreach (var change in deployment.ThresholdSwitches.Where(change => catalog is null && !profileOfferings.ContainsKey((change.Agent, change.Profile))))
+        var switches = deployment.Reactions
+            .SelectMany(reaction => reaction.Statements)
+            .Select(statement => statement.Action)
+            .OfType<AgentOS.EventFabric.SwitchProfileAction>()
+            .Distinct()
+            .ToArray();
+        foreach (var change in switches.Where(change => catalog is null && !profileOfferings.ContainsKey((change.Agent, change.Profile))))
         {
             stderr.WriteLine($"aos: warning: profile '{change.Profile}' of agent '{change.Agent}' has no --profile-offering, so a switch to it keeps offering '{offering}'");
         }
@@ -653,7 +659,9 @@ public static class Cli
             cancellationToken: cancellationToken,
             thresholdSwitches: deployment.ThresholdSwitches,
             spaces: deployment.Spaces,
-            selection: selection).ConfigureAwait(false);
+            selection: selection,
+            reactions: deployment.Reactions,
+            wallTime: deployment.WallTime).ConfigureAwait(false);
 
         var state = result.State;
         if (!result.Completed || state is null)

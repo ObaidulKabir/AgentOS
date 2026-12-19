@@ -6,6 +6,7 @@ using AgentOS.Abstractions;
 using AgentOS.Agent;
 using AgentOS.Kernel.Admission;
 using AgentOS.Kernel.State;
+using AgentOS.Runtime.Services;
 
 namespace AgentOS.Api;
 
@@ -71,6 +72,12 @@ public static class ExecutionApi
             builder.Services.AddSingleton(pipeline);
             builder.Services.AddSingleton<ExecutionWorker>();
             builder.Services.AddHostedService(services => services.GetRequiredService<ExecutionWorker>());
+            if (store is ITimerStore timers)
+            {
+                var deployment = application.Deployment;
+                builder.Services.AddSingleton(new TimerService(pipeline, timers, deployment.Tenant, deployment.ApplicationName, deployment.Host));
+                builder.Services.AddHostedService<TimerWorker>();
+            }
         }
 
         if (access.IsLocalHeaders)
@@ -107,6 +114,8 @@ public static class ExecutionApi
             ReadEventsAsync(id, request, access, pipeline, store, cancellation));
         app.MapGet("/v1/executions/{id}/events/stream", (HttpContext context, string id, long? after, CancellationToken cancellation) =>
             StreamEventsAsync(context, id, after, access, pipeline, store, cancellation));
+        app.MapGet("/v1/executions/{id}/explanation", (string id, string? workItem, HttpRequest request, CancellationToken cancellation) =>
+            ExplainStepAsync(id, workItem, request, access, pipeline, store, cancellation));
         return app;
     }
 
@@ -232,6 +241,39 @@ public static class ExecutionApi
         var executionId = new ExecutionId(id);
         var events = (await store.ExecutionEventsAsync(executionId, cancellationToken: cancellation).ConfigureAwait(false)).Select(ToEvent).ToArray();
         return Results.Json(new EventListResponse(id, state!.Revision, events), Json);
+    }
+
+    /// <summary>
+    /// Why one step did what it did (Runtime §14): what it read, the offering it ran on and why, its commands with their
+    /// admission decisions, and its gate results. It holds no prompt, answer or tool text. The work item is a query parameter
+    /// because a split item's name contains a slash.
+    /// </summary>
+    private static async Task<IResult> ExplainStepAsync(
+        string id, string? workItem, HttpRequest request, ApiAccess access, AdmissionPipeline pipeline, IExecutionStore store, CancellationToken cancellation)
+    {
+        var check = await access.CheckAsync(request.HttpContext, cancellation).ConfigureAwait(false);
+        if (check.Caller is not { } caller)
+        {
+            return Refuse(request.HttpContext, check);
+        }
+
+        var (state, refusal) = await ReadableAsync(id, caller, pipeline, store, cancellation).ConfigureAwait(false);
+        if (refusal is not null)
+        {
+            return refusal;
+        }
+
+        if (string.IsNullOrWhiteSpace(workItem))
+        {
+            return Problem(StatusCodes.Status400BadRequest, "Name the step to explain with the workItem query parameter.");
+        }
+
+        var events = await store.ExecutionEventsAsync(state!.Id, cancellationToken: cancellation).ConfigureAwait(false);
+        // A command refused before its execution was read is kept in the tenant's log, not in the execution's (ADR-0004).
+        var refused = await store.TenantRejectionsAsync(caller.Tenant, cancellation).ConfigureAwait(false);
+        return StepExplainer.Explain(state, events, refused, workItem) is { } explanation
+            ? Results.Json(explanation, Json)
+            : Problem(StatusCodes.Status404NotFound, $"This execution has recorded nothing for a work item named '{workItem}'.");
     }
 
     /// <summary>

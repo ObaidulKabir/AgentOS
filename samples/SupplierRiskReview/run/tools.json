@@ -1,0 +1,20 @@
+{
+  "tools": {
+    "LegalEntity": {
+      "description": "Looks up one company in the GLEIF registry by its legal entity identifier (LEI).",
+      "effect": "read.external",
+      "method": "GET",
+      "baseUrl": "https://api.gleif.org/api/v1",
+      "path": "/lei-records/{lei}",
+      "parameters": { "type": "object", "properties": { "lei": { "type": "string", "description": "The 20-character LEI." } }, "required": ["lei"] }
+    },
+    "UltimateParent": {
+      "description": "Looks up the ultimate parent the GLEIF registry reports for a company, by the company's LEI. Status 404 means none is reported.",
+      "effect": "read.external",
+      "method": "GET",
+      "baseUrl": "https://api.gleif.org/api/v1",
+      "path": "/lei-records/{lei}/ultimate-parent",
+      "parameters": { "type": "object", "properties": { "lei": { "type": "string", "description": "The 20-character LEI." } }, "required": ["lei"] }
+    }
+  }
+}

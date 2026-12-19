@@ -43,7 +43,12 @@ public static class CommandTypes
     public const string RecordGateVerdict = "RecordGateVerdict";
     public const string RecordArtifactIntegrityFailure = "RecordArtifactIntegrityFailure";
     public const string ProposeSplit = "ProposeSplit";
+    public const string Delegate = "Delegate";
+    public const string AcceptDelegation = "AcceptDelegation";
     public const string RecordToolAnswer = "RecordToolAnswer";
+    public const string SetTimer = "SetTimer";
+    public const string CancelTimer = "CancelTimer";
+    public const string FireTimer = "FireTimer";
 }
 
 public static class EventTypes
@@ -71,7 +76,12 @@ public static class EventTypes
     public const string GateDecided = "Quality.GateDecided";
     public const string ArtifactIntegrityFailed = "Artifact.IntegrityFailed";
     public const string WorkItemSplit = "WorkItem.Split";
+    public const string DelegationProposed = "Delegation.Proposed";
+    public const string DelegationAccepted = "Delegation.Accepted";
     public const string ToolAnswerRecorded = "Tool.AnswerRecorded";
+    public const string TimerSet = "Timer.Set";
+    public const string TimerCancelled = "Timer.Cancelled";
+    public const string TimerFired = "Timer.Fired";
 }
 
 public abstract record CommandPayload;
@@ -187,6 +197,15 @@ public sealed record SplitItemProposal(string Name, string Instruction, IReadOnl
 public sealed record ProposeSplitPayload(string ParentWorkItem, IReadOnlyList<SplitItemProposal> Items, string? CallKey = null) : CommandPayload;
 
 /// <summary>
+/// An agent hands its open work item to another agent in a collaboration space they both belong to (ADR-0051, rules 1 and 2).
+/// <see cref="Handoff"/> names artifacts of the execution only. The chain so far is read from the journal, not sent by the caller.
+/// </summary>
+public sealed record DelegatePayload(string WorkItemName, string Delegatee, IReadOnlyList<ArtifactReference>? Handoff = null) : CommandPayload;
+
+/// <summary>The named delegatee takes over a proposed delegation (ADR-0051, rule 5).</summary>
+public sealed record AcceptDelegationPayload(string WorkItemName) : CommandPayload;
+
+/// <summary>
 /// Records the answer to a built-in tool whose effect is itself an admitted command, such as <c>split</c> (ADR-0043). The runtime
 /// issues it, so the answer is journaled with the turn like any tool answer, without a capability invocation.
 /// </summary>
@@ -207,6 +226,27 @@ public sealed record CompleteExecutionPayload : CommandPayload;
 /// its work items (Domain Model §12.1, Active → Failed). Open steps stay open in the journal.
 /// </summary>
 public sealed record FailExecutionPayload(string Reason) : CommandPayload;
+
+/// <summary>What firing a timer does (ADR-0050). Each purpose has one transition in the kernel.</summary>
+public static class TimerPurposes
+{
+    /// <summary>Firing fails the execution, in the same commit.</summary>
+    public const string Deadline = "deadline";
+
+    /// <summary>Firing records <see cref="EventTypes.TimerFired"/> and changes nothing else; whoever waits for it continues.</summary>
+    public const string Wake = "wake";
+
+    public static bool IsKnown(string? purpose) => purpose is Deadline or Wake;
+}
+
+/// <summary>Sets a durable timer on a running execution (ADR-0014 rule 6). A name is used once per execution.</summary>
+public sealed record SetTimerPayload(string TimerName, string Purpose, DateTimeOffset DueAt) : CommandPayload;
+
+/// <summary>Cancels a timer that has not fired. It then never fires.</summary>
+public sealed record CancelTimerPayload(string TimerName) : CommandPayload;
+
+/// <summary>Fires a due timer. It may be sent more than once, by more than one host; the timer fires once.</summary>
+public sealed record FireTimerPayload(string TimerName) : CommandPayload;
 
 /// <summary>
 /// Records that spend crossed the application's soft budget threshold. Admission checks the claim against
