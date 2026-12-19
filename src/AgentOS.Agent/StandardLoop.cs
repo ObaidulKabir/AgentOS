@@ -7,6 +7,9 @@ using AgentOS.Kernel.State;
 namespace AgentOS.Agent;
 
 /// <summary>One declared work item plus the text and pinned offering a local run will use.</summary>
+/// <param name="FallbackOfferings">
+/// Offerings to try, in order, after a transport failure on <see cref="PinnedOfferingId"/> (ADR-0048).
+/// </param>
 public sealed record WorkStep(
     string ApplicationName,
     string WorkItemName,
@@ -20,7 +23,9 @@ public sealed record WorkStep(
     GateDefinition? Gate = null,
     IReadOnlyList<ArtifactReference>? Inputs = null,
     string? Space = null,
-    bool MaySplit = false);
+    bool MaySplit = false,
+    IReadOnlyList<string>? FallbackOfferings = null,
+    IReadOnlyDictionary<string, long>? OutputLimits = null);
 
 /// <summary>
 /// The command that opens the execution. Every run re-sends it with the same key, which the
@@ -228,87 +233,196 @@ public sealed partial class StandardLoop
         ExecutionState state,
         CancellationToken cancellationToken)
     {
-        var callKey = "model:" + executionId.Value + ":" + step.WorkItemName;
+        var chain = OfferingChain(step);
         var journal = state.ModelCallOf(step.WorkItemName);
         if (journal is null)
         {
-            var begun = await SubmitAsync(tenant, issuer, executionId, correlationId,
-                commandId: CommandIdFor("begin-model-call", executionId, step.WorkItemName),
-                key: "begin:" + callKey,
-                type: CommandTypes.BeginModelCall,
-                revision: state.Revision,
-                payload: new BeginModelCallPayload(step.WorkItemName, step.PinnedOfferingId, callKey, step.ReserveUsd, Inputs: step.Inputs, Reads: ReadsOf(step, state)),
-                cancellationToken).ConfigureAwait(false);
-            if (!begun.Accepted || begun.State is null)
+            var begun = await BeginCallAsync(
+                start, tenant, issuer, executionId, correlationId, step, state,
+                offeringId: step.PinnedOfferingId, turn: 1, fallbackFrom: null, fallbackReason: null, cancellationToken).ConfigureAwait(false);
+            if (begun.Failed is not null)
             {
-                return (null, null, new LocalRunResult(false, start, null, null, begun.Message, Rejection: begun));
+                return (null, null, begun.Failed);
             }
 
-            state = begun.State;
+            state = begun.State!;
             journal = state.ModelCallOf(step.WorkItemName);
         }
 
-        if (journal is null || journal.OfferingId != step.PinnedOfferingId)
+        if (journal is null || !chain.Contains(journal.OfferingId, StringComparer.Ordinal))
         {
             return (null, null, new LocalRunResult(false, start, null, null, "The journaled model call does not match this run."));
         }
 
-        if (journal.Content is not null)
+        while (true)
         {
-            return (state, new InferenceResponse(journal.OfferingId, journal.Content), null);
-        }
-
-        // Also after a crash between recording the last failed attempt and failing the execution.
-        if (journal.FailedAttempts >= _maxFailedAttempts)
-        {
-            return (null, null, GaveUp(start, journal, state));
-        }
-
-        InferenceResponse inference;
-        try
-        {
-            inference = await _gateway.CompleteAsync(new InferenceRequest(
-                step.PinnedOfferingId, step.WorkItemName, step.Instruction, InputOf(step, state), journal.IdempotencyKey), cancellationToken).ConfigureAwait(false);
-        }
-        catch (InferenceException ex)
-        {
-            var attempt = journal.FailedAttempts + 1;
-            var recorded = await SubmitAsync(tenant, issuer, executionId, correlationId,
-                commandId: CommandIdFor("model-call-failure-" + attempt, executionId, step.WorkItemName),
-                key: "fail:" + callKey + ":" + attempt,
-                type: CommandTypes.RecordModelCallFailure,
-                revision: state.Revision,
-                payload: new RecordModelCallFailurePayload(step.WorkItemName, step.PinnedOfferingId, attempt, Shorten(ex.Message)),
-                cancellationToken).ConfigureAwait(false);
-            if (!recorded.Accepted || recorded.State is null)
+            journal = state.ModelCallOf(step.WorkItemName)!;
+            if (journal.Content is not null)
             {
-                return (null, null, new LocalRunResult(false, start, null, null, ex.Message, Rejection: recorded));
+                return (state, new InferenceResponse(journal.OfferingId, journal.Content), null);
             }
 
-            var counted = recorded.State.ModelCallOf(step.WorkItemName)!;
-            return (null, null, counted.FailedAttempts >= _maxFailedAttempts
-                ? GaveUp(start, counted, recorded.State)
-                : new LocalRunResult(false, start, null, null, ex.Message, recorded.State));
-        }
+            // Also after a crash between recording the last failed attempt and failing the execution.
+            if (journal.FailedAttempts >= _maxFailedAttempts)
+            {
+                var next = NextFallback(chain, journal.OfferingId);
+                if (next is null)
+                {
+                    return (null, null, GaveUp(start, journal, state));
+                }
 
-        if (inference.OfferingId != step.PinnedOfferingId)
-        {
-            return (null, null, new LocalRunResult(false, start, null, inference, "The gateway answered with a different offering than the one pinned for this run."));
-        }
+                var moved = await BeginCallAsync(
+                    start, tenant, issuer, executionId, correlationId, step, state,
+                    offeringId: next, turn: journal.Turn + 1, fallbackFrom: journal.OfferingId,
+                    fallbackReason: Shorten(journal.LastFailure ?? "The previous offering used up its failed attempts."),
+                    cancellationToken).ConfigureAwait(false);
+                if (moved.Failed is not null)
+                {
+                    return (null, null, moved.Failed);
+                }
 
-        var completed = await SubmitAsync(tenant, issuer, executionId, correlationId,
-            commandId: CommandIdFor("complete-model-call", executionId, step.WorkItemName),
-            key: "complete:" + callKey,
-            type: CommandTypes.CompleteModelCall,
+                state = moved.State!;
+                continue;
+            }
+
+            InferenceResponse inference;
+            try
+            {
+                inference = await _gateway.CompleteAsync(new InferenceRequest(
+                    journal.OfferingId, step.WorkItemName, step.Instruction, InputOf(step, state), journal.IdempotencyKey),
+                    cancellationToken).ConfigureAwait(false);
+            }
+            catch (InferenceException ex)
+            {
+                var attempt = journal.FailedAttempts + 1;
+                var callKey = journal.IdempotencyKey;
+                var recorded = await SubmitAsync(tenant, issuer, executionId, correlationId,
+                    commandId: CommandIdFor("model-call-failure-" + journal.Turn + "-" + attempt, executionId, step.WorkItemName),
+                    key: "fail:" + callKey + ":" + attempt,
+                    type: CommandTypes.RecordModelCallFailure,
+                    revision: state.Revision,
+                    payload: new RecordModelCallFailurePayload(step.WorkItemName, journal.OfferingId, attempt, Shorten(ex.Message)),
+                    cancellationToken).ConfigureAwait(false);
+                if (!recorded.Accepted || recorded.State is null)
+                {
+                    return (null, null, new LocalRunResult(false, start, null, null, ex.Message, Rejection: recorded));
+                }
+
+                state = recorded.State;
+                journal = state.ModelCallOf(step.WorkItemName)!;
+                if (ex.IsTransportFailure && NextFallback(chain, journal.OfferingId) is { } fallback)
+                {
+                    var moved = await BeginCallAsync(
+                        start, tenant, issuer, executionId, correlationId, step, state,
+                        offeringId: fallback, turn: journal.Turn + 1, fallbackFrom: journal.OfferingId,
+                        fallbackReason: Shorten(ex.Message), cancellationToken).ConfigureAwait(false);
+                    if (moved.Failed is not null)
+                    {
+                        return (null, null, moved.Failed);
+                    }
+
+                    state = moved.State!;
+                    continue;
+                }
+
+                return (null, null, journal.FailedAttempts >= _maxFailedAttempts
+                    ? GaveUp(start, journal, state)
+                    : new LocalRunResult(false, start, null, null, ex.Message, state));
+            }
+
+            if (inference.OfferingId != journal.OfferingId)
+            {
+                return (null, null, new LocalRunResult(false, start, null, inference, "The gateway answered with a different offering than the one journaled for this call."));
+            }
+
+            var completed = await SubmitAsync(tenant, issuer, executionId, correlationId,
+                commandId: CommandIdFor("complete-model-call-" + journal.Turn, executionId, step.WorkItemName),
+                key: "complete:" + journal.IdempotencyKey,
+                type: CommandTypes.CompleteModelCall,
+                revision: state.Revision,
+                payload: new CompleteModelCallPayload(step.WorkItemName, inference.OfferingId, inference.Content, inference.CostUsd, ActualTokens: TokenReservation.Used(inference.InputTokens, inference.OutputTokens)),
+                cancellationToken).ConfigureAwait(false);
+            if (!completed.Accepted || completed.State is null)
+            {
+                return (null, null, new LocalRunResult(false, start, null, inference, completed.Message, Rejection: completed));
+            }
+
+            return (completed.State, inference, null);
+        }
+    }
+
+    private async Task<(ExecutionState? State, LocalRunResult? Failed)> BeginCallAsync(
+        AdmissionResult start,
+        TenantId tenant,
+        Principal issuer,
+        ExecutionId executionId,
+        CorrelationId correlationId,
+        WorkStep step,
+        ExecutionState state,
+        string offeringId,
+        int turn,
+        string? fallbackFrom,
+        string? fallbackReason,
+        CancellationToken cancellationToken)
+    {
+        var callKey = "model:" + executionId.Value + ":" + step.WorkItemName + ":turn:" + turn;
+        var begun = await SubmitAsync(tenant, issuer, executionId, correlationId,
+            commandId: CommandIdFor("begin-model-call-" + turn, executionId, step.WorkItemName),
+            key: "begin:" + callKey,
+            type: CommandTypes.BeginModelCall,
             revision: state.Revision,
-            payload: new CompleteModelCallPayload(step.WorkItemName, inference.OfferingId, inference.Content, inference.CostUsd),
+            payload: new BeginModelCallPayload(
+                step.WorkItemName, offeringId, callKey, step.ReserveUsd, turn,
+                Inputs: step.Inputs, Reads: ReadsOf(step, state),
+                FallbackFrom: fallbackFrom, FallbackReason: fallbackReason,
+                ReserveTokens: ReserveTokensFor(step, state, offeringId)),
             cancellationToken).ConfigureAwait(false);
-        if (!completed.Accepted || completed.State is null)
+        if (!begun.Accepted || begun.State is null)
         {
-            return (null, null, new LocalRunResult(false, start, null, inference, completed.Message, Rejection: completed));
+            return (null, new LocalRunResult(false, start, null, null, begun.Message, Rejection: begun));
         }
 
-        return (completed.State, inference, null);
+        return (begun.State, null);
+    }
+
+    /// <summary>
+    /// Reserves the request text plus the offering's maximum output. A missing output limit reserves nothing,
+    /// which a token budget then refuses (ADR-0007).
+    /// </summary>
+    private static long? ReserveTokensFor(WorkStep step, ExecutionState state, string offeringId, string? request = null)
+    {
+        long? max = step.OutputLimits is { } limits && limits.TryGetValue(offeringId, out var output) ? output : null;
+        return TokenReservation.WorstCase(request ?? step.Instruction + "\n" + InputOf(step, state), max);
+    }
+
+    /// <summary>The pinned offering, then each distinct fallback id (ADR-0048).</summary>
+    public static IReadOnlyList<string> OfferingChain(WorkStep step)
+    {
+        var chain = new List<string> { step.PinnedOfferingId };
+        foreach (var next in step.FallbackOfferings ?? [])
+        {
+            if (!string.IsNullOrWhiteSpace(next) && !chain.Contains(next, StringComparer.Ordinal))
+            {
+                chain.Add(next);
+            }
+        }
+
+        return chain;
+    }
+
+    private static string? NextFallback(IReadOnlyList<string> chain, string current)
+    {
+        var index = -1;
+        for (var i = 0; i < chain.Count; i++)
+        {
+            if (string.Equals(chain[i], current, StringComparison.Ordinal))
+            {
+                index = i;
+                break;
+            }
+        }
+
+        return index >= 0 && index + 1 < chain.Count ? chain[index + 1] : null;
     }
 
     private static LocalRunResult GaveUp(AdmissionResult start, ModelCallJournal call, ExecutionState state) =>

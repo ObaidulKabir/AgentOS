@@ -54,7 +54,8 @@ public sealed class ArtifactIntegrityException(PublishedArtifact artifact, strin
 public sealed record ModelCallJournal(
     string WorkItemName, string OfferingId, string IdempotencyKey, string? Content, int FailedAttempts = 0, string? LastFailure = null,
     decimal? ReservedUsd = null, decimal? ActualUsd = null, int Turn = 1, IReadOnlyList<ModelToolRequest>? ToolRequests = null,
-    IReadOnlyList<ArtifactReference>? Inputs = null, IReadOnlyList<InteractionReference>? Reads = null);
+    IReadOnlyList<ArtifactReference>? Inputs = null, IReadOnlyList<InteractionReference>? Reads = null,
+    long? ReservedTokens = null, long? ActualTokens = null);
 
 /// <summary>
 /// A capability (tool) call for one work item. <see cref="Status"/> and <see cref="Body"/> are null until the
@@ -207,10 +208,76 @@ public sealed record ExecutionState(
         ModelCalls.Where(c => c.WorkItemName == workItemName).MaxBy(c => c.Turn);
 
     /// <summary>
-    /// Whether turn <paramref name="turn"/> may start: the first turn, or the turn after one that has its answer.
+    /// Whether turn <paramref name="turn"/> may start: the first turn, the turn after one that has its answer,
+    /// or the turn after an open call that already recorded a transport failure (ADR-0048 fallback).
     /// </summary>
     public bool AcceptsTurn(string workItemName, int turn) =>
-        ModelCallOf(workItemName) is not { } prior ? turn == 1 : prior.Content is not null && turn == prior.Turn + 1;
+        ModelCallOf(workItemName) is not { } prior
+            ? turn == 1
+            : (prior.Content is not null && turn == prior.Turn + 1)
+              || (prior.Content is null && prior.FailedAttempts > 0 && turn == prior.Turn + 1);
+
+    /// <summary>
+    /// Money already committed toward the budget: settled costs, the current open reservation, and
+    /// nothing for earlier open turns abandoned after a transport failure (ADR-0048).
+    /// </summary>
+    public decimal MoneyCommitted()
+    {
+        var latestTurn = ModelCalls
+            .GroupBy(call => call.WorkItemName, StringComparer.Ordinal)
+            .ToDictionary(group => group.Key, group => group.Max(call => call.Turn), StringComparer.Ordinal);
+        return ModelCalls.Sum(call =>
+        {
+            if (call.ActualUsd is { } actual)
+            {
+                return actual;
+            }
+
+            if (call.Content is null
+                && call.FailedAttempts > 0
+                && latestTurn.TryGetValue(call.WorkItemName, out var latest)
+                && call.Turn < latest)
+            {
+                return 0m;
+            }
+
+            return call.ReservedUsd ?? 0m;
+        });
+    }
+
+    /// <summary>
+    /// Tokens already committed toward the budget: settled usage, the current open reservation, and
+    /// nothing for earlier open turns abandoned after a transport failure (ADR-0007, ADR-0048).
+    /// A settled call with no reported usage keeps its whole reservation.
+    /// </summary>
+    public long TokensCommitted()
+    {
+        var latestTurn = ModelCalls
+            .GroupBy(call => call.WorkItemName, StringComparer.Ordinal)
+            .ToDictionary(group => group.Key, group => group.Max(call => call.Turn), StringComparer.Ordinal);
+        long total = 0;
+        foreach (var call in ModelCalls)
+        {
+            if (call.ActualTokens is { } actual)
+            {
+                total += actual;
+                continue;
+            }
+
+            if (call.Content is null
+                && call.FailedAttempts > 0
+                && latestTurn.TryGetValue(call.WorkItemName, out var latest)
+                && call.Turn < latest)
+            {
+                continue;
+            }
+
+            // An answered call with no usage, and an open call, keep the reservation.
+            total += call.ReservedTokens ?? 0;
+        }
+
+        return total;
+    }
 
     public CapabilityCallJournal? CapabilityCallOf(string workItemName, string idempotencyKey) =>
         CapabilityCalls?.FirstOrDefault(c => c.WorkItemName == workItemName && c.IdempotencyKey == idempotencyKey);

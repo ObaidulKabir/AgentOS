@@ -146,7 +146,7 @@ else
             return 2;
         }
 
-        gateway = new OpenAiCompatibleInferenceGateway(connections, OpenAiCompatibleInferenceGateway.CreateHttpClient());
+        gateway = RoutedInferenceGateway.ForConnections(connections, OpenAiCompatibleInferenceGateway.CreateHttpClient());
     }
 
     var compilation = Deployment.Compile(

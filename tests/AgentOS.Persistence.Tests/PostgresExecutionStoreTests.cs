@@ -251,7 +251,7 @@ public class PostgresExecutionStoreTests : IAsyncLifetime
         var outcome = await store.CommitAsync(1, new CreateExecutionCommit(
             Acme,
             execution,
-            new IdempotencyRecord(Acme, "start:stale", true, AdmissionStage.Apply, "applied", null, "Admitted."),
+            new IdempotencyRecord(Acme, "start:stale", true, AdmissionStage.Apply, "applied", null, "Admitted.", execution),
             new PendingEvent(
                 new EventId("evt-1"),
                 EventTypes.ExecutionStarted,

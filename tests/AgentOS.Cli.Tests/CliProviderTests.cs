@@ -11,6 +11,21 @@ namespace AgentOS.Cli.Tests;
 /// <summary><c>aos run --local --providers</c>: model calls go over HTTP to an OpenAI-compatible provider.</summary>
 public class CliProviderTests
 {
+    private const string Quality = """
+        {
+          "evaluators": {
+            "CitationCoverage": { "builtin": "citation-coverage" },
+            "Readability": { "builtin": "max-length", "chars": 4000 }
+          },
+          "calibration": { "Consistency": { "agreementLowerBound": 0.9 } },
+          "version": "test",
+          "offerings": {
+            "brief": { "modelFamily": "acme", "tier": "standard", "contextWindow": 200000 },
+            "judge": { "modelFamily": "other", "tier": "advanced", "contextWindow": 200000 }
+          }
+        }
+        """;
+
     [Fact]
     public async Task MarketBriefRunsAgainstARealHttpProviderWithTheKeyFromTheEnvironment()
     {
@@ -20,20 +35,7 @@ public class CliProviderTests
         var connections = Connections(provider.BaseUrl, keyVariable);
         // The gate runs for real: built-ins bound, Consistency calibrated, and a judge of another family (ADR-0044).
         var quality = Path.Combine(Path.GetTempPath(), $"aos-cli-test-quality-{Guid.NewGuid():N}.json");
-        File.WriteAllText(quality, """
-            {
-              "evaluators": {
-                "CitationCoverage": { "builtin": "citation-coverage" },
-                "Readability": { "builtin": "max-length", "chars": 4000 }
-              },
-              "calibration": { "Consistency": { "agreementLowerBound": 0.9 } },
-              "version": "test",
-              "offerings": {
-                "brief": { "modelFamily": "acme", "tier": "standard", "contextWindow": 200000 },
-                "judge": { "modelFamily": "other", "tier": "advanced", "contextWindow": 200000 }
-              }
-            }
-            """);
+        File.WriteAllText(quality, Quality);
         var store = new InMemoryExecutionStore();
         try
         {
@@ -51,6 +53,59 @@ public class CliProviderTests
             Assert.Single(provider.Requests, request => request.Model == "judge-model");
             Assert.Contains(provider.Requests, request => request.UserMessage == "EU payments");
             Assert.DoesNotContain("sk-local-test", stdout + stderr);
+        }
+        finally
+        {
+            Environment.SetEnvironmentVariable(keyVariable, null);
+            File.Delete(connections);
+            File.Delete(quality);
+        }
+    }
+
+    [Fact]
+    public async Task AFailedRunShowsItsFinishedWorkItsFailureAndItsCost()
+    {
+        // The provider answers the research and then refuses the brief, as one does when its credit runs out.
+        using var provider = LocalProvider.Start(answers: 1, reportUsage: true);
+
+        var (exitCode, stdout, stderr) = await RunMarketBrief(provider);
+
+        Assert.Equal(1, exitCode);
+        Assert.Empty(stdout);
+        Assert.Contains("event 1 Execution.", stderr);
+        Assert.Contains("aos: work 'gather' finished:" + Environment.NewLine + "answer from local-model [c1].", stderr);
+        Assert.Contains("aos: work 'compose' did not finish", stderr);
+        Assert.Contains("its last model call failed 1 time: Offering 'brief' failed: the provider answered 402: Out of credits.", stderr);
+        Assert.Contains("aos: cost so far: 0.006 USD for 1 answered model call; 1 failed attempt not included", stderr);
+        Assert.StartsWith("aos: run failed", stderr.TrimEnd().Split(Environment.NewLine)[^1]);
+        Assert.DoesNotContain("sk-local-test", stderr);
+    }
+
+    [Fact]
+    public async Task ARunThatFailsItsGateShowsTheLastDraftAndWhyItWasRefused()
+    {
+        using var provider = LocalProvider.Start(judgeScore: 0.1, reportUsage: true);
+
+        var (exitCode, _, stderr) = await RunMarketBrief(provider);
+
+        Assert.Equal(1, exitCode);
+        Assert.Contains("aos: work 'compose' did not finish", stderr);
+        Assert.Contains("aos: quality check 'Consistency': Failed", stderr);
+        Assert.Contains("aos: last draft of 'compose', not published:" + Environment.NewLine + "answer from local-model [c1].", stderr);
+    }
+
+    private static async Task<(int ExitCode, string Stdout, string Stderr)> RunMarketBrief(LocalProvider provider)
+    {
+        var keyVariable = "AOS_TEST_KEY_" + Guid.NewGuid().ToString("N");
+        Environment.SetEnvironmentVariable(keyVariable, "sk-local-test");
+        var connections = Connections(provider.BaseUrl, keyVariable);
+        var quality = Path.Combine(Path.GetTempPath(), $"aos-cli-test-quality-{Guid.NewGuid():N}.json");
+        File.WriteAllText(quality, Quality);
+        try
+        {
+            return await Run(
+                ["run", "--local", MarketBriefPath(), "--offering", "brief", "--input", "EU payments", "--providers", connections, "--quality", quality],
+                new InMemoryExecutionStore());
         }
         finally
         {
@@ -129,7 +184,7 @@ public class CliProviderTests
         {
             offerings = new Dictionary<string, object>
             {
-                ["brief"] = new { apiBaseUrl = baseUrl, modelId = "local-model", apiKeyEnv = keyVariable },
+                ["brief"] = new { apiBaseUrl = baseUrl, modelId = "local-model", apiKeyEnv = keyVariable, usdPerMillionInputTokens = 2, usdPerMillionOutputTokens = 10 },
                 ["judge"] = new { apiBaseUrl = baseUrl, modelId = "judge-model", apiKeyEnv = keyVariable },
             },
         }));
@@ -156,9 +211,15 @@ public class CliProviderTests
         private readonly HttpListener _listener = new();
         private readonly List<ReceivedRequest> _requests = [];
         private readonly Task _serving;
+        private readonly int _answers;
+        private readonly double _judgeScore;
+        private readonly bool _reportUsage;
 
-        private LocalProvider(int port)
+        private LocalProvider(int port, int answers, double judgeScore, bool reportUsage)
         {
+            _answers = answers;
+            _judgeScore = judgeScore;
+            _reportUsage = reportUsage;
             BaseUrl = $"http://localhost:{port}/v1";
             _listener.Prefixes.Add($"http://localhost:{port}/");
             _listener.Start();
@@ -178,13 +239,14 @@ public class CliProviderTests
             }
         }
 
-        public static LocalProvider Start()
+        /// <summary>Answers the first <paramref name="answers"/> requests and refuses the rest with 402.</summary>
+        public static LocalProvider Start(int answers = int.MaxValue, double judgeScore = 0.9, bool reportUsage = false)
         {
             var probe = new TcpListener(IPAddress.Loopback, 0);
             probe.Start();
             var port = ((IPEndPoint)probe.LocalEndpoint).Port;
             probe.Stop();
-            return new LocalProvider(port);
+            return new LocalProvider(port, answers, judgeScore, reportUsage);
         }
 
         public void Dispose()
@@ -223,13 +285,22 @@ public class CliProviderTests
                     _requests.Add(new ReceivedRequest(context.Request.Headers["Authorization"], model, user));
                 }
 
+                if (Requests.Count > _answers)
+                {
+                    context.Response.StatusCode = 402;
+                    await context.Response.OutputStream.WriteAsync("""{"error":{"message":"Out of credits"}}"""u8.ToArray());
+                    context.Response.Close();
+                    continue;
+                }
+
                 // The judge model answers as an evaluator; any other model writes a cited answer.
                 var content = model == "judge-model"
-                    ? """{"score": 0.9, "confidence": 0.9, "rationale": "Supported."}"""
+                    ? JsonSerializer.Serialize(new { score = _judgeScore, confidence = 0.9, rationale = "Judged." })
                     : "answer from " + model + " [c1].";
                 var answer = Encoding.UTF8.GetBytes(JsonSerializer.Serialize(new
                 {
                     choices = new[] { new { message = new { role = "assistant", content } } },
+                    usage = _reportUsage ? new { prompt_tokens = 500, completion_tokens = 500 } : null,
                 }));
                 context.Response.ContentType = "application/json";
                 await context.Response.OutputStream.WriteAsync(answer);

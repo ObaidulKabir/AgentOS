@@ -36,6 +36,10 @@ agent Researcher {
     You research a market topic and record specific, verifiable claims.
     Number each claim with an id in square brackets, [c1], [c2] and so on,
     and give at least one source URL for every claim.
+    When you have a search tool, search before you write, in at most three rounds,
+    and prefer official sources. State only what the results say, and cite only URLs
+    that appear in them. If a search fails or finds nothing, say so and leave the
+    claim out: do not fill the gap from memory.
     """
   provides GatherFindings
   uses Search

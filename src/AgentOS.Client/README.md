@@ -19,7 +19,7 @@ if (!outcome.Succeeded)
     Console.Error.WriteLine($"{outcome.Execution.Phase}: {outcome.EndEvent?.Payload}");
 ```
 
-- **Repeating a start is safe.** Send the same `StartRequest`, or one with the same execution id and idempotency key, and you get the same execution with `Duplicate` set. A key needs an execution id, because the server remembers what it decided for a key but not for which execution.
+- **Repeating a start is safe.** Send the same `StartRequest`, or one with the same execution id and idempotency key, and you get the same execution with `Duplicate` set. A key belongs to the execution it first started: a repeat that names another id returns the original execution and starts nothing. A key still needs an execution id.
 - **Awaiting outlives dropped connections.** `AwaitAsync` and `FollowAsync` reconnect from the last event received. After `MaxReconnects` failures in a row they throw `AgentOsConnectionException`, whose `LastSequence` is where to continue.
 - **A failed execution is an outcome, not an exception.** Exceptions mean the request was refused or the connection was lost.
 - **Refusals are typed.** `UnauthenticatedException` (401), `ForbiddenException` (403), `NotFoundException` (404) and `CommandRejectedException` (policy, budget, conflicts). `DecidingStage` names the admission stage, or one of `RefusalStages` when the host refused the request before admission.

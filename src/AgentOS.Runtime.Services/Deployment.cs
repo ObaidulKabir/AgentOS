@@ -8,6 +8,7 @@ using AgentOS.Language.Csm;
 using AgentOS.Language.Diagnostics;
 using AgentOS.Language.Semantics;
 using AgentOS.Language.Syntax;
+using AgentOS.Resources;
 
 namespace AgentOS.Runtime.Services;
 
@@ -167,12 +168,19 @@ public sealed record Deployment(
 
         var modelCalls = new List<ModelCallBudgetRule>();
         var money = new List<MoneyBudgetRule>();
+        var tokens = new List<TokenBudgetRule>();
         TimeSpan? wallTime = null;
         foreach (var limit in application.BudgetLimits.Where(limit => limit.IsUpperBound))
         {
             if (limit.Dimension == "money")
             {
                 money.Add(new MoneyBudgetRule(ParseUsd(limit.LimitSource)));
+                continue;
+            }
+
+            if (limit.Dimension == "tokens")
+            {
+                tokens.Add(new TokenBudgetRule(ParseTokens(limit.LimitSource)));
                 continue;
             }
 
@@ -239,7 +247,7 @@ public sealed record Deployment(
             tenant,
             host,
             plan,
-            new AdmissionCatalog(known.Distinct(), grants, autonomy, policies, modelCalls, money, warnAt, profiles),
+            new AdmissionCatalog(known.Distinct(), grants, autonomy, policies, modelCalls, money, warnAt, profiles, tokens: tokens),
             warnings)
         {
             Reactions = reactions,
@@ -264,10 +272,13 @@ public sealed record Deployment(
 
     /// <summary>The plan with one pinned offering for every model call (M1/M2: no model selection yet).</summary>
     /// <param name="reserveUsd">The most each model call may cost, reserved before it is sent. When omitted and the application has a readable money limit, each call, counting a gate's model evaluations, reserves an equal share of that limit.</param>
+    /// <param name="offerings">When present, each work item carries that catalog's fallback chains (ADR-0048).</param>
     public IReadOnlyList<PlannedWork> PlanWith(
-        string pinnedOfferingId, decimal? reserveUsd = null, IReadOnlyDictionary<(string Agent, string Profile), string>? profileOfferings = null)
+        string pinnedOfferingId, decimal? reserveUsd = null, IReadOnlyDictionary<(string Agent, string Profile), string>? profileOfferings = null,
+        OfferingCatalog? offerings = null)
     {
         var reserve = reserveUsd ?? ShareOfMoneyLimit();
+        var chains = FallbackChainsOf(offerings);
         return Plan.Select(item => new PlannedWork(
             item.ApplicationName,
             item.WorkItemName,
@@ -280,7 +291,37 @@ public sealed record Deployment(
             reserve,
             profileOfferings?.Where(entry => entry.Key.Agent == item.Assignee)
                 .ToDictionary(entry => entry.Key.Profile, entry => entry.Value, StringComparer.Ordinal), item.AgentUses, Gates.GetValueOrDefault(item.WorkItemName),
-            Catalog.SplitDepthFor(new PrincipalId(item.Assignee)) > 0)).ToArray();
+            Catalog.SplitDepthFor(new PrincipalId(item.Assignee)) > 0,
+            chains,
+            OutputLimitsOf(offerings))).ToArray();
+    }
+
+    /// <summary>Maximum output tokens by offering id, from the offerings catalog.</summary>
+    public static IReadOnlyDictionary<string, long>? OutputLimitsOf(OfferingCatalog? offerings)
+    {
+        if (offerings is null)
+        {
+            return null;
+        }
+
+        var limits = offerings.Offerings
+            .Where(offering => offering.MaxOutputTokens is > 0)
+            .ToDictionary(offering => offering.Id, offering => offering.MaxOutputTokens!.Value, StringComparer.Ordinal);
+        return limits.Count == 0 ? null : limits;
+    }
+
+    /// <summary>Fallback offering ids by starting offering id (ADR-0048).</summary>
+    public static IReadOnlyDictionary<string, IReadOnlyList<string>>? FallbackChainsOf(OfferingCatalog? offerings)
+    {
+        if (offerings is null)
+        {
+            return null;
+        }
+
+        var chains = offerings.Offerings
+            .Where(offering => offering.FallbackChain is { Count: > 0 })
+            .ToDictionary(offering => offering.Id, offering => offering.FallbackChain!, StringComparer.Ordinal);
+        return chains.Count == 0 ? null : chains;
     }
 
     private decimal? ShareOfMoneyLimit()
@@ -328,6 +369,20 @@ public sealed record Deployment(
 
         return decimal.TryParse(text[..^4].Trim(), NumberStyles.AllowDecimalPoint, CultureInfo.InvariantCulture, out var usd) && usd >= 0
             ? usd
+            : null;
+    }
+
+    /// <summary>Reads a token limit as a non-negative whole number, with an optional "tokens" suffix. Anything else is null.</summary>
+    public static long? ParseTokens(string source)
+    {
+        var text = source.Trim();
+        if (text.EndsWith("tokens", StringComparison.Ordinal))
+        {
+            text = text[..^"tokens".Length].Trim();
+        }
+
+        return long.TryParse(text, NumberStyles.None, CultureInfo.InvariantCulture, out var count) && count >= 0
+            ? count
             : null;
     }
 

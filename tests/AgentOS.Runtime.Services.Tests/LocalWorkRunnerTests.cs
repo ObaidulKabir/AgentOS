@@ -497,6 +497,107 @@ public class LocalWorkRunnerTests
         Assert.Equal("fast", result.State!.AllocationOf("compose")!.Profile);
     }
 
+    [Fact]
+    public void ATokenLimitIsEnforcedAndDoesNotWarn()
+    {
+        var deployment = App("""
+            module demo.tokens
+            capability Note(deadline: Duration) -> Text { effects none }
+            agent Writer {
+              role "You write."
+              provides Note
+              autonomy { allow call
+                allow publish }
+            }
+            application Brief {
+              input deadline: Duration = 30 min
+              budget {
+                tokens <= 1000
+                wallTime <= deadline
+              }
+              objective Goal achievement {
+                work note = Note(deadline) by Writer
+              }
+            }
+            """);
+
+        Assert.True(deployment.Catalog.HasTokenLimit);
+        Assert.Equal(1000, deployment.Catalog.SmallestTokenHardLimit);
+        Assert.DoesNotContain(deployment.Warnings, warning => warning.Contains("tokens", StringComparison.Ordinal));
+        // A time limit beside it is enforced too (ADR-0050).
+        Assert.Equal(TimeSpan.FromMinutes(30), deployment.WallTime);
+        Assert.DoesNotContain(deployment.Warnings, warning => warning.Contains("wallTime", StringComparison.Ordinal));
+    }
+
+    [Fact]
+    public async Task CrossingTheTokenWarningShareRecordsTheThreshold()
+    {
+        var deployment = App("""
+            module demo.tokens
+            capability Gather(text: Text) -> Text { effects none }
+            capability Compose(findings: Text) -> Text { effects none }
+            agent Writer {
+              role "Write."
+              provides Gather
+              provides Compose
+              profile fast { model { require tier >= basic } }
+              autonomy { allow call
+                allow publish }
+            }
+            application Brief {
+              input text: Text
+              budget { tokens <= 1000 warn at 80% }
+              objective Goal achievement {
+                work gather = Gather(text) by Writer
+                work compose = Compose(gather.output) by Writer
+              }
+              on Budget.ThresholdReached where event.scope == execution {
+                switch Writer to profile fast
+              }
+            }
+            """);
+        var offerings = OfferingCatalog.Parse("""
+            { "version": "t", "offerings": {
+              "pinned-1": { "modelFamily": "f", "tier": "basic", "contextWindow": 8000, "maxOutputTokens": 4 },
+              "fast-1": { "modelFamily": "f", "tier": "basic", "contextWindow": 8000, "maxOutputTokens": 4 }
+            } }
+            """);
+        var gateway = new TokenGateway(used: 900);
+        var store = new InMemoryExecutionStore();
+        var runner = new LocalWorkRunner(new AdmissionPipeline(store, deployment.Catalog), gateway);
+        var executionId = new ExecutionId("exec-token-threshold");
+        var plan = deployment.PlanWith(
+            "pinned-1",
+            reserveUsd: null,
+            profileOfferings: new Dictionary<(string, string), string> { [("Writer", "fast")] = "fast-1" },
+            offerings: offerings);
+
+        var result = await runner.RunPlanAsync(
+            deployment.Tenant, deployment.Host, executionId, new CorrelationId("corr"), plan, "x",
+            thresholdSwitches: deployment.ThresholdSwitches);
+
+        Assert.True(result.Completed, result.Failure);
+        Assert.True(result.State!.BudgetThresholdReached);
+        Assert.Equal("fast", result.State.ProfileOf("Writer"));
+        Assert.Equal(["pinned-1", "fast-1"], gateway.Offerings.ToArray());
+        var events = await store.ExecutionEventsAsync(executionId);
+        Assert.Contains(events, happened => happened.Type == EventTypes.BudgetThresholdReached);
+        Assert.All(result.State.ModelCalls.Where(call => call.Content is not null), call => Assert.Equal(900, call.ActualTokens));
+    }
+
+    private sealed class TokenGateway(int used) : IInferenceGateway
+    {
+        private readonly List<string> _offerings = [];
+
+        public IReadOnlyList<string> Offerings => _offerings;
+
+        public Task<InferenceResponse> CompleteAsync(InferenceRequest request, CancellationToken cancellationToken = default)
+        {
+            _offerings.Add(request.OfferingId);
+            return Task.FromResult(new InferenceResponse(request.OfferingId, "out:" + request.WorkItemName, InputTokens: used, OutputTokens: 0));
+        }
+    }
+
     private static Deployment CompileMarketBrief()
     {
         var host = new Principal(new PrincipalId("aos-local"), CommandOrigin.System);
@@ -635,6 +736,13 @@ public class LocalWorkRunnerTests
 
         Assert.Equal(key, resolved.Key);
         Assert.Equal(enforcement, resolved.Enforcement);
+    }
+
+    private static Deployment App(string source)
+    {
+        var compiled = Deployment.Compile(source, Tenant, Issuer, callers: []);
+        Assert.True(compiled.Error is null, compiled.Error + ": " + string.Join("; ", compiled.Diagnostics.Diagnostics));
+        return compiled.Deployment!;
     }
 
     private static Deployment Summarizer(params string[] autonomy) => Summarizer(autonomy, policy: null);

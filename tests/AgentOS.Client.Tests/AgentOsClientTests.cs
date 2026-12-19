@@ -49,16 +49,17 @@ public class AgentOsClientTests
     }
 
     [Fact]
-    public async Task AKeyUsedForAnotherExecutionIsRefusedAndNotReportedAsStarted()
+    public async Task AKeyUsedForAnotherExecutionReturnsTheOriginalAndStartsNothing()
     {
         await using var host = await TestHost.Start();
         var client = host.Client();
         await client.StartAsync(new StartRequest("summarize", executionId: "exec-1", idempotencyKey: "order-7"), _soon);
 
-        var refused = await Assert.ThrowsAsync<CommandRejectedException>(() =>
-            client.StartAsync(new StartRequest("summarize", executionId: "exec-2", idempotencyKey: "order-7"), _soon));
+        // The key names the execution it first started, whatever id the repeat gives (ADR-0052).
+        var again = await client.StartAsync(new StartRequest("summarize", executionId: "exec-2", idempotencyKey: "order-7"), _soon);
 
-        Assert.Equal("Deduplication", refused.DecidingStage);
+        Assert.True(again.Duplicate);
+        Assert.Equal("exec-1", again.Execution.Id);
         Assert.Null(await host.Store.FindExecutionAsync(new ExecutionId("exec-2")));
         Assert.Throws<ArgumentException>(() => new StartRequest("summarize", idempotencyKey: "order-7"));
     }

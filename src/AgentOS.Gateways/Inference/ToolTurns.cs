@@ -18,4 +18,4 @@ public sealed record TurnMessage(string Role, string? Content = null, IReadOnlyL
 public sealed record TurnRequest(string OfferingId, IReadOnlyList<TurnMessage> Messages, IReadOnlyList<ToolDefinition> Tools, string WorkItemName = "");
 
 /// <summary>What the model answered: text, tool requests, or both. <see cref="CostUsd"/> is null when the provider reported none.</summary>
-public sealed record TurnResponse(string OfferingId, string? Content, IReadOnlyList<ToolCallRequest> ToolCalls, decimal? CostUsd = null);
+public sealed record TurnResponse(string OfferingId, string? Content, IReadOnlyList<ToolCallRequest> ToolCalls, decimal? CostUsd = null, int? InputTokens = null, int? OutputTokens = null);

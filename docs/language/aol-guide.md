@@ -254,7 +254,7 @@ dotnet run --project src/AgentOS.Cli -- run --local samples/MarketBrief/MarketBr
 
 `wallTime <= deadline` gives the execution 30 minutes, the default of its `deadline` input, counted from its start. A timer stored with the execution holds the deadline. When it fires, the execution fails with the reason, and an open model call is stopped. Running the program again does not give it more time. A limit can also be written directly, as in `wallTime <= 10 min`.
 
-The quality gate that is not run is reported on the error stream. The money limit is enforced: each planned call reserves an equal share of it before the call is sent, and a call is refused when its share no longer fits. After the call, its real cost replaces the reservation when the provider connection gives a price (see [Call a real model](#call-a-real-model)); otherwise the reservation counts as the cost. A call that costs more than was left keeps its response, and the next call is refused. The per-agent `spend` rules are not enforced yet.
+The quality gate that is not run is reported on the error stream. A token limit is enforced: each call reserves its request (about four characters per token) plus the offering's `maxOutputTokens` before it is sent, then settles at the tokens the provider reports, or keeps the whole reservation when usage is missing. A reservation that would pass the limit is refused. The money limit is enforced: each planned call reserves an equal share of it before the call is sent, and a call is refused when its share no longer fits. After the call, its real cost replaces the reservation when the provider connection gives a price (see [Call a real model](#call-a-real-model)); otherwise the reservation counts as the cost. A call that costs more than was left keeps its response, and the next call is refused. The per-agent `spend` rules are not enforced yet.
 
 `warn at 80%` raises `Budget.ThresholdReached` once, after the work item during which money (spent plus reserved) or model calls reached that share of the limit. A reaction on it may `switch` an agent to one of its profiles, which affects work not yet started. With a pinned `--offering`, say which offering a profile uses with `--profile-offering Writer.fast=<offering id>`; without it the switch is recorded and the offering stays the same. With [`--offerings`](#let-agent-os-choose-the-model), the profile's own requirements choose instead. The REST API cannot map a profile to a pinned offering. Other reactions, other reaction commands and quality gates are reported as not run.
 
@@ -400,7 +400,19 @@ The work item's instruction becomes the system message and its input the user me
 
 To record what each call costs, add the provider's price to the offering as `usdPerMillionInputTokens` and `usdPerMillionOutputTokens`. Give both or neither. The cost comes from the token counts the provider returns. Without a price or token counts, the money budget counts the reservation instead. A failed attempt records no cost, even if the provider charged for it.
 
+To limit how long one answer can be, add `maxOutputTokens` to the offering. It is sent with every request, so it also limits what one call can cost. On models that reason before answering, the reasoning counts towards it. An answer that reaches the limit is a failed call, because it is incomplete. Without the setting, an OpenAI-compatible provider applies its own limit, and the Anthropic adapter asks for 8,192.
+
 `apiBaseUrl` and `modelId` are the two fields ModelLattice reports as an offering's connection, so a connections file can be filled from ModelLattice's catalog. ModelLattice itself never calls the provider.
+
+### Give agents tools
+
+`--tools` names a file that connects the capabilities an agent `uses` to real tools. Each entry is an HTTP tool (`method`, `baseUrl` and `path`) or a tool on an MCP server (`mcp`, with its `endpoint` and `tool`). Every entry needs its `effect`. A key is named as `apiKeyEnv` and read from the environment, never from the file. [`tools.json`](../../samples/MarketBrief/smoke/tools.json) gives Market Brief a web search.
+
+```text
+dotnet run --project src/AgentOS.Cli -- run --local samples/MarketBrief/MarketBrief.aol --offering brief --input "EU payments" --providers providers.json --tools samples/MarketBrief/smoke/tools.json
+```
+
+A tool answer longer than 4,000 characters is cut. Set `maxAnswerChars` on a tool to change that, up to 100,000. Every later turn of the step sends the answer to the model again, so a higher limit costs more.
 
 ## Data
 

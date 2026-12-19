@@ -7,9 +7,15 @@ namespace AgentOS.Gateways.Inference;
 public sealed record InferenceRequest(string OfferingId, string WorkItemName, string Instruction, string InputText, string IdempotencyKey);
 
 /// <summary><see cref="CostUsd"/> is what the provider reported for the call, or null when it reported none.</summary>
-public sealed record InferenceResponse(string OfferingId, string Content, decimal? CostUsd = null);
+public sealed record InferenceResponse(string OfferingId, string Content, decimal? CostUsd = null, int? InputTokens = null, int? OutputTokens = null);
 
-public sealed class InferenceException(string message) : Exception(message);
+/// <param name="IsTransportFailure">
+/// True for provider 5xx, timeouts and unreachable networks — the only failures that advance a fallback chain (ADR-0048).
+/// </param>
+public sealed class InferenceException(string message, bool isTransportFailure = false) : Exception(message)
+{
+    public bool IsTransportFailure { get; } = isTransportFailure;
+}
 
 /// <summary>Model calls are network I/O, so the port is asynchronous and cancellable. Implementations must allow concurrent calls.</summary>
 public interface IInferenceGateway

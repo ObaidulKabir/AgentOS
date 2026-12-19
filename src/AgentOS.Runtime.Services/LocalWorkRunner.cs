@@ -521,7 +521,9 @@ public sealed class LocalWorkRunner
             WithJudges(item.Gate, selection),
             workInput.Sources,
             spaceName,
-            item.MaySplit);
+            item.MaySplit,
+            item.FallbackChains?.GetValueOrDefault(offering),
+            item.OutputLimits);
         var ran = await RunWithSplitsAsync(tenant, issuer, executionId, correlationId, workStep, opening, cancellationToken).ConfigureAwait(false);
         return await ReactAsync(tenant, issuer, executionId, correlationId, ran, dispatcher, cancellationToken).ConfigureAwait(false);
     }
@@ -643,7 +645,8 @@ public sealed class LocalWorkRunner
             Gate: null,
             Inputs: sources,
             Space: null,
-            MaySplit: parent.MaySplit);
+            MaySplit: parent.MaySplit,
+            OutputLimits: parent.OutputLimits);
     }
 
     /// <summary>The versions a step pinned when it began, by work item name (ADR-0041 decision 4).</summary>
@@ -743,6 +746,9 @@ public sealed class LocalWorkRunner
 }
 
 /// <summary>One planned work item. A plan lists dependencies before the items that need them.</summary>
+/// <param name="FallbackChains">
+/// Fallback offering ids by starting offering id, from the offerings catalog (ADR-0048).
+/// </param>
 public sealed record PlannedWork(
     string ApplicationName,
     string WorkItemName,
@@ -756,7 +762,9 @@ public sealed record PlannedWork(
     IReadOnlyDictionary<string, string>? ProfileOfferings = null,
     IReadOnlyList<string>? AgentUses = null,
     GateDefinition? Gate = null,
-    bool MaySplit = false);
+    bool MaySplit = false,
+    IReadOnlyDictionary<string, IReadOnlyList<string>>? FallbackChains = null,
+    IReadOnlyDictionary<string, long>? OutputLimits = null);
 
 /// <summary>Choose each work item's offering from <paramref name="Catalog"/> instead of pinning one.</summary>
 public sealed record ModelSelection(AgentOS.Resources.OfferingCatalog Catalog, ModelNeeds Needs);

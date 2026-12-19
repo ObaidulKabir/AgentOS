@@ -1,19 +1,39 @@
 using System.Net.Http.Headers;
-using System.Net.Http.Json;
 using System.Text.Json;
 using System.Text.Json.Nodes;
 
 namespace AgentOS.Gateways.Inference;
 
 /// <summary>
+/// Which wire shape an offering's provider speaks. The connections file names it so a host can
+/// route each offering to the matching adapter (ADR-0049).
+/// </summary>
+public enum InferenceAdapterKind
+{
+    /// <summary>OpenAI Chat Completions (OpenAI, OpenRouter, Azure OpenAI, Ollama, vLLM, …).</summary>
+    OpenAiCompatible,
+
+    /// <summary>Anthropic Messages API (<c>x-api-key</c> + <c>/v1/messages</c>).</summary>
+    AnthropicMessages,
+}
+
+/// <summary>
 /// Where one offering is served: the provider's API base URL and its own model id (the two
 /// fields ModelLattice reports as an offering's connection), and the API key. Only the gateway
 /// holds the key (ADR-0015), and <see cref="ToString"/> never shows it.
 /// <see cref="Price"/> is optional; without it a call reports no cost.
+/// <see cref="MaxOutputTokens"/> is optional; it is sent with every request, so one answer has a known upper cost.
+/// <see cref="Adapter"/> chooses which gateway speaks that provider's wire format.
 /// </summary>
 public sealed class ProviderConnection
 {
-    public ProviderConnection(Uri apiBaseUrl, string modelId, string apiKey, TokenPrice? price = null)
+    public ProviderConnection(
+        Uri apiBaseUrl,
+        string modelId,
+        string apiKey,
+        TokenPrice? price = null,
+        InferenceAdapterKind adapter = InferenceAdapterKind.OpenAiCompatible,
+        int? maxOutputTokens = null)
     {
         ArgumentNullException.ThrowIfNull(apiBaseUrl);
         ArgumentException.ThrowIfNullOrWhiteSpace(modelId);
@@ -30,21 +50,38 @@ public sealed class ProviderConnection
             throw new ArgumentException("The API base URL must use https, or http on this machine only.", nameof(apiBaseUrl));
         }
 
+        if (adapter is not (InferenceAdapterKind.OpenAiCompatible or InferenceAdapterKind.AnthropicMessages))
+        {
+            throw new ArgumentOutOfRangeException(nameof(adapter));
+        }
+
+        if (maxOutputTokens is <= 0)
+        {
+            throw new ArgumentOutOfRangeException(nameof(maxOutputTokens), maxOutputTokens, "The output limit must be a positive number of tokens.");
+        }
+
         ApiBaseUrl = apiBaseUrl;
         ModelId = modelId;
         ApiKey = apiKey;
         Price = price;
+        Adapter = adapter;
+        MaxOutputTokens = maxOutputTokens;
     }
 
     public TokenPrice? Price { get; }
+
+    /// <summary>The most tokens one answer may have, or null to leave it to the adapter or the provider.</summary>
+    public int? MaxOutputTokens { get; }
 
     public Uri ApiBaseUrl { get; }
 
     public string ModelId { get; }
 
+    public InferenceAdapterKind Adapter { get; }
+
     internal string ApiKey { get; }
 
-    public override string ToString() => $"{ModelId} at {ApiBaseUrl}";
+    public override string ToString() => $"{ModelId} at {ApiBaseUrl} ({Adapter})";
 }
 
 /// <summary>What the provider charges for one offering, in USD per million tokens.</summary>
@@ -60,7 +97,6 @@ public sealed record TokenPrice(decimal InputUsdPerMillion, decimal OutputUsdPer
 public sealed class OpenAiCompatibleInferenceGateway : IInferenceGateway
 {
     private const int MaxErrorDetail = 300;
-    private static readonly JsonSerializerOptions Json = new(JsonSerializerDefaults.Web);
 
     private readonly Dictionary<string, ProviderConnection> _connections;
     private readonly HttpClient _http;
@@ -83,13 +119,10 @@ public sealed class OpenAiCompatibleInferenceGateway : IInferenceGateway
     {
         ArgumentNullException.ThrowIfNull(request);
         var connection = Connection(request.OfferingId);
-        var body = await PostAsync(
-            request.OfferingId,
-            connection,
-            JsonContent.Create(
-                new ChatRequest(connection.ModelId, [new ChatMessage("system", request.Instruction), new ChatMessage("user", request.InputText)]),
-                options: Json),
-            cancellationToken).ConfigureAwait(false);
+        var payload = Payload(connection, new JsonArray(
+            new JsonObject { ["role"] = "system", ["content"] = request.Instruction },
+            new JsonObject { ["role"] = "user", ["content"] = request.InputText }));
+        var body = await PostAsync(request.OfferingId, connection, payload, cancellationToken).ConfigureAwait(false);
 
         string? content;
         try
@@ -106,7 +139,8 @@ public sealed class OpenAiCompatibleInferenceGateway : IInferenceGateway
             throw new InferenceException($"Offering '{request.OfferingId}' returned no text{Detail(body, connection)}.");
         }
 
-        return new InferenceResponse(request.OfferingId, content, CostOf(body, connection.Price));
+        var usage = ReportedTokenUsage.Read(body, "prompt_tokens", "completion_tokens");
+        return new InferenceResponse(request.OfferingId, content, ReportedTokenUsage.Cost(usage.Input, usage.Output, connection.Price), usage.Input, usage.Output);
     }
 
     /// <summary>
@@ -117,11 +151,7 @@ public sealed class OpenAiCompatibleInferenceGateway : IInferenceGateway
     {
         ArgumentNullException.ThrowIfNull(request);
         var connection = Connection(request.OfferingId);
-        var payload = new JsonObject
-        {
-            ["model"] = connection.ModelId,
-            ["messages"] = new JsonArray(request.Messages.Select(ToJson).ToArray<JsonNode?>()),
-        };
+        var payload = Payload(connection, new JsonArray(request.Messages.Select(ToJson).ToArray<JsonNode?>()));
         if (request.Tools.Count > 0)
         {
             payload["tools"] = new JsonArray(request.Tools.Select(tool => (JsonNode?)new JsonObject
@@ -136,11 +166,7 @@ public sealed class OpenAiCompatibleInferenceGateway : IInferenceGateway
             }).ToArray());
         }
 
-        var body = await PostAsync(
-            request.OfferingId,
-            connection,
-            new StringContent(payload.ToJsonString(), System.Text.Encoding.UTF8, "application/json"),
-            cancellationToken).ConfigureAwait(false);
+        var body = await PostAsync(request.OfferingId, connection, payload, cancellationToken).ConfigureAwait(false);
 
         var (content, calls) = AnswerOf(request.OfferingId, body, connection);
         if (content is null && calls.Count == 0)
@@ -148,7 +174,8 @@ public sealed class OpenAiCompatibleInferenceGateway : IInferenceGateway
             throw new InferenceException($"Offering '{request.OfferingId}' returned neither text nor a tool request{Detail(body, connection)}.");
         }
 
-        return new TurnResponse(request.OfferingId, content, calls, CostOf(body, connection.Price));
+        var usage = ReportedTokenUsage.Read(body, "prompt_tokens", "completion_tokens");
+        return new TurnResponse(request.OfferingId, content, calls, ReportedTokenUsage.Cost(usage.Input, usage.Output, connection.Price), usage.Input, usage.Output);
     }
 
     private ProviderConnection Connection(string offeringId) =>
@@ -156,10 +183,34 @@ public sealed class OpenAiCompatibleInferenceGateway : IInferenceGateway
             ? connection
             : throw new InferenceException($"No provider connection for offering '{offeringId}'.");
 
-    /// <summary>Sends one chat completion request and returns the provider's answer. Every failure becomes an <see cref="InferenceException"/>.</summary>
-    private async Task<string> PostAsync(string offeringId, ProviderConnection connection, HttpContent content, CancellationToken cancellationToken)
+    private static JsonObject Payload(ProviderConnection connection, JsonArray messages)
     {
-        using var message = new HttpRequestMessage(HttpMethod.Post, Endpoint(connection)) { Content = content };
+        var payload = new JsonObject { ["model"] = connection.ModelId, ["messages"] = messages };
+        if (connection.MaxOutputTokens is { } limit)
+        {
+            payload[OutputLimitField(connection.ApiBaseUrl)] = limit;
+        }
+
+        return payload;
+    }
+
+    /// <summary>
+    /// OpenAI's and Azure OpenAI's reasoning models refuse <c>max_tokens</c>; other servers of this API
+    /// (Ollama among them) may know only that name.
+    /// </summary>
+    private static string OutputLimitField(Uri baseUrl) =>
+        baseUrl.Host.Equals("api.openai.com", StringComparison.OrdinalIgnoreCase)
+        || baseUrl.Host.EndsWith(".openai.azure.com", StringComparison.OrdinalIgnoreCase)
+            ? "max_completion_tokens"
+            : "max_tokens";
+
+    /// <summary>Sends one chat completion request and returns the provider's answer. Every failure becomes an <see cref="InferenceException"/>.</summary>
+    private async Task<string> PostAsync(string offeringId, ProviderConnection connection, JsonObject payload, CancellationToken cancellationToken)
+    {
+        using var message = new HttpRequestMessage(HttpMethod.Post, Endpoint(connection))
+        {
+            Content = new StringContent(payload.ToJsonString(), System.Text.Encoding.UTF8, "application/json"),
+        };
         message.Headers.Authorization = new AuthenticationHeaderValue("Bearer", connection.ApiKey);
 
         try
@@ -168,8 +219,15 @@ public sealed class OpenAiCompatibleInferenceGateway : IInferenceGateway
             var body = await response.Content.ReadAsStringAsync(cancellationToken).ConfigureAwait(false);
             if (!response.IsSuccessStatusCode)
             {
+                var code = (int)response.StatusCode;
                 throw new InferenceException(
-                    $"Offering '{offeringId}' failed: the provider answered {(int)response.StatusCode}{Detail(body, connection)}.");
+                    $"Offering '{offeringId}' failed: the provider answered {code}{Detail(body, connection)}.",
+                    isTransportFailure: code >= 500);
+            }
+
+            if (IsCutOff(body))
+            {
+                throw AnswerLimit.Exceeded(offeringId, connection);
             }
 
             return body;
@@ -180,16 +238,32 @@ public sealed class OpenAiCompatibleInferenceGateway : IInferenceGateway
         }
         catch (OperationCanceledException)
         {
-            throw new InferenceException($"Offering '{offeringId}' timed out.");
+            throw new InferenceException($"Offering '{offeringId}' timed out.", isTransportFailure: true);
         }
         catch (HttpRequestException ex)
         {
-            throw new InferenceException($"Offering '{offeringId}' could not be reached: {Redact(ex.Message, connection)}");
+            throw new InferenceException(
+                $"Offering '{offeringId}' could not be reached: {Redact(ex.Message, connection)}",
+                isTransportFailure: true);
         }
         catch (JsonException)
         {
             throw new InferenceException($"Offering '{offeringId}' answered with something other than a chat completion.");
         }
+    }
+
+    /// <summary>The model stopped because it ran out of output tokens, so the answer is only part of one.</summary>
+    private static bool IsCutOff(string body)
+    {
+        using var document = JsonDocument.Parse(body);
+        return document.RootElement.ValueKind == JsonValueKind.Object
+            && document.RootElement.TryGetProperty("choices", out var choices)
+            && choices.ValueKind == JsonValueKind.Array
+            && choices.GetArrayLength() > 0
+            && choices[0].ValueKind == JsonValueKind.Object
+            && choices[0].TryGetProperty("finish_reason", out var reason)
+            && reason.ValueKind == JsonValueKind.String
+            && reason.GetString() == "length";
     }
 
     private static JsonDocument ParseAnswer(string offeringId, string body)
@@ -283,34 +357,6 @@ public sealed class OpenAiCompatibleInferenceGateway : IInferenceGateway
         return null;
     }
 
-    /// <summary>
-    /// The call's cost from the token counts the provider reports and the configured price. Null when either
-    /// is missing, so the budget keeps the reservation instead of recording a cost that is too low.
-    /// </summary>
-    private static decimal? CostOf(string body, TokenPrice? price)
-    {
-        if (price is null)
-        {
-            return null;
-        }
-
-        using var document = JsonDocument.Parse(body);
-        if (!document.RootElement.TryGetProperty("usage", out var usage)
-            || usage.ValueKind != JsonValueKind.Object
-            || Tokens(usage, "prompt_tokens") is not { } input
-            || Tokens(usage, "completion_tokens") is not { } output)
-        {
-            return null;
-        }
-
-        return ((input * price.InputUsdPerMillion) + (output * price.OutputUsdPerMillion)) / 1_000_000m;
-    }
-
-    private static int? Tokens(JsonElement usage, string name) =>
-        usage.TryGetProperty(name, out var value) && value.ValueKind == JsonValueKind.Number && value.TryGetInt32(out var count) && count >= 0
-            ? count
-            : null;
-
     /// <summary>The provider's own error message when it sent one, shortened, and never with the key in it.</summary>
     private static string Detail(string body, ProviderConnection connection)
     {
@@ -350,8 +396,4 @@ public sealed class OpenAiCompatibleInferenceGateway : IInferenceGateway
 
     private static string Redact(string text, ProviderConnection connection) =>
         text.Replace(connection.ApiKey, "[redacted]", StringComparison.Ordinal);
-
-    private sealed record ChatRequest(string Model, IReadOnlyList<ChatMessage> Messages);
-
-    private sealed record ChatMessage(string Role, string Content);
 }

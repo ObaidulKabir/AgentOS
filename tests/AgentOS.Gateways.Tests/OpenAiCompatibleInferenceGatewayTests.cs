@@ -50,6 +50,54 @@ public class OpenAiCompatibleInferenceGatewayTests
         Assert.Equal(cost is null ? null : decimal.Parse(cost, System.Globalization.CultureInfo.InvariantCulture), response.CostUsd);
     }
 
+    [Theory]
+    [InlineData("https://openrouter.ai/api/v1", "max_tokens")]
+    [InlineData("https://api.openai.com/v1", "max_completion_tokens")]
+    [InlineData("https://acme.openai.azure.com/openai/v1", "max_completion_tokens")]
+    public async Task SendsTheOutputLimitOnBothKindsOfCall(string baseUrl, string field)
+    {
+        var provider = FakeProvider.Answering(HttpStatusCode.OK, Completion);
+        var gateway = LimitedGateway(provider, baseUrl, 16000);
+
+        await gateway.CompleteAsync(Request());
+        await gateway.CompleteTurnAsync(new TurnRequest("brief", [new TurnMessage("user", "hi")], []));
+
+        Assert.Equal(2, provider.Sent.Count);
+        Assert.All(provider.Sent, sent =>
+        {
+            using var body = JsonDocument.Parse(sent.Body);
+            Assert.Equal(16000, body.RootElement.GetProperty(field).GetInt32());
+        });
+    }
+
+    [Fact]
+    public async Task SendsNoOutputLimitWhenNoneIsConfigured()
+    {
+        var provider = FakeProvider.Answering(HttpStatusCode.OK, Completion);
+
+        await Gateway(provider).CompleteAsync(Request());
+
+        Assert.DoesNotContain("max_", Assert.Single(provider.Sent).Body);
+    }
+
+    [Fact]
+    public async Task AnAnswerCutOffAtItsLimitIsAFailedCallAndNotATransportFailure()
+    {
+        var provider = FakeProvider.Answering(HttpStatusCode.OK, """{"choices":[{"finish_reason":"length","message":{"content":"Half a bri"}}]}""");
+        var gateway = LimitedGateway(provider, "https://x.test/v1", 10);
+
+        var plain = await Assert.ThrowsAsync<InferenceException>(() => gateway.CompleteAsync(Request()));
+        var turn = await Assert.ThrowsAsync<InferenceException>(
+            () => gateway.CompleteTurnAsync(new TurnRequest("brief", [new TurnMessage("user", "hi")], [])));
+
+        Assert.Equal("Offering 'brief' was cut off at its output limit of 10 tokens; set a higher \"maxOutputTokens\" for it in the providers file.", plain.Message);
+        Assert.Equal(plain.Message, turn.Message);
+        Assert.False(plain.IsTransportFailure);
+    }
+
+    private static OpenAiCompatibleInferenceGateway LimitedGateway(FakeProvider provider, string baseUrl, int limit) =>
+        new(new Dictionary<string, ProviderConnection> { ["brief"] = new(new Uri(baseUrl), "m", Key, maxOutputTokens: limit) }, new HttpClient(provider));
+
     [Fact]
     public async Task AnOfferingWithoutAConnectionFailsWithoutCallingAnyProvider()
     {

@@ -68,6 +68,25 @@ public class ToolLoopTests
         Assert.Equal(429, Assert.Single(result.State!.CapabilityCalls!).Status);
     }
 
+    [Theory]
+    [InlineData(null, 4000)]
+    [InlineData(6000, 6000)]
+    public async Task ALongAnswerIsCutAtTheToolsOwnLimitInTheJournalAndForTheModel(int? limit, int kept)
+    {
+        var tools = new Tools(HttpStatusCode.OK, new string('a', 7000));
+        var gateway = new ScriptedTurnGateway(new Dictionary<string, IEnumerable<TurnResponse>>
+        {
+            ["compose"] = [Ask("call-1", "Search", """{"q":"x"}"""), Text("Done.")],
+        });
+
+        var (result, _) = await RunAsync(gateway, tools, ["Search"], limit);
+
+        Assert.True(result.Completed, result.Failure);
+        var expected = new string('a', kept) + "…";
+        Assert.Equal(expected, Assert.Single(result.State!.CapabilityCalls!).Body);
+        Assert.EndsWith("\n" + expected, Assert.Single(gateway.Requests[1].Messages, m => m.Role == "tool").Content, StringComparison.Ordinal);
+    }
+
     [Fact]
     public async Task ALoopStopsAfterFiveToolRounds()
     {
@@ -127,7 +146,7 @@ public class ToolLoopTests
     private static TurnResponse Text(string text) => new("pinned-1", text, []);
 
     private static async Task<(LocalRunResult Result, InMemoryExecutionStore Store)> RunAsync(
-        ScriptedTurnGateway gateway, Tools tools, string[] offered)
+        ScriptedTurnGateway gateway, Tools tools, string[] offered, int? searchLimit = null)
     {
         var store = new InMemoryExecutionStore();
         var catalog = new AdmissionCatalog(
@@ -147,7 +166,8 @@ public class ToolLoopTests
         var pipeline = new AdmissionPipeline(store, catalog);
         var routes = new Dictionary<string, ToolRoute>(StringComparer.Ordinal)
         {
-            ["Search"] = new(new ToolDefinition("Search", "Searches the index.", JsonNode.Parse("""{"type":"object"}""")!), "read.external"),
+            ["Search"] = new(new ToolDefinition("Search", "Searches the index.", JsonNode.Parse("""{"type":"object"}""")!), "read.external",
+                searchLimit ?? StandardLoop.MaxToolAnswerChars),
             ["Publish"] = new(new ToolDefinition("Publish", "Publishes a brief.", JsonNode.Parse("""{"type":"object"}""")!), "write.external"),
         };
         var loop = new StandardLoop(pipeline, gateway, tools: new ToolCatalog(routes, tools.Gateway));

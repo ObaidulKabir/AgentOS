@@ -55,8 +55,11 @@ public static class ModelLatticeAdapter
             var provider = Text(offering, "provider_name")!;
             var connection = Object(offering, "connection");
             var developer = developers.GetValueOrDefault(Text(offering, "model_id") ?? "");
-            var window = Object(offering, "limits") is { } limits && limits.TryGetProperty("max_context_tokens", out var size)
+            var limitsObject = Object(offering, "limits");
+            var window = limitsObject is { } limits && limits.TryGetProperty("max_context_tokens", out var size)
                 && size.TryGetInt64(out var tokens) ? tokens : (long?)null;
+            var maxOutput = limitsObject is { } outputLimits && outputLimits.TryGetProperty("max_output_tokens", out var maxOutputElement)
+                && maxOutputElement.TryGetInt64(out var outputTokens) && outputTokens > 0 ? outputTokens : (long?)null;
             if (developer is null || window is null)
             {
                 skipped.Add($"'{name}' has no {(developer is null ? "developer" : "context window")} listed");
@@ -103,11 +106,33 @@ public static class ModelLatticeAdapter
                 ["modelId"] = modelId,
                 ["apiKeyEnv"] = keyVariable,
             };
+            if (maxOutput is { } capped)
+            {
+                entry["maxOutputTokens"] = capped;
+            }
             // Half a price would under-count every call, so both or neither.
             if (Price(prices, "input_token") is { } input && Price(prices, "output_token") is { } output)
             {
                 entry["usdPerMillionInputTokens"] = input;
                 entry["usdPerMillionOutputTokens"] = output;
+            }
+
+            // ModelLattice names the chain fallback_chain; the local projection uses fallbackChain (ADR-0048).
+            if (offering.TryGetProperty("fallback_chain", out var chain) && chain.ValueKind == JsonValueKind.Array)
+            {
+                var local = new JsonArray();
+                foreach (var item in chain.EnumerateArray())
+                {
+                    if (item.ValueKind == JsonValueKind.String && !string.IsNullOrWhiteSpace(item.GetString()))
+                    {
+                        local.Add(item.GetString()!.Trim());
+                    }
+                }
+
+                if (local.Count > 0)
+                {
+                    entry["fallbackChain"] = local;
+                }
             }
 
             snapshot[name] = entry;

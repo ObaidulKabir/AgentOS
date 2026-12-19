@@ -9,6 +9,10 @@ public sealed class OfferingCatalogException(string message) : Exception(message
 /// What selection knows about one model offering: a local projection (ADR-0008), usually a snapshot taken from
 /// ModelLattice. A null price means the price is not known.
 /// </summary>
+/// <param name="FallbackChain">
+/// Other offering ids to try, in order, after a transport failure on this offering (ADR-0048).
+/// Empty when none are declared.
+/// </param>
 public sealed record ModelOffering(
     string Id,
     string ModelFamily,
@@ -17,7 +21,9 @@ public sealed record ModelOffering(
     long ContextWindow,
     IReadOnlyList<string> Capabilities,
     decimal? InputUsdPerMillion,
-    decimal? OutputUsdPerMillion);
+    decimal? OutputUsdPerMillion,
+    IReadOnlyList<string>? FallbackChain = null,
+    long? MaxOutputTokens = null);
 
 /// <summary>The environment's offerings and the version of that list, which every allocation records.</summary>
 public sealed record OfferingCatalog(string Version, IReadOnlyList<ModelOffering> Offerings)
@@ -87,7 +93,57 @@ public sealed record OfferingCatalog(string Version, IReadOnlyList<ModelOffering
             : [];
         return new ModelOffering(
             id, family, Text(entry, "provider"), tier, tokens, capabilities,
-            Price(entry, "usdPerMillionInputTokens"), Price(entry, "usdPerMillionOutputTokens"));
+            Price(entry, "usdPerMillionInputTokens"), Price(entry, "usdPerMillionOutputTokens"),
+            FallbackChain(entry, id), MaxOutput(entry, id));
+    }
+
+    /// <summary>Reads <c>fallbackChain</c> as an ordered list of other offering ids (ADR-0048).</summary>
+    private static IReadOnlyList<string>? FallbackChain(JsonElement entry, string id)
+    {
+        if (!entry.TryGetProperty("fallbackChain", out var chain) && !entry.TryGetProperty("fallback_chain", out chain))
+        {
+            return null;
+        }
+
+        if (chain.ValueKind != JsonValueKind.Array)
+        {
+            throw new OfferingCatalogException($"offering '{id}' needs \"fallbackChain\" as an array of offering ids");
+        }
+
+        var list = new List<string>();
+        foreach (var item in chain.EnumerateArray())
+        {
+            if (item.ValueKind != JsonValueKind.String || string.IsNullOrWhiteSpace(item.GetString()))
+            {
+                throw new OfferingCatalogException($"offering '{id}' needs \"fallbackChain\" as an array of offering ids");
+            }
+
+            var next = item.GetString()!.Trim();
+            if (next == id || list.Contains(next, StringComparer.Ordinal))
+            {
+                continue;
+            }
+
+            list.Add(next);
+        }
+
+        return list.Count == 0 ? null : list;
+    }
+
+    /// <summary>Reads <c>maxOutputTokens</c> (or <c>max_output_tokens</c>) as a positive token count.</summary>
+    private static long? MaxOutput(JsonElement entry, string id)
+    {
+        if (!entry.TryGetProperty("maxOutputTokens", out var value) && !entry.TryGetProperty("max_output_tokens", out value))
+        {
+            return null;
+        }
+
+        if (value.ValueKind != JsonValueKind.Number || !value.TryGetInt64(out var tokens) || tokens <= 0)
+        {
+            throw new OfferingCatalogException($"offering '{id}' needs \"maxOutputTokens\" as a positive number of tokens");
+        }
+
+        return tokens;
     }
 
     private static string? Text(JsonElement entry, string name) =>

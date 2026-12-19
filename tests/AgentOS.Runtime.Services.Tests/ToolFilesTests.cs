@@ -56,6 +56,41 @@ public class ToolFilesTests
     }
 
     [Fact]
+    public void AToolMaySetHowMuchOfAnAnswerIsKept()
+    {
+        var longer = Tools.Replace("\"method\"", "\"maxAnswerChars\":16000,\"method\"", StringComparison.Ordinal);
+
+        Assert.Equal(16000, ToolFiles.ParseTools(longer, _ => "k").Routes["Search"].MaxAnswerChars);
+        Assert.Equal(StandardLoop.MaxToolAnswerChars, ToolFiles.ParseTools(Tools, _ => "k").Routes["Search"].MaxAnswerChars);
+    }
+
+    [Theory]
+    [InlineData("0")]
+    [InlineData("100001")]
+    [InlineData("\"16000\"")]
+    [InlineData("null")]
+    public void AnAnswerLimitThatIsNotAUsableNumberIsRefused(string limit)
+    {
+        var bad = Tools.Replace("\"method\"", "\"maxAnswerChars\":" + limit + ",\"method\"", StringComparison.Ordinal);
+
+        var problem = Assert.Throws<ToolFileException>(() => ToolFiles.ParseTools(bad, _ => "k"));
+
+        Assert.Contains("maxAnswerChars", problem.Message, StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public void TheMarketBriefSearchToolNeedsNoKeyAndOnlyReads()
+    {
+        var file = Path.Combine(Path.GetDirectoryName(MarketBriefPath())!, "smoke", "tools.json");
+
+        var route = Assert.Single(ToolFiles.ParseTools(File.ReadAllText(file), _ => null).Routes);
+
+        Assert.Equal("Search", route.Key);
+        Assert.Equal("read.external", route.Value.EffectClass);
+        Assert.Equal(16000, route.Value.MaxAnswerChars);
+    }
+
+    [Fact]
     public void AnMcpToolParsesFromTheToolsFileWithItsEffectAndServerName()
     {
         const string mcp = """{"tools":{"Index":{"effect":"read.external","mcp":{"endpoint":"https://mcp.example.test/mcp","tool":"search_index"}}}}""";

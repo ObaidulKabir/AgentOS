@@ -3,8 +3,11 @@ using AgentOS.Gateways.Tools;
 
 namespace AgentOS.Agent;
 
-/// <summary>A tool a model may ask for, with the effect class its capability declares (ADR-0039).</summary>
-public sealed record ToolRoute(ToolDefinition Definition, string EffectClass);
+/// <summary>
+/// A tool a model may ask for, with the effect class its capability declares (ADR-0039). An answer longer than
+/// <see cref="MaxAnswerChars"/> is cut before it is journaled and shown to the model.
+/// </summary>
+public sealed record ToolRoute(ToolDefinition Definition, string EffectClass, int MaxAnswerChars = StandardLoop.MaxToolAnswerChars);
 
 /// <summary>
 /// The tools this runtime can call, by capability name, and the gateway that calls them. A step offers the model only

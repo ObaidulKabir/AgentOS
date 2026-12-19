@@ -16,7 +16,8 @@ public static class ToolFiles
 {
     /// <summary>
     /// <c>{ "tools": { "Search": { "effect": "read.external", "method": "GET", "baseUrl": "https://...", "path": "/search",
-    /// "description": "...", "parameters": { ... }, "idempotencyHeader": "Idempotency-Key", "apiKeyEnv": "SEARCH_KEY" } } }</c>.
+    /// "description": "...", "parameters": { ... }, "idempotencyHeader": "Idempotency-Key", "apiKeyEnv": "SEARCH_KEY",
+    /// "maxAnswerChars": 16000 } } }</c>.
     /// A key is read from the environment variable named, and never from the file.
     /// </summary>
     public static ToolCatalog ParseTools(string json, Func<string, string?> environment, HttpClient? http = null)
@@ -70,7 +71,7 @@ public static class ToolFiles
             }
 
             var parameters = entry["parameters"]?.DeepClone() ?? new JsonObject { ["type"] = "object" };
-            routes[name] = new ToolRoute(new ToolDefinition(name, Text(entry, "description") ?? name, parameters), effect);
+            routes[name] = new ToolRoute(new ToolDefinition(name, Text(entry, "description") ?? name, parameters), effect, AnswerLimit(name, entry));
 
             if (Text(entry, "apiKeyEnv") is { } variable)
             {
@@ -126,6 +127,21 @@ public static class ToolFiles
         }
 
         return scripts;
+    }
+
+    /// <summary>The highest limit a tool may set. Every later turn sends its answers to the model again, so a longer one costs each time.</summary>
+    private const int HighestAnswerLimit = 100_000;
+
+    private static int AnswerLimit(string name, JsonObject entry)
+    {
+        if (!entry.ContainsKey("maxAnswerChars"))
+        {
+            return StandardLoop.MaxToolAnswerChars;
+        }
+
+        return entry["maxAnswerChars"] is JsonValue value && value.TryGetValue<int>(out var limit) && limit is > 0 and <= HighestAnswerLimit
+            ? limit
+            : throw new ToolFileException($"tool '{name}' needs \"maxAnswerChars\" to be a whole number from 1 to {HighestAnswerLimit}");
     }
 
     private static TurnResponse Turn(string workItem, JsonNode? node)
