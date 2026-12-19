@@ -658,6 +658,13 @@ public static class Cli
         var state = result.State;
         if (!result.Completed || state is null)
         {
+            // Many failures carry no state, so the store is asked. The reason comes last, where it is seen after long work.
+            state = await store.FindExecutionAsync(executionId, cancellationToken).ConfigureAwait(false) ?? state;
+            if (state is not null && state.Tenant == deployment.Tenant)
+            {
+                RunProgress.Write(state, await store.ExecutionEventsAsync(executionId, cancellationToken: cancellationToken).ConfigureAwait(false), stderr);
+            }
+
             stderr.WriteLine($"aos: run failed — {result.Failure}");
             if (state?.Phase == ExecutionPhase.Failed)
             {
