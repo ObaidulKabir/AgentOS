@@ -393,7 +393,19 @@ The work item's instruction becomes the system message and its input the user me
 
 To record what each call costs, add the provider's price to the offering as `usdPerMillionInputTokens` and `usdPerMillionOutputTokens`. Give both or neither. The cost comes from the token counts the provider returns. Without a price or token counts, the money budget counts the reservation instead. A failed attempt records no cost, even if the provider charged for it.
 
+To limit how long one answer can be, add `maxOutputTokens` to the offering. It is sent with every request, so it also limits what one call can cost. On models that reason before answering, the reasoning counts towards it. An answer that reaches the limit is a failed call, because it is incomplete. Without the setting, an OpenAI-compatible provider applies its own limit, and the Anthropic adapter asks for 8,192.
+
 `apiBaseUrl` and `modelId` are the two fields ModelLattice reports as an offering's connection, so a connections file can be filled from ModelLattice's catalog. ModelLattice itself never calls the provider.
+
+### Give agents tools
+
+`--tools` names a file that connects the capabilities an agent `uses` to real tools. Each entry is an HTTP tool (`method`, `baseUrl` and `path`) or a tool on an MCP server (`mcp`, with its `endpoint` and `tool`). Every entry needs its `effect`. A key is named as `apiKeyEnv` and read from the environment, never from the file. [`tools.json`](../../samples/MarketBrief/smoke/tools.json) gives Market Brief a web search.
+
+```text
+dotnet run --project src/AgentOS.Cli -- run --local samples/MarketBrief/MarketBrief.aol --offering brief --input "EU payments" --providers providers.json --tools samples/MarketBrief/smoke/tools.json
+```
+
+A tool answer longer than 4,000 characters is cut. Set `maxAnswerChars` on a tool to change that, up to 100,000. Every later turn of the step sends the answer to the model again, so a higher limit costs more.
 
 ## Data
 

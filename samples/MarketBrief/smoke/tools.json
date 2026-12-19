@@ -1,0 +1,33 @@
+{
+  "tools": {
+    "Search": {
+      "effect": "read.external",
+      "description": "Searches the web and returns the title, address, date and relevant passages of each page found.",
+      "parameters": {
+        "type": "object",
+        "properties": {
+          "query": {
+            "type": "string",
+            "description": "A description of the page you want, not only keywords."
+          },
+          "objective": {
+            "type": "string",
+            "description": "The facts you need, and which sources should rank first."
+          },
+          "numResults": {
+            "type": "integer",
+            "minimum": 1,
+            "maximum": 5,
+            "description": "How many pages to return. Use 5 unless you need fewer."
+          }
+        },
+        "required": ["query", "objective", "numResults"]
+      },
+      "maxAnswerChars": 16000,
+      "mcp": {
+        "endpoint": "https://mcp.exa.ai/mcp",
+        "tool": "web_search_exa"
+      }
+    }
+  }
+}

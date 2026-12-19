@@ -38,7 +38,7 @@ public sealed partial class StandardLoop
             + "When they finish you get their outputs and write your result from them.",
         JsonNode.Parse("""{"type":"object","properties":{"items":{"type":"array","items":{"type":"object","properties":{"name":{"type":"string"},"instruction":{"type":"string"},"after":{"type":"array","items":{"type":"string"}}},"required":["name","instruction"]}}},"required":["items"]}""")!);
 
-    /// <summary>The longest tool answer kept in the journal and shown to the model.</summary>
+    /// <summary>The longest tool answer kept in the journal and shown to the model, unless the tool sets its own limit.</summary>
     public const int MaxToolAnswerChars = 4000;
 
     /// <summary>A step runs the turn path when it has tools, a space, or may split.</summary>
@@ -513,7 +513,7 @@ public sealed partial class StandardLoop
             key: "answer:" + executionId.Value + ":" + step.WorkItemName + ":" + callKey,
             type: CommandTypes.CompleteCapabilityInvocation,
             revision: state.Revision,
-            payload: new CompleteCapabilityInvocationPayload(step.WorkItemName, capability, callKey, status, Trim(body)),
+            payload: new CompleteCapabilityInvocationPayload(step.WorkItemName, capability, callKey, status, Trim(body, RouteOffered(step, capability)?.MaxAnswerChars ?? MaxToolAnswerChars)),
             cancellationToken).ConfigureAwait(false);
         return !answered.Accepted || answered.State is null
             ? (null, new LocalRunResult(false, start, null, null, answered.Message, Rejection: answered))
@@ -809,8 +809,8 @@ public sealed partial class StandardLoop
         }
     }
 
-    private static string Trim(string body) =>
-        body.Length <= MaxToolAnswerChars ? body : body[..MaxToolAnswerChars] + "…";
+    private static string Trim(string body, int limit = MaxToolAnswerChars) =>
+        body.Length <= limit ? body : body[..limit] + "…";
 
     private static LocalRunResult Failure(AdmissionResult start, ExecutionState state, string message) =>
         new(false, start, null, null, Shorten(message), state);
