@@ -1,0 +1,11 @@
+{
+  "productName": "Agent OS [owner's decision]",
+  "domain": "https://example.invalid",
+  "domainPlaceholder": "[owner's decision]",
+  "contactAddress": "[owner's decision]",
+  "pilotPrice": "[owner's decision]",
+  "supportPeriod": "[owner's decision]",
+  "repositoryUrl": "https://github.com/ObaidulKabir/AgentOS",
+  "discussionsUrl": "https://github.com/ObaidulKabir/AgentOS/discussions",
+  "issuesUrl": "https://github.com/ObaidulKabir/AgentOS/issues/new/choose"
+}

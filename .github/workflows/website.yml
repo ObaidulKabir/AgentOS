@@ -1,0 +1,35 @@
+name: Website
+
+# Builds and verifies the static website on every pull request without deploying
+# (AOS-W-WEBSITE-BUILD-WITH-PLACEHOLDERS). Deployment is wired in AOS-W-WEBSITE-SKELETON
+# once the owner settles the final name, domain, and hosting account.
+
+on:
+  pull_request:
+  push:
+    branches: [master]
+    paths:
+      - "website/**"
+      - ".github/workflows/website.yml"
+
+permissions:
+  contents: read
+
+jobs:
+  build-and-check:
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: website
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+
+      - name: Build static website
+        run: npm run build
+
+      - name: Verify pages, metadata, sitemap, internal links, and zero trackers
+        run: npm run check
