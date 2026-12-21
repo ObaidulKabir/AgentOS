@@ -133,9 +133,9 @@ else
     {
         try
         {
-            quality = QualitySetup.Parse(await File.ReadAllTextAsync(qualityPath));
+            quality = await QualitySetup.ReadAsync(qualityPath);
         }
-        catch (QualitySetupException ex)
+        catch (Exception ex) when (ex is QualitySetupException or IOException or UnauthorizedAccessException)
         {
             Console.Error.WriteLine($"{qualityPath}: {ex.Message}");
             return 2;

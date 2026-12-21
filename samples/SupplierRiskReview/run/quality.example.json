@@ -3,13 +3,7 @@
     "RequiredSections": { "builtin": "contains-all", "terms": ["Identity", "Ownership", "Risk rating", "Recommendation"] },
     "Brevity": { "builtin": "max-length", "chars": 3000 }
   },
-  "calibration": {
-    "Grounding": {
-      "agreementLowerBound": 0.8,
-      "provisional": true,
-      "note": "Not measured. A stand-in until gold-set calibration exists. Replace it with a measured record before relying on this gate."
-    }
-  },
+  "calibration": {},
   "version": "example",
   "offerings": {
     "analyst": { "modelFamily": "REPLACE-analyst-model-family", "tier": "standard", "contextWindow": 200000 },

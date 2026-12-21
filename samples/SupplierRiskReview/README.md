@@ -19,7 +19,7 @@ asks an independent model whether the rating follows from the findings. One revi
 
 1. Copy `run/providers.example.json` to `run/providers.local.json` and `run/quality.example.json` to `run/quality.local.json`
    (git ignores both copies). Fill in two models from different families, and your provider's prices. The analyst model must
-   support tools.
+   support tools. Add a measured `Grounding` record for `judge` using [the calibration guide](../../docs/operations/calibration.md).
 2. Set the provider key in your own terminal. Never put it in a file.
 
    ```powershell
@@ -44,4 +44,5 @@ The application allows at most 4 USD and 12 model calls. A run makes six, or eig
 the same machine. `aos run --turns` cannot replay them yet: a recorded turn carries no cost, so each call is charged its whole
 reservation, and a run with tool calls passes the money budget before it finishes.
 
-The grounding judge's calibration record is a stand-in, not a measurement. Measure it before relying on this gate.
+The live configuration ships without calibration. The mandatory `Grounding` criterion stays inconclusive until the judge
+has a qualifying record. Remove the provisional inline score from any older local configuration.

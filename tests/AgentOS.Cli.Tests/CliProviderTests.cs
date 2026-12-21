@@ -17,7 +17,6 @@ public class CliProviderTests
             "CitationCoverage": { "builtin": "citation-coverage" },
             "Readability": { "builtin": "max-length", "chars": 4000 }
           },
-          "calibration": { "Consistency": { "agreementLowerBound": 0.9 } },
           "version": "test",
           "offerings": {
             "brief": { "modelFamily": "acme", "tier": "standard", "contextWindow": 200000 },
@@ -35,7 +34,7 @@ public class CliProviderTests
         var connections = Connections(provider.BaseUrl, keyVariable);
         // The gate runs for real: built-ins bound, Consistency calibrated, and a judge of another family (ADR-0044).
         var quality = Path.Combine(Path.GetTempPath(), $"aos-cli-test-quality-{Guid.NewGuid():N}.json");
-        File.WriteAllText(quality, Quality);
+        var calibration = AgentOS.Tests.CalibrationFixture.WriteQuality(quality, Quality, File.ReadAllText(MarketBriefPath()), "Consistency", "judge");
         var store = new InMemoryExecutionStore();
         try
         {
@@ -59,6 +58,7 @@ public class CliProviderTests
             Environment.SetEnvironmentVariable(keyVariable, null);
             File.Delete(connections);
             File.Delete(quality);
+            File.Delete(calibration);
         }
     }
 
@@ -100,7 +100,7 @@ public class CliProviderTests
         Environment.SetEnvironmentVariable(keyVariable, "sk-local-test");
         var connections = Connections(provider.BaseUrl, keyVariable);
         var quality = Path.Combine(Path.GetTempPath(), $"aos-cli-test-quality-{Guid.NewGuid():N}.json");
-        File.WriteAllText(quality, Quality);
+        var calibration = AgentOS.Tests.CalibrationFixture.WriteQuality(quality, Quality, File.ReadAllText(MarketBriefPath()), "Consistency", "judge");
         try
         {
             return await Run(
@@ -112,6 +112,7 @@ public class CliProviderTests
             Environment.SetEnvironmentVariable(keyVariable, null);
             File.Delete(connections);
             File.Delete(quality);
+            File.Delete(calibration);
         }
     }
 

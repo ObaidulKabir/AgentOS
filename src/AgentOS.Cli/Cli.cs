@@ -38,6 +38,8 @@ public static class Cli
                                              CSM JSON instead (to <path> if given, else stdout).
           aos fmt <file.aol> [-o <path>]     Print the canonical form of a module (parse-only).
           aos test <file.aol>                Check, then run the module's 'test' declarations.
+          aos calibrate <file.aol> --evaluator <name> --gold <file> --judge <offering> (--recording <file> | --providers <file>) -o <path>
+                                             Measure agreement of a model gate criterion with labelled examples.
           aos run --local (<file.aol> | <file.aopkg>) (--offering <id> | --offerings <file>) --input <text> (--recording <file> | --turns <file> | --providers <file>) [--tools <file>] [--quality <file>] [--execution <id>] [--profile-offering Agent.profile=<id>]
                                          Run the first achievement objective's work items with one
                                          pinned offering (independent items run concurrently),
@@ -87,6 +89,7 @@ public static class Cli
             "build" => RunBuild(rest, stdout, stderr),
             "fmt" => RunFmt(rest, stdout, stderr),
             "test" => RunTest(rest, stdout, stderr),
+            "calibrate" => await CalibrateCommand.RunAsync(rest, stdout, stderr, cancellationToken).ConfigureAwait(false),
             "run" => await RunLocalAsync(rest, stdout, stderr, store, cancellationToken).ConfigureAwait(false),
             "offerings" => await PullOfferingsAsync(rest, stdout, stderr, cancellationToken).ConfigureAwait(false),
             var other => Unknown(other, stderr),
@@ -428,9 +431,9 @@ public static class Cli
         {
             try
             {
-                quality = QualitySetup.Parse(await File.ReadAllTextAsync(qualityPath, cancellationToken).ConfigureAwait(false));
+                quality = await QualitySetup.ReadAsync(qualityPath, cancellationToken).ConfigureAwait(false);
             }
-            catch (QualitySetupException ex)
+            catch (Exception ex) when (ex is QualitySetupException or IOException or UnauthorizedAccessException)
             {
                 stderr.WriteLine($"aos: {qualityPath}: {ex.Message}");
                 return 2;

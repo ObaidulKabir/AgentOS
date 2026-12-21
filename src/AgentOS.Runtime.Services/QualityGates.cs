@@ -131,14 +131,22 @@ public static partial class QualityGates
                 return Unrunnable($"independence '{independence}' is not supported yet");
             }
 
-            var calibrated = setup.Calibration.TryGetValue(evaluatorName, out var agreement) ? agreement : (decimal?)null;
+            var rubric = Rubric(evaluator.RubricSource);
+            setup.Calibration.TryGetValue(evaluatorName, out var record);
+            if (record is not null && record.CriterionSha256 != CalibrationRecord.Fingerprint(rubric, form.Groups[3].Value, threshold, arguments))
+            {
+                warnings.Add($"{where}: calibration of '{evaluatorName}' is for a different rubric or decision rule");
+                record = null;
+            }
+
+            var calibrated = record?.AgreementLowerBound;
             if (criterion.IsMandatory && (calibrated ?? 0m) < StandardLoop.MinimumAgreement)
             {
                 warnings.Add($"{where}: mandatory criterion '{criterion.CheckSource}' needs a calibration record for '{evaluatorName}' with agreement "
                     + $"of at least {StandardLoop.MinimumAgreement.ToString(CultureInfo.InvariantCulture)}; without one its result is Inconclusive and the gate cannot pass");
             }
 
-            evaluation = new ModelEvaluation(Rubric(evaluator.RubricSource), ModelNeeds.Needs(evaluator.ModelRequirements), independence, calibrated);
+            evaluation = new ModelEvaluation(rubric, ModelNeeds.Needs(evaluator.ModelRequirements), independence, calibrated, record?.JudgeOffering);
         }
         else
         {

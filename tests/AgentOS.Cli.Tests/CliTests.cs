@@ -603,20 +603,19 @@ public class CliTests
         {
             File.WriteAllText(Recording, "cited findings [c1].");
             // The gate runs for real: built-ins bound, Consistency calibrated, and a judge of another family.
-            File.WriteAllText(Quality, """
+            AgentOS.Tests.CalibrationFixture.WriteQuality(Quality, """
                 {
                   "evaluators": {
                     "CitationCoverage": { "builtin": "citation-coverage" },
                     "Readability": { "builtin": "max-length", "chars": 4000 }
                   },
-                  "calibration": { "Consistency": { "agreementLowerBound": 0.9 } },
                   "version": "test",
                   "offerings": {
                     "pinned-1": { "modelFamily": "acme", "tier": "standard", "contextWindow": 200000 },
                     "judge-1": { "modelFamily": "other", "tier": "advanced", "contextWindow": 200000 }
                   }
                 }
-                """);
+                """, File.ReadAllText(AgentOS.Tests.CalibrationFixture.MarketBrief), "Consistency", "judge-1");
             File.WriteAllText(Judged, """{"score": 0.9, "confidence": 0.9, "rationale": "Supported."}""");
         }
 

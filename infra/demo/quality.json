@@ -3,7 +3,7 @@
     "CitationCoverage": { "builtin": "citation-coverage" },
     "Readability": { "builtin": "max-length", "chars": 4000 }
   },
-  "calibration": { "Consistency": { "agreementLowerBound": 0.9 } },
+  "calibration": { "Consistency": "consistency.calibration.json" },
   "version": "demo",
   "offerings": {
     "pinned-1": { "modelFamily": "demo-writer", "tier": "standard", "contextWindow": 200000 },

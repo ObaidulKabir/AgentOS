@@ -1,0 +1,12 @@
+{
+  "format": "aos-calibration/wilson95-v1",
+  "evaluator": "Consistency",
+  "criterionSha256": "7551f5091e5ad8a3cea8f97a1e2229c67d14f76000db289d5a8a5464c38510f5",
+  "judgeOffering": "judge-1",
+  "goldSetSha256": "d0c6acdbad58eb74a7e1e8ffae21916ca963b7b136cdc778040ea24ee411fecd",
+  "measuredAt": "2026-12-21T20:45:53.4512939+00:00",
+  "samples": 16,
+  "agreements": 16,
+  "agreementLowerBound": 0.80639231,
+  "mode": "recorded"
+}

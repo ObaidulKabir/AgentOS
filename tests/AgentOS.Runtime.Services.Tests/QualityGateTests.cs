@@ -108,7 +108,7 @@ public class QualityGateTests
             .Replace("CitationCoverage(subject, findings)", "CitationCoverage(subject, findings, other)", StringComparison.Ordinal)
             .Replace("work compose = ComposeBrief(gather.output)", "work external = GatherFindings(topic) by Researcher\n    work compose = ComposeBrief(gather.output, external.output)", StringComparison.Ordinal)
             .Replace("accept BriefAcceptance(gather.output)", "accept BriefAcceptance(gather.output, external.output)", StringComparison.Ordinal);
-        var setup = QualitySetup.Parse(MarketBriefQuality.SetupJson.Replace(
+        var setup = MarketBriefQuality.Parse(MarketBriefQuality.SetupJson.Replace(
             """{ "builtin": "citation-coverage" }""", """{ "builtin": "citation-coverage", "idPattern": "[io]\\d+" }""", StringComparison.Ordinal));
         var gateway = Gateway(
             ("gather", [Text("[i1] Internal finding.")]),
@@ -214,7 +214,7 @@ public class QualityGateTests
     [Fact]
     public async Task AMandatoryModelCriterionWithoutCalibrationIsInconclusiveAndTheGateCannotPass()
     {
-        var setup = QualitySetup.Parse(MarketBriefQuality.SetupJson.Replace("\"calibration\": { \"Consistency\": { \"agreementLowerBound\": 0.9 } },", "", StringComparison.Ordinal));
+        var setup = MarketBriefQuality.Parse(MarketBriefQuality.SetupJson.Replace("\"calibration\": { \"Consistency\": \"consistency.calibration.json\" },", "", StringComparison.Ordinal));
         var gateway = Gateway(("compose", [Text(Cited), Text(Cited), Text(Cited)]));
 
         var (result, deployment, _) = await Run(setup, gateway);
@@ -228,9 +228,38 @@ public class QualityGateTests
     }
 
     [Fact]
+    public async Task CalibrationCannotBeReusedWhenTheDecisionRuleChanges()
+    {
+        var source = File.ReadAllText(MarketBriefPath()).Replace(
+            "Consistency(subject, findings) >= 0.8", "Consistency(subject, findings) >= 0.9", StringComparison.Ordinal);
+        var gateway = Gateway(("compose", [Text(Cited), Text(Cited), Text(Cited)]));
+        var (result, deployment, _) = await Run(MarketBriefQuality.Setup, gateway, source);
+
+        Assert.False(result.Completed);
+        Assert.Contains(deployment.Warnings, warning => warning.Contains("different rubric or decision rule", StringComparison.Ordinal));
+        Assert.Equal(QualityOutcomes.Inconclusive, result.State!.VerdictOf("compose", 1, "Consistency")!.Outcome);
+        Assert.Empty(gateway.Plain);
+    }
+
+    [Fact]
+    public async Task AnUncalibratedOfferingCannotStandInForTheMandatoryJudge()
+    {
+        var setup = MarketBriefQuality.Parse(MarketBriefQuality.SetupJson.Replace(
+            "\"judge-1\":", "\"substitute\":", StringComparison.Ordinal));
+        var gateway = Gateway(("compose", [Text(Cited), Text(Cited), Text(Cited)]));
+        var (result, _, _) = await Run(setup, gateway);
+
+        Assert.False(result.Completed);
+        var verdict = result.State!.VerdictOf("compose", 1, "Consistency")!;
+        Assert.Equal(QualityOutcomes.Inconclusive, verdict.Outcome);
+        Assert.Contains("calibrated offering ('judge-1')", verdict.Rationale, StringComparison.Ordinal);
+        Assert.Empty(gateway.Plain);
+    }
+
+    [Fact]
     public async Task AnUnknownModelFamilyMakesTheModelCriterionInconclusive()
     {
-        var setup = QualitySetup.Parse(MarketBriefQuality.SetupJson.Replace(
+        var setup = MarketBriefQuality.Parse(MarketBriefQuality.SetupJson.Replace(
             "\"pinned-1\": { \"modelFamily\": \"acme\", \"tier\": \"standard\", \"contextWindow\": 200000 },", "", StringComparison.Ordinal));
         var gateway = Gateway(("compose", [Text(Cited), Text(Cited), Text(Cited)]));
 
@@ -258,7 +287,7 @@ public class QualityGateTests
     [Fact]
     public async Task AnUnboundEvaluatorIsReportedAndItsCriterionIsInconclusive()
     {
-        var setup = QualitySetup.Parse(MarketBriefQuality.SetupJson.Replace("\"CitationCoverage\": { \"builtin\": \"citation-coverage\" },", "", StringComparison.Ordinal));
+        var setup = MarketBriefQuality.Parse(MarketBriefQuality.SetupJson.Replace("\"CitationCoverage\": { \"builtin\": \"citation-coverage\" },", "", StringComparison.Ordinal));
         var gateway = Gateway(("compose", [Text(Cited), Text(Cited), Text(Cited)]));
 
         var (result, deployment, _) = await Run(setup, gateway);

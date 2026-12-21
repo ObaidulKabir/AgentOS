@@ -38,7 +38,7 @@ What that costs depends on your models' prices and the length of the brief; the 
    - `maxOutputTokens` limits the length of one answer. The provider may refuse a call unless your credit covers an answer
      of that length, so a high limit needs more credit than the run will use.
    - In `quality.json`, set each `modelFamily` to the family of that model, for example the vendor's model line. The two
-     families must differ.
+     families must differ. Add a measured `Consistency` record for `judge` using [the calibration guide](../../../docs/operations/calibration.md).
 
 2. Put your key in the environment variable the providers file names, in your own terminal. Never put it in a file, and
    never paste it into a chat.
@@ -90,8 +90,8 @@ did not, its quality checks, and the cost of the calls that were answered.
 
 ## What this run does not show
 
-- **The judge is not calibrated.** The quality file gives `Consistency` a provisional calibration record, marked as not
-  measured, because gold-set calibration is not built yet. Its verdict exercises the gate; it is not evidence of quality.
+- **No labelled gold set is bundled.** The live judge cannot decide `Consistency` until its calibration record qualifies.
+  Remove any provisional inline score from an older local copy of `quality.json`.
 - **Sources are not checked.** The Researcher is told to cite only pages its searches returned, but nothing verifies that a
   cited page was found or that it supports the claim. The gate compares the brief with the findings, not with the sources.
 - **Token use and latency are not recorded per call.** Metering is not built; the budget uses each call's cost from the

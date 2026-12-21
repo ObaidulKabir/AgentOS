@@ -7,13 +7,7 @@
       ]
     }
   },
-  "calibration": {
-    "Accuracy": {
-      "agreementLowerBound": 0.8,
-      "provisional": true,
-      "note": "Not measured. A stand-in until the judge is checked against translations a Bangla reader has scored. Do not rely on this gate before then."
-    }
-  },
+  "calibration": {},
   "version": "translator-example",
   "offerings": {
     "translator": {
