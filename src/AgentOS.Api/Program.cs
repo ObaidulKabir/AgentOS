@@ -10,7 +10,9 @@ using AgentOS.Runtime.Services;
 
 // AGENTOS_APP names an .aol file to host; its started executions then run here under its
 // governance, with every model call for AGENTOS_OFFERING answered from AGENTOS_RECORDING, or
-// sent to the OpenAI-compatible provider AGENTOS_PROVIDERS names for it.
+// sent to the OpenAI-compatible provider AGENTOS_PROVIDERS names for it. AGENTOS_RECORDING is one file answering every call,
+// or a ';'-separated list where an entry 'offering=file' answers that offering's calls, such as a gate's judge; this is what
+// `aos run --local --recording` takes. AGENTOS_QUALITY names the quality setup that binds the gates' evaluators.
 //
 // Callers (ADR-0046): they present bearer tokens from the OpenID Connect issuers the AGENTOS_ISSUERS file names, and must be
 // registered in the access registry, which the AGENTOS_ACCESS file seeds when the host starts. AGENTOS_AUTH=local-headers
@@ -142,12 +144,53 @@ else
         }
     }
 
+    QualitySetup? quality = null;
+    var qualityPath = Environment.GetEnvironmentVariable("AGENTOS_QUALITY");
+    if (!string.IsNullOrWhiteSpace(qualityPath))
+    {
+        try
+        {
+            quality = QualitySetup.Parse(await File.ReadAllTextAsync(qualityPath));
+        }
+        catch (QualitySetupException ex)
+        {
+            Console.Error.WriteLine($"{qualityPath}: {ex.Message}");
+            return 2;
+        }
+    }
+
     var usable = offerings is null ? [offering!] : offerings.Offerings.Select(entry => entry.Id).ToList();
     IInferenceGateway gateway;
     if (!string.IsNullOrWhiteSpace(recording))
     {
-        var answer = await File.ReadAllTextAsync(recording);
-        gateway = new RecordedInferenceGateway(usable.ToDictionary(id => id, _ => answer));
+        var answers = new Dictionary<string, string>(StringComparer.Ordinal);
+        string? everyCall = null;
+        foreach (var entry in recording.Split(';', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries))
+        {
+            // 'offering=path' answers one offering; a bare path answers every other call. A path may hold '=' after a separator.
+            var equals = entry.IndexOf('=', StringComparison.Ordinal);
+            if (equals > 0 && entry[..equals].IndexOfAny(['/', '\\', ':']) < 0)
+            {
+                answers[entry[..equals]] = await File.ReadAllTextAsync(entry[(equals + 1)..]);
+            }
+            else if (everyCall is null)
+            {
+                everyCall = await File.ReadAllTextAsync(entry);
+            }
+            else
+            {
+                Console.Error.WriteLine("AGENTOS_RECORDING names more than one file for every call; name the others as offering=file.");
+                return 2;
+            }
+        }
+
+        if (everyCall is not null)
+        {
+            foreach (var id in usable.Where(id => !answers.ContainsKey(id)))
+                answers[id] = everyCall;
+        }
+
+        gateway = new RecordedInferenceGateway(answers);
     }
     else
     {
@@ -176,6 +219,7 @@ else
         hostTenant,
         new Principal(new PrincipalId("aos-host"), CommandOrigin.System),
         callers: access.IsLocalHeaders ? [ExecutionApi.LocalCaller] : [],
+        quality: quality,
         boundRoles: name => registry.BoundRoles(hostTenant, name));
     foreach (var diagnostic in compilation.Diagnostics.Diagnostics)
         Console.Error.WriteLine($"{appPath}({diagnostic.Span.Line},{diagnostic.Span.Column}): {diagnostic.Severity} {diagnostic.Code}: {diagnostic.Message}");

@@ -1,13 +1,19 @@
 name: agentos
 
 # Agent OS on one machine (ADR-0054, AOS-REQ-SINGLE-MACHINE-TOPOLOGY): PostgreSQL, a one-shot
-# migration, then the server. Set POSTGRES_PASSWORD in the environment or an .env file that is
-# never committed; nothing secret is written here.
+# migration, a development certificate, then the server on HTTPS. Set POSTGRES_PASSWORD in the
+# environment or an .env file that is never committed; nothing secret is written here.
 #
 #   POSTGRES_PASSWORD=... docker compose -f infra/compose.yaml up --build
 #
-# The server accepts bearer tokens from the issuers AGENTOS_ISSUERS names (ADR-0046); until an
-# issuers file and an access file are mounted, every request but /health is refused.
+# The server answers HTTPS on port 8443, published on this machine, and plain HTTP on 8080 inside
+# the Compose network only, where tokens are refused (ADR-0046). It accepts bearer tokens from the
+# issuers AGENTOS_ISSUERS names; until an issuers file and an access file are mounted, every request
+# but /health is refused. infra/compose.demo.yaml adds a development identity provider and the
+# Market Brief demo; docs/operations/single-machine.md is the runbook.
+#
+# The certificate is a development one. For a real installation, put your own server.crt and
+# server.key in the dev-certs volume (or mount another folder at /certs), and certs keeps them.
 
 services:
   postgres:
@@ -33,16 +39,34 @@ services:
       postgres:
         condition: service_healthy
 
+  certs:
+    image: alpine:3.22
+    entrypoint: ["/bin/sh", "-c", "apk add --no-cache --quiet openssl && /bin/sh /scripts/make-dev-certs.sh"]
+    volumes:
+      - dev-certs:/certs
+      - ./certs:/scripts:ro
+
   api:
     image: agentos-api:local
     environment:
       AGENTOS_POSTGRES: Host=postgres;Username=postgres;Password=${POSTGRES_PASSWORD};Database=agentos
+      ASPNETCORE_HTTP_PORTS: "8080"
+      ASPNETCORE_HTTPS_PORTS: "8443"
+      ASPNETCORE_Kestrel__Certificates__Default__Path: /certs/server.crt
+      ASPNETCORE_Kestrel__Certificates__Default__KeyPath: /certs/server.key
+      # Outbound HTTPS, such as an issuer's keys, trusts the public authorities and the development one.
+      SSL_CERT_FILE: /certs/trust.crt
+    volumes:
+      - dev-certs:/certs:ro
     ports:
-      - "8080:8080"
+      - "127.0.0.1:8443:8443"
     depends_on:
       migrate:
+        condition: service_completed_successfully
+      certs:
         condition: service_completed_successfully
     restart: unless-stopped
 
 volumes:
   postgres-data:
+  dev-certs:

@@ -1,0 +1,9 @@
+{
+  "tenants": [{ "id": "demo", "issuers": ["dev"] }],
+  "principals": [{ "tenant": "demo", "id": "dev:demo-runner", "kind": "service" }],
+  "grants": [
+    { "tenant": "demo", "principal": "dev:demo-runner", "action": "execution.start", "resource": "application:MarketBrief" },
+    { "tenant": "demo", "principal": "dev:demo-runner", "action": "execution.read" }
+  ],
+  "roles": [{ "tenant": "demo", "application": "MarketBrief", "role": "editor", "principals": ["dev:demo-runner"] }]
+}

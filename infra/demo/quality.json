@@ -1,0 +1,12 @@
+{
+  "evaluators": {
+    "CitationCoverage": { "builtin": "citation-coverage" },
+    "Readability": { "builtin": "max-length", "chars": 4000 }
+  },
+  "calibration": { "Consistency": { "agreementLowerBound": 0.9 } },
+  "version": "demo",
+  "offerings": {
+    "pinned-1": { "modelFamily": "demo-writer", "tier": "standard", "contextWindow": 200000 },
+    "judge-1": { "modelFamily": "demo-judge", "tier": "advanced", "contextWindow": 200000 }
+  }
+}

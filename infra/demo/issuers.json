@@ -1,0 +1,5 @@
+{
+  "issuers": [
+    { "alias": "dev", "url": "https://idp:8443/agentos", "audience": "agentos", "tenant": "demo" }
+  ]
+}
