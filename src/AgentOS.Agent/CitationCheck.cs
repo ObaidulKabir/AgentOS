@@ -12,24 +12,44 @@ public sealed record CitationResult(bool Passed, int Factual, IReadOnlyList<stri
 /// </summary>
 public static class CitationCheck
 {
-    private static readonly Regex Citation = new(@"\[(c\d+)\]", RegexOptions.CultureInvariant);
+    internal static readonly Regex DefaultIdPattern = CompileIdPattern(@"c\d+");
+
+    private static readonly Regex BracketedId = new(@"\[([^\[\]\r\n]+)\]", RegexOptions.CultureInvariant | RegexOptions.NonBacktracking);
     private static readonly Regex SentenceEnd = new(@"(?<=[.!?])\s+", RegexOptions.CultureInvariant);
 
     /// <summary>The ids the findings define, in order of appearance.</summary>
-    public static IReadOnlyList<string> ValidIds(string findings) =>
-        Citation.Matches(findings).Select(match => match.Groups[1].Value).Distinct(StringComparer.Ordinal).ToArray();
+    public static IReadOnlyList<string> ValidIds(string findings)
+    {
+        ArgumentNullException.ThrowIfNull(findings);
+        return ValidIds([findings], DefaultIdPattern);
+    }
 
     public static CitationResult Evaluate(string draft, string findings)
     {
         ArgumentNullException.ThrowIfNull(draft);
         ArgumentNullException.ThrowIfNull(findings);
-        var valid = ValidIds(findings).ToHashSet(StringComparer.Ordinal);
+        return Evaluate(draft, ValidIds(findings), DefaultIdPattern);
+    }
+
+    // The deployment sets the form of the whole id, not its brackets. Matching cannot backtrack on model output.
+    internal static Regex CompileIdPattern(string pattern) =>
+        new(@"\A(?:" + pattern + @")\z", RegexOptions.CultureInvariant | RegexOptions.NonBacktracking);
+
+    internal static IReadOnlyList<string> ValidIds(IEnumerable<string> findings, Regex idPattern) =>
+        findings.SelectMany(text => Ids(text, idPattern)).Distinct(StringComparer.Ordinal).ToArray();
+
+    internal static CitationResult Evaluate(string draft, IReadOnlyList<string> validIds, Regex idPattern)
+    {
+        var valid = validIds.ToHashSet(StringComparer.Ordinal);
         var factual = Sentences(draft);
         var uncited = factual
-            .Where(sentence => !Citation.Matches(sentence).Any(match => valid.Contains(match.Groups[1].Value)))
+            .Where(sentence => !Ids(sentence, idPattern).Any(valid.Contains))
             .ToArray();
         return new CitationResult(factual.Count > 0 && uncited.Length == 0, factual.Count, uncited);
     }
+
+    private static IEnumerable<string> Ids(string text, Regex idPattern) =>
+        BracketedId.Matches(text).Select(match => match.Groups[1].Value).Where(id => idPattern.IsMatch(id));
 
     private static List<string> Sentences(string draft)
     {
