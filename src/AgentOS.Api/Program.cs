@@ -224,10 +224,10 @@ var pipeline = new AdmissionPipeline(store, catalog);
 WebApplication app;
 try
 {
-    Func<CancellationToken, Task<bool>>? isReady = store is PostgresExecutionStore postgres
+    Func<CancellationToken, Task<bool>>? readinessCheck = store is PostgresExecutionStore postgres
         ? cancellation => postgres.IsReachableAsync(TimeSpan.FromSeconds(2), cancellation)
         : null;
-    app = ExecutionApi.Create(store, pipeline, access, args, application: application, trustedProxies: proxies, isReady: isReady);
+    app = ExecutionApi.Create(store, pipeline, access, args, application: application, trustedProxies: proxies, readinessCheck: readinessCheck);
 }
 catch (InvalidOperationException ex)
 {

@@ -94,7 +94,7 @@ curl.exe -s --ssl-no-revoke --cacert dev-ca.crt https://localhost:8443/health/re
 curl.exe -s --ssl-no-revoke --cacert dev-ca.crt https://localhost:8443/health/live
 ```
 
-Each prints `ready` or `live`. The `--ssl-no-revoke` flag is needed only with Windows' curl: its certificate store checks revocation, and a development authority publishes no revocation list, so the check fails without it. Without `--cacert`, the request is refused, because your machine does not trust the development authority.
+Each prints `{"status":"ok"}`. The `--ssl-no-revoke` flag is needed only with Windows' curl: its certificate store checks revocation, and a development authority publishes no revocation list, so the check fails without it. Without `--cacert`, the request is refused, because your machine does not trust the development authority.
 
 ## 6. Stop it
 

@@ -40,9 +40,9 @@ public static class ExecutionApi
     /// </param>
     /// <param name="access">How callers are identified (ADR-0046): bearer tokens, or the local header mode.</param>
     /// <param name="trustedProxies">Proxies whose forwarded scheme and address are believed; no others.</param>
-    /// <param name="isReady">
+    /// <param name="readinessCheck">
     /// Whether the host can serve requests now, for <c>GET /health/ready</c>; for example whether its database answers.
-    /// Without one the host is ready whenever it runs.
+    /// Without one the host is ready whenever its execution store answers.
     /// </param>
     /// <exception cref="InvalidOperationException">The local header mode was asked for on an address other than this machine's.</exception>
     public static WebApplication Create(
@@ -111,14 +111,9 @@ public static class ExecutionApi
             app.UseForwardedHeaders(forwarded);
         }
 
-        // Health (ADR-0054): answered without a caller, and they name nothing about executions, tenants or settings.
-        app.MapGet("/health/live", () => Results.Text("live"));
-        app.MapGet("/health/ready", async (CancellationToken cancellation) =>
-            isReady is null || await isReady(cancellation).ConfigureAwait(false)
-                ? Results.Text("ready")
-                : Results.Text("not ready", statusCode: StatusCodes.Status503ServiceUnavailable));
-
         var worker = app.Services.GetService<ExecutionWorker>();
+
+        // Health (ADR-0054): answered without a caller, and they name nothing about executions, tenants or settings.
         app.MapGet("/health/live", () => Results.Json(new HealthResponse("ok"), Json, statusCode: StatusCodes.Status200OK));
         app.MapGet("/health/ready", (CancellationToken cancellation) => CheckReadinessAsync(store, readinessCheck, cancellation));
         app.MapPost("/v1/executions", (HttpRequest request, CancellationToken cancellation) => StartAsync(request, access, pipeline, application, worker, cancellation));

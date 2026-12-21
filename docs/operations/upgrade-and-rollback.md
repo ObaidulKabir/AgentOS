@@ -73,7 +73,7 @@ curl -sf http://127.0.0.1:8080/health/live
 curl -sf http://127.0.0.1:8080/health/ready
 ```
 
-`/health/live` returns `live` and `/health/ready` returns `ready` (both `200 OK`, no token required).
+`/health/live` and `/health/ready` both return `{"status":"ok"}` with `200 OK`, and need no token. When the database does not answer, `/health/ready` returns `{"status":"unavailable"}` with `503`.
 
 ---
 
@@ -114,4 +114,4 @@ curl -sf http://127.0.0.1:8080/health/live
 curl -sf http://127.0.0.1:8080/health/ready
 ```
 
-Confirm `/health/ready` returns `200` (`ready`) and that pre-upgrade executions are readable.
+Confirm `/health/ready` returns `200` (`{"status":"ok"}`) and that pre-upgrade executions are readable.
