@@ -1,0 +1,117 @@
+# Upgrade and rollback guide
+
+Agent OS database migrations are **forward-only** (ADR-0054, `db/migrations/README.md`). Down-migrations are not maintained.
+
+An upgrade is always: **stop the server → back up PostgreSQL → run the new image's one-shot `migrate` command → start the new server**. A rollback is restoring that backup and starting the previous server image.
+
+The commands below use `infra/compose.yaml`. Replace the Compose commands with your orchestrator's equivalent (such as Kubernetes `Job` + `Deployment`) if you do not use Docker Compose.
+
+## Before you upgrade
+
+1. Read the target release's release notes for any new environment settings or breaking changes.
+2. Confirm you have enough free disk space for a full `pg_dump` backup of the `agentos` database.
+3. Record the currently running image tag or digest so you can roll back to the exact previous build:
+   ```bash
+   docker compose -f infra/compose.yaml images api
+   ```
+
+## Upgrade steps
+
+### 1. Stop the API server
+
+Stop `api` so no new executions or events are written while you take the backup and apply migrations. Keep `postgres` running.
+
+```bash
+docker compose -f infra/compose.yaml stop api
+```
+
+### 2. Back up PostgreSQL and verify the dump
+
+Take a custom-format backup from the running `postgres` container and verify it is readable before touching the schema:
+
+```bash
+mkdir -p backups
+BACKUP="backups/agentos-$(date -u +%Y%m%dT%H%M%SZ).dump"
+docker compose -f infra/compose.yaml exec -T postgres \
+  pg_dump -U postgres -d agentos --format=custom > "$BACKUP"
+
+# Verify the archive is valid and non-empty
+docker compose -f infra/compose.yaml exec -T postgres \
+  pg_restore --list < "$BACKUP" | head -n 20
+```
+
+Do not continue if `pg_dump` or `pg_restore --list` fails.
+
+### 3. Pull (or build) the new release image
+
+Update the image tag in your Compose override or environment to the target release (for example `ghcr.io/<owner>/agentos-api:X.Y.Z`), then pull it:
+
+```bash
+docker compose -f infra/compose.yaml pull migrate api
+```
+
+### 4. Run database migrations before starting the new server
+
+Run the one-shot `migrate` command with the **new** image. It applies every missing migration and exits `0` (running it twice is safe and changes nothing the second time):
+
+```bash
+docker compose -f infra/compose.yaml run --rm migrate
+```
+
+If `migrate` exits non-zero, **do not start the new server** — follow the rollback steps below.
+
+### 5. Start the new server and verify health
+
+```bash
+docker compose -f infra/compose.yaml up -d --no-deps api
+```
+
+Confirm both health endpoints return `200`:
+
+```bash
+curl -sf http://127.0.0.1:8080/health/live
+curl -sf http://127.0.0.1:8080/health/ready
+```
+
+`/health/live` returns `live` and `/health/ready` returns `ready` (both `200 OK`, no token required).
+
+---
+
+## Rollback steps
+
+Use this procedure if `migrate` fails or if the new server does not pass health and smoke checks after an upgrade.
+
+### 1. Stop the new API server
+
+```bash
+docker compose -f infra/compose.yaml stop api
+```
+
+### 2. Restore the pre-upgrade PostgreSQL backup
+
+Drop the migrated `kernel` schema and restore the dump taken in step 2:
+
+```bash
+docker compose -f infra/compose.yaml exec -T postgres \
+  psql -U postgres -d agentos -v ON_ERROR_STOP=1 -c "DROP SCHEMA IF EXISTS kernel CASCADE;"
+
+docker compose -f infra/compose.yaml exec -T postgres \
+  pg_restore -U postgres -d agentos --exit-on-error < "$BACKUP"
+```
+
+### 3. Start the previous server image
+
+Set your image tag/digest back to the previous release you recorded before the upgrade, and start `api` directly (without running the newer image's `migrate`):
+
+```bash
+docker compose -f infra/compose.yaml up -d --no-deps api
+```
+
+### 4. Verify health and recovered state
+
+```bash
+curl -sf http://127.0.0.1:8080/health/live
+curl -sf http://127.0.0.1:8080/health/ready
+```
+
+Confirm `/health/ready` returns `200` (`ready`) and that pre-upgrade executions are readable.
