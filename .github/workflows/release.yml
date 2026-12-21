@@ -1,0 +1,536 @@
+name: Release
+
+# Builds, signs, verifies on clean runners, and publishes all Agent OS release channels
+# from a single version tag (ADR-0054, AOS-REQ-RELEASE-CHANNELS AC-1..AC-3, AC-5).
+#
+# Triggered by pushing a version tag such as v0.1.0 or v0.1.0-rc.1.
+# Nothing is published (NuGet, GitHub Release, or final GHCR version tag) until every
+# clean-runner installation and offline/outbound-traffic check passes.
+
+on:
+  push:
+    tags:
+      - "v[0-9]+.[0-9]+.[0-9]+*"
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: "Tag to build and verify (dry-run; skips publishing when dispatched manually)"
+        required: true
+        default: "v0.1.0-rc.1"
+
+permissions:
+  contents: read
+
+env:
+  DOTNET_NOLOGO: "true"
+  DOTNET_CLI_TELEMETRY_OPTOUT: "true"
+  CI: "true"
+
+jobs:
+  prepare:
+    name: Prepare release metadata
+    runs-on: ubuntu-latest
+    outputs:
+      tag: ${{ steps.meta.outputs.tag }}
+      version: ${{ steps.meta.outputs.version }}
+      is_prerelease: ${{ steps.meta.outputs.is_prerelease }}
+      image_name: ${{ steps.meta.outputs.image_name }}
+      commit_sha: ${{ steps.meta.outputs.commit_sha }}
+      should_publish: ${{ steps.meta.outputs.should_publish }}
+    steps:
+      - name: Resolve version and image coordinates
+        id: meta
+        shell: bash
+        run: |
+          set -euo pipefail
+          if [[ "${{ github.event_name }}" == "workflow_dispatch" ]]; then
+            TAG="${{ inputs.tag }}"
+            SHOULD_PUBLISH="false"
+          else
+            TAG="${GITHUB_REF_NAME}"
+            SHOULD_PUBLISH="true"
+          fi
+
+          if [[ ! "$TAG" =~ ^v([0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z.-]+)?)$ ]]; then
+            echo "Tag '$TAG' must match vX.Y.Z or vX.Y.Z-prerelease" >&2
+            exit 1
+          fi
+          VERSION="${BASH_REMATCH[1]}"
+          IS_PRERELEASE="false"
+          if [[ "$VERSION" == *-* ]]; then
+            IS_PRERELEASE="true"
+          fi
+
+          OWNER_LOWER="$(echo "${{ github.repository_owner }}" | tr '[:upper:]' '[:lower:]')"
+          IMAGE_NAME="ghcr.io/${OWNER_LOWER}/agentos-api"
+
+          echo "tag=${TAG}" >> "$GITHUB_OUTPUT"
+          echo "version=${VERSION}" >> "$GITHUB_OUTPUT"
+          echo "is_prerelease=${IS_PRERELEASE}" >> "$GITHUB_OUTPUT"
+          echo "image_name=${IMAGE_NAME}" >> "$GITHUB_OUTPUT"
+          echo "commit_sha=${GITHUB_SHA}" >> "$GITHUB_OUTPUT"
+          echo "should_publish=${SHOULD_PUBLISH}" >> "$GITHUB_OUTPUT"
+
+  build-tool:
+    name: Build aos .NET tool package
+    needs: prepare
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      id-token: write
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-dotnet@v4
+        with:
+          global-json-file: global.json
+
+      - uses: sigstore/cosign-installer@v3
+
+      - name: Install Syft for SBOM generation
+        uses: anchore/sbom-action/download-syft@v0
+
+      - name: Pack AgentOS.Cli .NET tool
+        run: |
+          mkdir -p dist/tool
+          dotnet pack src/AgentOS.Cli/AgentOS.Cli.csproj \
+            --configuration Release \
+            -p:Version=${{ needs.prepare.outputs.version }} \
+            -p:ContinuousIntegrationBuild=true \
+            --output dist/tool
+
+      - name: Generate SHA-256 checksum, SBOM, and keyless signature
+        working-directory: dist/tool
+        run: |
+          set -euo pipefail
+          NUPKG="AgentOS.Cli.${{ needs.prepare.outputs.version }}.nupkg"
+          test -f "$NUPKG"
+          sha256sum "$NUPKG" > "${NUPKG}.sha256"
+          syft "file:${NUPKG}" -o "cyclonedx-json=${NUPKG}.cdx.json"
+          cosign sign-blob --yes --bundle "${NUPKG}.sigstore.json" "$NUPKG"
+
+      - name: Upload .NET tool artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: tool-package
+          path: dist/tool/
+          if-no-files-found: error
+
+  build-binaries:
+    name: Build self-contained aos (${{ matrix.rid }})
+    needs: prepare
+    permissions:
+      contents: read
+      id-token: write
+    strategy:
+      fail-fast: true
+      matrix:
+        include:
+          - rid: win-x64
+            os: windows-latest
+            ext: .zip
+            exe: aos.exe
+          - rid: win-arm64
+            os: windows-latest
+            ext: .zip
+            exe: aos.exe
+          - rid: osx-arm64
+            os: macos-latest
+            ext: .tar.gz
+            exe: aos
+          - rid: osx-x64
+            os: macos-latest
+            ext: .tar.gz
+            exe: aos
+          - rid: linux-x64
+            os: ubuntu-latest
+            ext: .tar.gz
+            exe: aos
+          - rid: linux-arm64
+            os: ubuntu-latest
+            ext: .tar.gz
+            exe: aos
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-dotnet@v4
+        with:
+          global-json-file: global.json
+
+      - uses: sigstore/cosign-installer@v3
+
+      - name: Install Syft for SBOM generation
+        uses: anchore/sbom-action/download-syft@v0
+
+      - name: Publish self-contained single-file aos binary
+        shell: bash
+        run: |
+          dotnet publish src/AgentOS.Cli/AgentOS.Cli.csproj \
+            --configuration Release \
+            --runtime ${{ matrix.rid }} \
+            --self-contained true \
+            -p:PublishSingleFile=true \
+            -p:IncludeNativeLibrariesForSelfExtract=true \
+            -p:EnableCompressionInSingleFile=true \
+            -p:Version=${{ needs.prepare.outputs.version }} \
+            -p:ContinuousIntegrationBuild=true \
+            -p:DebugType=none \
+            -p:DebugSymbols=false \
+            --output "publish/${{ matrix.rid }}"
+
+      - name: Sign Windows executable with Authenticode (when certificate secret is configured)
+        if: startsWith(matrix.rid, 'win-')
+        shell: pwsh
+        env:
+          CERT_B64: ${{ secrets.WINDOWS_SIGNING_CERT_PFX }}
+          CERT_PASS: ${{ secrets.WINDOWS_SIGNING_CERT_PASSWORD }}
+        run: |
+          if ([string]::IsNullOrWhiteSpace($env:CERT_B64)) {
+            Write-Output "WINDOWS_SIGNING_CERT_PFX not configured; skipping Authenticode signing (keyless Cosign bundle will still sign the archive)."
+            exit 0
+          }
+          $certPath = Join-Path $env:RUNNER_TEMP "codesign.pfx"
+          [IO.File]::WriteAllBytes($certPath, [Convert]::FromBase64String($env:CERT_B64))
+          try {
+            $signtool = Get-ChildItem "C:\Program Files (x86)\Windows Kits\10\bin\*\x64\signtool.exe" | Sort-Object FullName -Descending | Select-Object -First 1
+            & $signtool.FullName sign /f $certPath /p $env:CERT_PASS /fd SHA256 /tr http://timestamp.digicert.com /td SHA256 "publish/${{ matrix.rid }}/aos.exe"
+            if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          } finally {
+            Remove-Item -Force -ErrorAction SilentlyContinue $certPath
+          }
+
+      - name: Package archive, SHA-256 checksum, SBOM, and keyless signature
+        shell: bash
+        run: |
+          set -euo pipefail
+          STAGE="stage/${{ matrix.rid }}"
+          OUT="dist/${{ matrix.rid }}"
+          ARCHIVE="aos-${{ needs.prepare.outputs.version }}-${{ matrix.rid }}${{ matrix.ext }}"
+          mkdir -p "$STAGE" "$OUT"
+          cp "publish/${{ matrix.rid }}/${{ matrix.exe }}" "$STAGE/"
+          cp LICENSE NOTICE "$STAGE/"
+
+          if [[ "${{ matrix.ext }}" == ".zip" ]]; then
+            pwsh -NoProfile -Command "Compress-Archive -Path '$STAGE/*' -DestinationPath '$OUT/$ARCHIVE' -Force"
+          else
+            chmod +x "$STAGE/${{ matrix.exe }}"
+            tar -C "$STAGE" -czf "$OUT/$ARCHIVE" "${{ matrix.exe }}" LICENSE NOTICE
+          fi
+
+          cd "$OUT"
+          if command -v sha256sum >/dev/null 2>&1; then
+            sha256sum "$ARCHIVE" > "${ARCHIVE}.sha256"
+          else
+            shasum -a 256 "$ARCHIVE" > "${ARCHIVE}.sha256"
+          fi
+          syft "file:${ARCHIVE}" -o "cyclonedx-json=${ARCHIVE}.cdx.json"
+          cosign sign-blob --yes --bundle "${ARCHIVE}.sigstore.json" "$ARCHIVE"
+
+      - name: Upload binary artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: binary-${{ matrix.rid }}
+          path: dist/${{ matrix.rid }}/
+          if-no-files-found: error
+
+  build-image:
+    name: Build server container image (staging)
+    needs: prepare
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      packages: write
+      id-token: write
+    outputs:
+      digest: ${{ steps.build.outputs.digest }}
+      staging_ref: ${{ steps.staging.outputs.ref }}
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: docker/setup-qemu-action@v3
+      - uses: docker/setup-buildx-action@v3
+
+      - name: Log in to GitHub Container Registry
+        uses: docker/login-action@v3
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+
+      - name: Install Syft for image SBOM generation
+        uses: anchore/sbom-action/download-syft@v0
+
+      - name: Build and push multi-arch staging image
+        id: build
+        uses: docker/build-push-action@v6
+        with:
+          context: .
+          file: Dockerfile
+          platforms: linux/amd64,linux/arm64
+          push: true
+          tags: ${{ needs.prepare.outputs.image_name }}:staging-${{ needs.prepare.outputs.commit_sha }}
+          labels: |
+            org.opencontainers.image.title=Agent OS Server
+            org.opencontainers.image.source=${{ github.server_url }}/${{ github.repository }}
+            org.opencontainers.image.revision=${{ needs.prepare.outputs.commit_sha }}
+            org.opencontainers.image.version=${{ needs.prepare.outputs.version }}
+            org.opencontainers.image.licenses=Apache-2.0
+
+      - name: Record image digest, checksum, and CycloneDX SBOM
+        id: staging
+        run: |
+          set -euo pipefail
+          mkdir -p dist/image
+          IMAGE_REF="${{ needs.prepare.outputs.image_name }}@${{ steps.build.outputs.digest }}"
+          echo "ref=${IMAGE_REF}" >> "$GITHUB_OUTPUT"
+          echo "${{ steps.build.outputs.digest }}  ${{ needs.prepare.outputs.image_name }}:${{ needs.prepare.outputs.version }}" > "dist/image/agentos-api-${{ needs.prepare.outputs.version }}-image.sha256"
+          syft "registry:${IMAGE_REF}" -o "cyclonedx-json=dist/image/agentos-api-${{ needs.prepare.outputs.version }}-image.cdx.json"
+
+      - name: Upload image metadata artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: server-image-meta
+          path: dist/image/
+          if-no-files-found: error
+
+  verify-tool:
+    name: Verify .NET tool on clean runner
+    needs: [prepare, build-tool]
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-dotnet@v4
+        with:
+          global-json-file: global.json
+
+      - uses: actions/download-artifact@v4
+        with:
+          name: tool-package
+          path: dist/tool
+
+      - name: Install aos .NET tool from package and run recorded sample
+        run: |
+          set -euo pipefail
+          VERSION="${{ needs.prepare.outputs.version }}"
+          (cd dist/tool && sha256sum -c "AgentOS.Cli.${VERSION}.nupkg.sha256")
+          dotnet tool install \
+            --tool-path /tmp/aos-tool \
+            --add-source "$(pwd)/dist/tool" \
+            AgentOS.Cli \
+            --version "$VERSION"
+          ACTUAL_VER="$(/tmp/aos-tool/aos --version)"
+          echo "Installed tool version: $ACTUAL_VER"
+          [[ "$ACTUAL_VER" == "$VERSION"* ]]
+          OUT="$(/tmp/aos-tool/aos run --local infra/smoke/summarize.aol --offering pinned-1 --input "hello world" --recording infra/smoke/pinned.txt)"
+          echo "$OUT"
+          grep -q "Execution.Completed" <<<"$OUT"
+
+  verify-binary-and-no-outbound:
+    name: Verify self-contained program & zero outbound traffic on clean runner
+    needs: [prepare, build-binaries]
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: sigstore/cosign-installer@v3
+
+      - uses: actions/download-artifact@v4
+        with:
+          name: binary-linux-x64
+          path: dist/linux-x64
+
+      - name: Verify checksum, Cosign signature, version, and zero outbound traffic
+        run: |
+          set -euo pipefail
+          VERSION="${{ needs.prepare.outputs.version }}"
+          ARCHIVE="aos-${VERSION}-linux-x64.tar.gz"
+          (cd dist/linux-x64 && sha256sum -c "${ARCHIVE}.sha256")
+          cosign verify-blob \
+            --bundle "dist/linux-x64/${ARCHIVE}.sigstore.json" \
+            --certificate-identity-regexp "^https://github\\.com/${{ github.repository }}/\\.github/workflows/release\\.yml@" \
+            --certificate-oidc-issuer "https://token.actions.githubusercontent.com" \
+            "dist/linux-x64/${ARCHIVE}"
+
+          mkdir -p /tmp/aos-bin
+          tar -xzf "dist/linux-x64/${ARCHIVE}" -C /tmp/aos-bin
+          ACTUAL_VER="$(/tmp/aos-bin/aos --version)"
+          echo "Self-contained binary version: $ACTUAL_VER"
+          [[ "$ACTUAL_VER" == "$VERSION"* ]]
+
+          sudo apt-get update -qq && sudo apt-get install -y -qq strace >/dev/null
+          bash scripts/release/verify-no-outbound.sh /tmp/aos-bin/aos infra/smoke/summarize.aol infra/smoke/pinned.txt
+
+  verify-image:
+    name: Verify server image offline on clean runner
+    needs: [prepare, build-image]
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      packages: read
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Log in to GitHub Container Registry
+        uses: docker/login-action@v3
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+
+      - name: Pull staging image and run offline migration + smoke verification
+        run: |
+          set -euo pipefail
+          docker pull "${{ needs.build-image.outputs.staging_ref }}"
+          bash scripts/release/verify-image-offline.sh "${{ needs.build-image.outputs.staging_ref }}"
+
+  publish:
+    name: Sign and publish verified release
+    needs:
+      - prepare
+      - build-tool
+      - build-binaries
+      - build-image
+      - verify-tool
+      - verify-binary-and-no-outbound
+      - verify-image
+    if: needs.prepare.outputs.should_publish == 'true'
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+      packages: write
+      id-token: write
+      attestations: write
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-dotnet@v4
+        with:
+          global-json-file: global.json
+
+      - uses: sigstore/cosign-installer@v3
+
+      - name: Log in to GitHub Container Registry
+        uses: docker/login-action@v3
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+
+      - name: Download all verified artifacts
+        uses: actions/download-artifact@v4
+        with:
+          path: artifacts
+
+      - name: Tag verified server image with release version and sign keyless with Cosign
+        run: |
+          set -euo pipefail
+          VERSION="${{ needs.prepare.outputs.version }}"
+          IMAGE="${{ needs.prepare.outputs.image_name }}"
+          DIGEST="${{ needs.build-image.outputs.digest }}"
+          docker buildx imagetools create "${IMAGE}@${DIGEST}" --tag "${IMAGE}:${VERSION}"
+          if [[ "${{ needs.prepare.outputs.is_prerelease }}" == "false" ]]; then
+            docker buildx imagetools create "${IMAGE}@${DIGEST}" --tag "${IMAGE}:latest"
+          fi
+          cosign sign --yes "${IMAGE}@${DIGEST}"
+
+      - name: Push AgentOS.Cli .NET tool to NuGet (when NUGET_API_KEY is configured)
+        env:
+          NUGET_API_KEY: ${{ secrets.NUGET_API_KEY }}
+        run: |
+          set -euo pipefail
+          if [[ -z "${NUGET_API_KEY}" ]]; then
+            echo "NUGET_API_KEY secret is not configured; skipping NuGet push (the .nupkg is still attached to the GitHub Release)."
+            exit 0
+          fi
+          dotnet nuget push "artifacts/tool-package/AgentOS.Cli.${{ needs.prepare.outputs.version }}.nupkg" \
+            --api-key "${NUGET_API_KEY}" \
+            --source https://api.nuget.org/v3/index.json \
+            --skip-duplicate
+
+      - name: Assemble release bundle, combined SHA256SUMS.txt, and signature
+        run: |
+          set -euo pipefail
+          mkdir -p release-files
+          find artifacts -type f -exec cp {} release-files/ \;
+          cp infra/compose.yaml release-files/compose.yaml
+          (
+            cd release-files
+            sha256sum compose.yaml > compose.yaml.sha256
+            cat *.sha256 | sort -k2 > SHA256SUMS.txt
+            rm -f *.sha256
+            cosign sign-blob --yes --bundle SHA256SUMS.txt.sigstore.json SHA256SUMS.txt
+          )
+
+      - name: Attest build provenance for release files
+        uses: actions/attest-build-provenance@v2
+        with:
+          subject-path: |
+            release-files/aos-*
+            release-files/AgentOS.Cli.*.nupkg
+            release-files/SHA256SUMS.txt
+            release-files/compose.yaml
+
+      - name: Create GitHub Release with verification instructions
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          set -euo pipefail
+          TAG="${{ needs.prepare.outputs.tag }}"
+          VERSION="${{ needs.prepare.outputs.version }}"
+          IMAGE="${{ needs.prepare.outputs.image_name }}"
+          DIGEST="${{ needs.build-image.outputs.digest }}"
+          REPO="${{ github.repository }}"
+
+          cat > release-notes.md <<EOF
+          # Agent OS ${TAG}
+
+          Built from commit \`${{ needs.prepare.outputs.commit_sha }}\` and verified on clean runners before publication.
+
+          ## Channels
+
+          - **.NET global tool:** \`dotnet tool install --global AgentOS.Cli --version ${VERSION}\`
+          - **Self-contained \`aos\` binaries:** attached below for \`win-x64\`, \`win-arm64\`, \`osx-arm64\`, \`osx-x64\`, \`linux-x64\`, and \`linux-arm64\`
+          - **Server container image:** \`${IMAGE}:${VERSION}\` (digest \`${DIGEST}\`)
+          - **Single-machine Compose file:** \`compose.yaml\` attached below
+
+          ## How to verify
+
+          ### 1. Verify SHA-256 checksums
+          \`\`\`bash
+          sha256sum -c SHA256SUMS.txt --ignore-missing
+          \`\`\`
+
+          ### 2. Verify keyless Cosign signatures (programs, .nupkg, and checksum manifest)
+          \`\`\`bash
+          cosign verify-blob \\
+            --bundle SHA256SUMS.txt.sigstore.json \\
+            --certificate-identity-regexp '^https://github\.com/${REPO}/\.github/workflows/release\.yml@' \\
+            --certificate-oidc-issuer 'https://token.actions.githubusercontent.com' \\
+            SHA256SUMS.txt
+          \`\`\`
+
+          ### 3. Verify the container image signature
+          \`\`\`bash
+          cosign verify \\
+            --certificate-identity-regexp '^https://github\.com/${REPO}/\.github/workflows/release\.yml@' \\
+            --certificate-oidc-issuer 'https://token.actions.githubusercontent.com' \\
+            ${IMAGE}@${DIGEST}
+          \`\`\`
+
+          ### 4. Inspect CycloneDX SBOMs and GitHub build provenance
+          - CycloneDX SBOMs (\`*.cdx.json\`) are attached for every archive, the \`.nupkg\`, and the server image.
+          - GitHub build provenance can be checked with \`gh attestation verify <file> --repo ${REPO}\`.
+          EOF
+
+          PRERELEASE_FLAG=""
+          if [[ "${{ needs.prepare.outputs.is_prerelease }}" == "true" ]]; then
+            PRERELEASE_FLAG="--prerelease"
+          fi
+
+          gh release create "$TAG" release-files/* \
+            --title "Agent OS ${TAG}" \
+            --notes-file release-notes.md \
+            --verify-tag \
+            $PRERELEASE_FLAG
