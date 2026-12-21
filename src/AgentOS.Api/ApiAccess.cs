@@ -45,6 +45,8 @@ public sealed class ApiAccess
 
     public bool IsLocalHeaders => _tokens is null;
 
+    internal AccessRegistry? Registry => _registry;
+
     public async Task<CallerCheck> CheckAsync(HttpContext context, CancellationToken cancellationToken = default)
     {
         ArgumentNullException.ThrowIfNull(context);

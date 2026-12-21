@@ -81,6 +81,9 @@
     <EmbeddedResource Include="..\..\db\migrations\0024_execution_package.sql">
       <LogicalName>AgentOS.Persistence.0024_execution_package.sql</LogicalName>
     </EmbeddedResource>
+    <EmbeddedResource Include="..\..\db\migrations\0025_access_changes.sql">
+      <LogicalName>AgentOS.Persistence.0025_access_changes.sql</LogicalName>
+    </EmbeddedResource>
   </ItemGroup>
 
 </Project>
