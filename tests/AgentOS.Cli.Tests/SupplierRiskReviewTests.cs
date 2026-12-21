@@ -215,7 +215,8 @@ public class SupplierRiskReviewTests
 
             File.WriteAllText(FileOf("tools"), tools.ToJsonString());
             File.WriteAllText(FileOf("providers"), providers.ToJsonString());
-            File.Copy(Sample("run", "quality.example.json"), FileOf("quality"));
+            AgentOS.Tests.CalibrationFixture.WriteQuality(FileOf("quality"),
+                File.ReadAllText(Sample("run", "quality.example.json")), File.ReadAllText(Source), "Grounding", "judge");
         }
 
         public LocalServer Server { get; }

@@ -1,3 +1,5 @@
+using AgentOS.Tests;
+
 namespace AgentOS.Runtime.Services.Tests;
 
 /// <summary>
@@ -17,7 +19,7 @@ internal static class MarketBriefQuality
             "CitationCoverage": { "builtin": "citation-coverage" },
             "Readability": { "builtin": "max-length", "chars": 4000 }
           },
-          "calibration": { "Consistency": { "agreementLowerBound": 0.9 } },
+          "calibration": { "Consistency": "consistency.calibration.json" },
           "version": "test",
           "offerings": {
             "pinned-1": { "modelFamily": "acme", "tier": "standard", "contextWindow": 200000 },
@@ -27,7 +29,10 @@ internal static class MarketBriefQuality
         }
         """;
 
-    public static QualitySetup Setup { get; } = QualitySetup.Parse(SetupJson);
+    public static QualitySetup Setup { get; } = Parse(SetupJson);
+
+    public static QualitySetup Parse(string json) => QualitySetup.Parse(json,
+        _ => CalibrationFixture.Record(File.ReadAllText(CalibrationFixture.MarketBrief), "Consistency", JudgeOffering).ToJson());
 
     /// <summary>True for a gate's model evaluation, whose journal name is "&lt;item&gt;#gate:&lt;criterion&gt;:&lt;draft&gt;".</summary>
     public static bool IsJudgeCall(string workItemName) => workItemName.Contains("#gate:", StringComparison.Ordinal);

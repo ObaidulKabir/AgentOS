@@ -8,6 +8,7 @@ is sent back with the judge's reason, at most twice. If it still does not pass, 
 
 1. Copy `run/providers.example.json` to `run/providers.local.json` and `run/quality.example.json` to
    `run/quality.local.json` (git ignores both copies). Fill in two models from different families, and your provider's prices.
+   Add a measured `Accuracy` record for `judge` using [the calibration guide](../../docs/operations/calibration.md).
 2. Have your provider key ready. The translator asks for it with hidden typing and forgets it when it ends. Never put it in a
    file. To be asked only once per terminal, set it there first:
 
@@ -29,8 +30,8 @@ Each text may use at most 2 USD and 10 model calls. A run makes three calls, and
 
 ## What to know
 
-- **The judge is not measured.** Its calibration record is a stand-in. Have a Bangla reader check a translation before you
-  rely on it.
+- **The live configuration ships without calibration.** Have a Bangla reader label translations for the gold set. The
+  mandatory gate stays inconclusive until the judge qualifies. Remove any older provisional inline score.
 - **The judge sees the reader's copy of the English,** not the original, because a gate's arguments are published artifacts. A
   sentence the reader drops would not be missed by the judge.
 - **Choose a quick judge.** A model call that takes over five minutes fails the run, and a model that reasons at length can

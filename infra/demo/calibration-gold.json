@@ -1,0 +1,18 @@
+[
+  {"subject":"The survey covered 100 firms.","inputs":{"findings":"The survey included 100 firms."},"expectedPass":true},
+  {"subject":"The survey covered 100 firms.","inputs":{"findings":"The survey included 10 firms."},"expectedPass":false},
+  {"subject":"The tariff fell to 3%.","inputs":{"findings":"The tariff was reduced to 3%."},"expectedPass":true},
+  {"subject":"The tariff fell to 3%.","inputs":{"findings":"The tariff rose to 3%."},"expectedPass":false},
+  {"subject":"Sales rose in February.","inputs":{"findings":"Sales increased in February."},"expectedPass":true},
+  {"subject":"Sales rose in February.","inputs":{"findings":"Sales increased in April."},"expectedPass":false},
+  {"subject":"The launch is planned for May.","inputs":{"findings":"The release is scheduled for May."},"expectedPass":true},
+  {"subject":"The launch is planned for May.","inputs":{"findings":"No release date was announced."},"expectedPass":false},
+  {"subject":"The report covers the UK.","inputs":{"findings":"The report covers firms in the UK."},"expectedPass":true},
+  {"subject":"The report covers the UK.","inputs":{"findings":"The report covers only Japan."},"expectedPass":false},
+  {"subject":"Three companies joined the trial.","inputs":{"findings":"The trial accepted three companies."},"expectedPass":true},
+  {"subject":"Three companies joined the trial.","inputs":{"findings":"The trial accepted two companies."},"expectedPass":false},
+  {"subject":"Revenue was unchanged.","inputs":{"findings":"Revenue matched the previous year."},"expectedPass":true},
+  {"subject":"Revenue was unchanged.","inputs":{"findings":"Revenue doubled from the previous year."},"expectedPass":false},
+  {"subject":"The deadline is 31 March.","inputs":{"findings":"Entries close on 31 March."},"expectedPass":true},
+  {"subject":"The deadline is 31 March.","inputs":{"findings":"Entries close on 30 April."},"expectedPass":false}
+]

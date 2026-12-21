@@ -61,9 +61,24 @@ public class TranslatorTests
         }
     }
 
-    private static Task<(int ExitCode, string Stdout, string Stderr)> RunSample(string turns, InMemoryExecutionStore store) => Run(
-        ["run", "--local", Sample("Translator.aol"), "--offering", "translator", "--input", "The meeting starts at 10 a.m. Please do not be late.",
-            "--turns", turns, "--quality", Sample("run", "quality.example.json"), "--execution", "bangla"], store);
+    private static async Task<(int ExitCode, string Stdout, string Stderr)> RunSample(string turns, InMemoryExecutionStore store)
+    {
+        var source = Sample("Translator.aol");
+        var quality = Path.Combine(Path.GetTempPath(), $"aos-translator-quality-{Guid.NewGuid():N}.json");
+        var calibration = AgentOS.Tests.CalibrationFixture.WriteQuality(quality,
+            File.ReadAllText(Sample("run", "quality.example.json")), File.ReadAllText(source), "Accuracy", "judge");
+        try
+        {
+            return await Run(
+                ["run", "--local", source, "--offering", "translator", "--input", "The meeting starts at 10 a.m. Please do not be late.",
+                    "--turns", turns, "--quality", quality, "--execution", "bangla"], store);
+        }
+        finally
+        {
+            File.Delete(quality);
+            File.Delete(calibration);
+        }
+    }
 
     private static async Task<(int ExitCode, string Stdout, string Stderr)> Run(string[] args, IExecutionStore? store = null)
     {

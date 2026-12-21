@@ -195,7 +195,7 @@ public class ExplanationApiTests
         private const string Quality = """
             {
               "evaluators": { "CitationCoverage": { "builtin": "citation-coverage" }, "Readability": { "builtin": "max-length", "chars": 4000 } },
-              "calibration": { "Consistency": { "agreementLowerBound": 0.9 } },
+              "calibration": { "Consistency": "consistency.calibration.json" },
               "version": "test",
               "offerings": {
                 "pinned-1": { "modelFamily": "acme", "tier": "standard", "contextWindow": 200000 },
@@ -212,7 +212,9 @@ public class ExplanationApiTests
             Dictionary<string, IEnumerable<TurnResponse>> scripts, string? source = null, bool completes = true, OfferingCatalog? catalog = null, string? crashesAt = null)
         {
             var host = new Principal(new PrincipalId("aos-host"), CommandOrigin.System);
-            var compiled = Deployment.Compile(source ?? MarketBrief(), Acme, host, [new PrincipalId("operator")], QualitySetup.Parse(Quality));
+            source ??= MarketBrief();
+            var quality = QualitySetup.Parse(Quality, _ => AgentOS.Tests.CalibrationFixture.Record(source, "Consistency", "judge-1").ToJson());
+            var compiled = Deployment.Compile(source, Acme, host, [new PrincipalId("operator")], quality);
             var deployment = compiled.Deployment ?? throw new InvalidOperationException(compiled.Error);
             var store = new InMemoryExecutionStore();
             var pipeline = new AdmissionPipeline(store, deployment.Catalog);

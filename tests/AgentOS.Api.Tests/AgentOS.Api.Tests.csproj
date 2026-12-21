@@ -20,6 +20,7 @@
   </ItemGroup>
 
   <ItemGroup>
+    <Compile Include="..\CalibrationFixture.cs" Link="CalibrationFixture.cs" />
     <ProjectReference Include="..\..\src\AgentOS.Api\AgentOS.Api.csproj" />
   </ItemGroup>
 

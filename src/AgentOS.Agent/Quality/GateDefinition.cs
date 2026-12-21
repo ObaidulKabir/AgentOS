@@ -57,6 +57,8 @@ public sealed record BuiltInEvaluation(IBuiltInEvaluator Implementation, IReadOn
 
 /// <summary>
 /// A model evaluator (ADR-0044 decision 5): its rubric, what its model needs, the independence its judge needs, and the lower
-/// bound of its measured agreement, when a calibration record exists.
+/// bound of its measured agreement for the calibrated offering, when a calibration record exists.
 /// </summary>
-public sealed record ModelEvaluation(string Rubric, IReadOnlyList<ModelNeed> Needs, string Independence, decimal? AgreementLowerBound) : GateEvaluation;
+public sealed record ModelEvaluation(
+    string Rubric, IReadOnlyList<ModelNeed> Needs, string Independence, decimal? AgreementLowerBound,
+    string? CalibratedOffering = null) : GateEvaluation;

@@ -15,20 +15,27 @@ public sealed record EvaluatorBinding(string BuiltIn, IReadOnlyDictionary<string
 /// </summary>
 public sealed record QualitySetup(
     IReadOnlyDictionary<string, EvaluatorBinding> Evaluators,
-    IReadOnlyDictionary<string, decimal> Calibration,
+    IReadOnlyDictionary<string, CalibrationRecord> Calibration,
     OfferingCatalog? Offerings = null)
 {
-    public static QualitySetup Empty { get; } = new(new Dictionary<string, EvaluatorBinding>(), new Dictionary<string, decimal>());
+    public static QualitySetup Empty { get; } = new(new Dictionary<string, EvaluatorBinding>(), new Dictionary<string, CalibrationRecord>());
+
+    public static async Task<QualitySetup> ReadAsync(string path, CancellationToken cancellationToken = default)
+    {
+        var fullPath = Path.GetFullPath(path);
+        var json = await File.ReadAllTextAsync(fullPath, cancellationToken).ConfigureAwait(false);
+        return Parse(json, name => File.ReadAllText(Path.GetFullPath(name, Path.GetDirectoryName(fullPath)!)));
+    }
 
     /// <summary>
     /// Reads <c>{ "evaluators": { "&lt;Evaluator&gt;": { "builtin": "citation-coverage", ...settings } }, "calibration":
-    /// { "&lt;Evaluator&gt;": { "agreementLowerBound": 0.9 } }, "version": "...", "offerings": { ... } }</c>. The offerings use the
+    /// { "&lt;Evaluator&gt;": "evaluator.calibration.json" }, "version": "...", "offerings": { ... } }</c>. The offerings use the
     /// offerings file format, so one file can hold both. Every section is optional.
     /// <c>citation-coverage</c> combines findings from all arguments after the subject. Set its optional
     /// <c>"idPattern": "[io]\\d+"</c> to recognize ids such as <c>[i1]</c> and <c>[o1]</c>; the non-backtracking
     /// regular expression matches the whole id inside the brackets. The default still recognizes <c>[c1]</c> and so on.
     /// </summary>
-    public static QualitySetup Parse(string json)
+    public static QualitySetup Parse(string json, Func<string, string>? readCalibration = null)
     {
         ArgumentNullException.ThrowIfNull(json);
         JsonDocument document;
@@ -73,7 +80,7 @@ public sealed record QualitySetup(
                 }
             }
 
-            var calibration = new Dictionary<string, decimal>(StringComparer.Ordinal);
+            var calibration = new Dictionary<string, CalibrationRecord>(StringComparer.Ordinal);
             if (root.TryGetProperty("calibration", out var records))
             {
                 if (records.ValueKind != JsonValueKind.Object)
@@ -83,14 +90,22 @@ public sealed record QualitySetup(
 
                 foreach (var entry in records.EnumerateObject())
                 {
-                    if (entry.Value.ValueKind != JsonValueKind.Object
-                        || !entry.Value.TryGetProperty("agreementLowerBound", out var bound95) || bound95.ValueKind != JsonValueKind.Number
-                        || !bound95.TryGetDecimal(out var agreement) || agreement is < 0m or > 1m)
+                    if (entry.Value.ValueKind != JsonValueKind.String || string.IsNullOrWhiteSpace(entry.Value.GetString()))
                     {
-                        throw new QualitySetupException($"calibration of '{entry.Name}' needs \"agreementLowerBound\", a number from 0 to 1");
+                        throw new QualitySetupException($"calibration of '{entry.Name}' must name an aos calibrate record file, not an inline score");
                     }
 
-                    calibration[entry.Name] = agreement;
+                    if (readCalibration is null)
+                        throw new QualitySetupException($"calibration of '{entry.Name}' needs a file location; load the quality file by path");
+
+                    try
+                    {
+                        calibration.Add(entry.Name, CalibrationRecord.Read(readCalibration(entry.Value.GetString()!), entry.Name));
+                    }
+                    catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or ArgumentException)
+                    {
+                        throw new QualitySetupException($"cannot read calibration of '{entry.Name}': {ex.Message}");
+                    }
                 }
             }
 
