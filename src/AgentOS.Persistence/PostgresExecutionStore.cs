@@ -38,92 +38,114 @@ public sealed class PostgresExecutionStore : IExecutionStore, ITimerStore, IDisp
 
     public static async Task EnsureCurrentSchemaAsync(string connectionString, CancellationToken cancellationToken = default)
     {
+        await ApplyMigrationsAsync(connectionString, cancellationToken).ConfigureAwait(false);
+    }
+
+    /// <summary>
+    /// Applies every missing migration in order and returns the filenames applied during this call.
+    /// Running it against an already current database changes nothing and returns an empty list.
+    /// </summary>
+    public static async Task<IReadOnlyList<string>> ApplyMigrationsAsync(string connectionString, CancellationToken cancellationToken = default)
+    {
+        if (string.IsNullOrWhiteSpace(connectionString))
+            throw new ArgumentException("A PostgreSQL connection string is required.", nameof(connectionString));
+
+        var applied = new List<string>();
         await using var dataSource = NpgsqlDataSource.Create(connectionString);
         await using var connection = await dataSource.OpenConnectionAsync(cancellationToken).ConfigureAwait(false);
+
+        async Task ApplyAsync(string file)
+        {
+            await RunMigrationAsync(connection, file, cancellationToken).ConfigureAwait(false);
+            applied.Add(file);
+        }
+
         if (await ScalarAsync(connection, "select to_regclass('kernel.lease')::text", cancellationToken).ConfigureAwait(false) is not string)
-            await RunMigrationAsync(connection, "0002_execution_log.sql", cancellationToken).ConfigureAwait(false);
+            await ApplyAsync("0002_execution_log.sql").ConfigureAwait(false);
         else if (await ScalarAsync(connection, "select to_regclass('kernel.step')::text", cancellationToken).ConfigureAwait(false) is not string)
-            await RunMigrationAsync(connection, "0003_step_journal.sql", cancellationToken).ConfigureAwait(false);
+            await ApplyAsync("0003_step_journal.sql").ConfigureAwait(false);
 
         const string inputColumn =
             "select 1 from information_schema.columns where table_schema = 'kernel' and table_name = 'execution' and column_name = 'input'";
         if (await ScalarAsync(connection, inputColumn, cancellationToken).ConfigureAwait(false) is null)
-            await RunMigrationAsync(connection, "0004_execution_input.sql", cancellationToken).ConfigureAwait(false);
+            await ApplyAsync("0004_execution_input.sql").ConfigureAwait(false);
 
         const string moneyColumn =
             "select 1 from information_schema.columns where table_schema = 'kernel' and table_name = 'model_call' and column_name = 'reserved_usd'";
         if (await ScalarAsync(connection, moneyColumn, cancellationToken).ConfigureAwait(false) is null)
-            await RunMigrationAsync(connection, "0006_model_call_money.sql", cancellationToken).ConfigureAwait(false);
+            await ApplyAsync("0006_model_call_money.sql").ConfigureAwait(false);
 
         if (await ScalarAsync(connection, "select to_regclass('kernel.agent_profile')::text", cancellationToken).ConfigureAwait(false) is not string)
-            await RunMigrationAsync(connection, "0007_reactions.sql", cancellationToken).ConfigureAwait(false);
+            await ApplyAsync("0007_reactions.sql").ConfigureAwait(false);
 
         if (await ScalarAsync(connection, "select to_regclass('kernel.allocation')::text", cancellationToken).ConfigureAwait(false) is not string)
-            await RunMigrationAsync(connection, "0008_allocation.sql", cancellationToken).ConfigureAwait(false);
+            await ApplyAsync("0008_allocation.sql").ConfigureAwait(false);
 
         if (await ScalarAsync(connection, "select to_regclass('kernel.capability_call')::text", cancellationToken).ConfigureAwait(false) is not string)
-            await RunMigrationAsync(connection, "0009_capability_call.sql", cancellationToken).ConfigureAwait(false);
+            await ApplyAsync("0009_capability_call.sql").ConfigureAwait(false);
 
         const string turnColumn =
             "select 1 from information_schema.columns where table_schema = 'kernel' and table_name = 'model_call' and column_name = 'turn'";
         if (await ScalarAsync(connection, turnColumn, cancellationToken).ConfigureAwait(false) is null)
-            await RunMigrationAsync(connection, "0010_model_call_turns.sql", cancellationToken).ConfigureAwait(false);
+            await ApplyAsync("0010_model_call_turns.sql").ConfigureAwait(false);
 
         const string toolColumn =
             "select 1 from information_schema.columns where table_schema = 'kernel' and table_name = 'model_call' and column_name = 'tool_requests'";
         if (await ScalarAsync(connection, toolColumn, cancellationToken).ConfigureAwait(false) is null)
-            await RunMigrationAsync(connection, "0011_model_call_tool_requests.sql", cancellationToken).ConfigureAwait(false);
+            await ApplyAsync("0011_model_call_tool_requests.sql").ConfigureAwait(false);
 
         const string versionColumn =
             "select 1 from information_schema.columns where table_schema = 'kernel' and table_name = 'artifact' and column_name = 'content_hash'";
         if (await ScalarAsync(connection, versionColumn, cancellationToken).ConfigureAwait(false) is null)
-            await RunMigrationAsync(connection, "0012_artifact_versions.sql", cancellationToken).ConfigureAwait(false);
+            await ApplyAsync("0012_artifact_versions.sql").ConfigureAwait(false);
 
         if (await ScalarAsync(connection, "select to_regclass('kernel.interaction')::text", cancellationToken).ConfigureAwait(false) is not string)
-            await RunMigrationAsync(connection, "0013_directed_space.sql", cancellationToken).ConfigureAwait(false);
+            await ApplyAsync("0013_directed_space.sql").ConfigureAwait(false);
 
         const string readsColumn =
             "select 1 from information_schema.columns where table_schema = 'kernel' and table_name = 'model_call' and column_name = 'reads'";
         if (await ScalarAsync(connection, readsColumn, cancellationToken).ConfigureAwait(false) is null)
-            await RunMigrationAsync(connection, "0014_model_call_reads.sql", cancellationToken).ConfigureAwait(false);
+            await ApplyAsync("0014_model_call_reads.sql").ConfigureAwait(false);
 
         if (await ScalarAsync(connection, "select to_regclass('kernel.verdict')::text", cancellationToken).ConfigureAwait(false) is not string)
-            await RunMigrationAsync(connection, "0015_quality_verdicts.sql", cancellationToken).ConfigureAwait(false);
+            await ApplyAsync("0015_quality_verdicts.sql").ConfigureAwait(false);
 
         const string stepInputsColumn =
             "select 1 from information_schema.columns where table_schema = 'kernel' and table_name = 'step' and column_name = 'inputs'";
         if (await ScalarAsync(connection, stepInputsColumn, cancellationToken).ConfigureAwait(false) is null)
-            await RunMigrationAsync(connection, "0016_step_inputs.sql", cancellationToken).ConfigureAwait(false);
+            await ApplyAsync("0016_step_inputs.sql").ConfigureAwait(false);
 
         if (await ScalarAsync(connection, "select to_regclass('kernel.split_item')::text", cancellationToken).ConfigureAwait(false) is not string)
-            await RunMigrationAsync(connection, "0017_work_splits.sql", cancellationToken).ConfigureAwait(false);
+            await ApplyAsync("0017_work_splits.sql").ConfigureAwait(false);
 
         if (await ScalarAsync(connection, "select to_regclass('kernel.gate_verdict')::text", cancellationToken).ConfigureAwait(false) is not string)
-            await RunMigrationAsync(connection, "0018_gate_criteria.sql", cancellationToken).ConfigureAwait(false);
+            await ApplyAsync("0018_gate_criteria.sql").ConfigureAwait(false);
 
         if (await ScalarAsync(connection, "select to_regclass('kernel.access_grant')::text", cancellationToken).ConfigureAwait(false) is not string)
-            await RunMigrationAsync(connection, "0019_access_registry.sql", cancellationToken).ConfigureAwait(false);
+            await ApplyAsync("0019_access_registry.sql").ConfigureAwait(false);
 
         if (await ScalarAsync(connection, "select to_regclass('kernel.timer')::text", cancellationToken).ConfigureAwait(false) is not string)
-            await RunMigrationAsync(connection, "0020_timers.sql", cancellationToken).ConfigureAwait(false);
+            await ApplyAsync("0020_timers.sql").ConfigureAwait(false);
 
         if (await ScalarAsync(connection, "select to_regclass('kernel.delegation')::text", cancellationToken).ConfigureAwait(false) is not string)
-            await RunMigrationAsync(connection, "0021_delegations.sql", cancellationToken).ConfigureAwait(false);
+            await ApplyAsync("0021_delegations.sql").ConfigureAwait(false);
 
         const string idempotencyExecutionColumn =
             "select 1 from information_schema.columns where table_schema = 'kernel' and table_name = 'idempotency' and column_name = 'execution_id'";
         if (await ScalarAsync(connection, idempotencyExecutionColumn, cancellationToken).ConfigureAwait(false) is null)
-            await RunMigrationAsync(connection, "0022_idempotency_execution_id.sql", cancellationToken).ConfigureAwait(false);
+            await ApplyAsync("0022_idempotency_execution_id.sql").ConfigureAwait(false);
 
         const string tokenColumn =
             "select 1 from information_schema.columns where table_schema = 'kernel' and table_name = 'model_call' and column_name = 'reserved_tokens'";
         if (await ScalarAsync(connection, tokenColumn, cancellationToken).ConfigureAwait(false) is null)
-            await RunMigrationAsync(connection, "0023_model_call_tokens.sql", cancellationToken).ConfigureAwait(false);
+            await ApplyAsync("0023_model_call_tokens.sql").ConfigureAwait(false);
 
         const string failureColumn =
             "select 1 from information_schema.columns where table_schema = 'kernel' and table_name = 'model_call' and column_name = 'failed_attempts'";
         if (await ScalarAsync(connection, failureColumn, cancellationToken).ConfigureAwait(false) is null)
-            await RunMigrationAsync(connection, "0005_model_call_failures.sql", cancellationToken).ConfigureAwait(false);
+            await ApplyAsync("0005_model_call_failures.sql").ConfigureAwait(false);
+
+        return applied;
     }
 
     internal static async Task RecreateSchemaAsync(string connectionString)

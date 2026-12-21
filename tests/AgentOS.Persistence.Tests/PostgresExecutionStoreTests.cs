@@ -926,6 +926,25 @@ public class PostgresExecutionStoreTests : IAsyncLifetime
         Assert.Equal("new", (await upgraded.FindExecutionAsync(new ExecutionId("exec-after-0004")))!.Input);
     }
 
+    [Fact]
+    public async Task ApplyingMigrationsTwiceChangesNothingTheSecondTime()
+    {
+        await using (var dataSource = Npgsql.NpgsqlDataSource.Create(ConnectionString))
+        await using (var drop = dataSource.CreateCommand("drop schema if exists kernel cascade"))
+        {
+            await drop.ExecuteNonQueryAsync();
+        }
+
+        var first = await PostgresExecutionStore.ApplyMigrationsAsync(ConnectionString);
+        Assert.NotEmpty(first);
+
+        var second = await PostgresExecutionStore.ApplyMigrationsAsync(ConnectionString);
+        Assert.Empty(second);
+
+        using var store = new PostgresExecutionStore(ConnectionString);
+        Assert.Equal(1L, await store.GetEpochAsync());
+    }
+
     private static CommandEnvelope Start(ExecutionId execution, TenantId? tenant = null, string key = "start:once", string input = "") => new(
         new CommandId("cmd-start"),
         key,

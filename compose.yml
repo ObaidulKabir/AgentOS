@@ -1,0 +1,69 @@
+# Single-machine AgentOS server with PostgreSQL (AOS-REQ-SINGLE-MACHINE-TOPOLOGY, ADR-0054).
+#
+# Run migrations once and start the API:
+#   docker compose up --build
+#
+# Run migrations explicitly (one-shot, idempotent):
+#   docker compose run --rm migrate
+#
+# Settings are supplied through environment variables (never baked into the image).
+# For local development override POSTGRES_PASSWORD and mount application/recording/auth files as needed.
+
+name: agentos
+
+services:
+  postgres:
+    image: postgres:18-alpine
+    restart: unless-stopped
+    environment:
+      POSTGRES_DB: ${POSTGRES_DB:-agentos}
+      POSTGRES_USER: ${POSTGRES_USER:-agentos}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:-change-me-locally}
+      PGDATA: /var/lib/postgresql/data/pgdata
+    volumes:
+      - agentos-postgres-data:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U ${POSTGRES_USER:-agentos} -d ${POSTGRES_DB:-agentos}"]
+      interval: 2s
+      timeout: 3s
+      retries: 15
+
+  migrate:
+    build:
+      context: .
+      dockerfile: src/AgentOS.Api/Dockerfile
+    image: ${AGENTOS_IMAGE:-agentos-api:local}
+    command: ["migrate"]
+    depends_on:
+      postgres:
+        condition: service_healthy
+    environment:
+      AGENTOS_POSTGRES: Host=postgres;Port=5432;Database=${POSTGRES_DB:-agentos};Username=${POSTGRES_USER:-agentos};Password=${POSTGRES_PASSWORD:-change-me-locally}
+    restart: "no"
+
+  api:
+    build:
+      context: .
+      dockerfile: src/AgentOS.Api/Dockerfile
+    image: ${AGENTOS_IMAGE:-agentos-api:local}
+    restart: unless-stopped
+    depends_on:
+      migrate:
+        condition: service_completed_successfully
+    ports:
+      - "127.0.0.1:${AGENTOS_PORT:-8080}:8080"
+    environment:
+      AGENTOS_POSTGRES: Host=postgres;Port=5432;Database=${POSTGRES_DB:-agentos};Username=${POSTGRES_USER:-agentos};Password=${POSTGRES_PASSWORD:-change-me-locally}
+      AGENTOS_TENANT: ${AGENTOS_TENANT:-}
+      AGENTOS_APP: ${AGENTOS_APP:-}
+      AGENTOS_OFFERING: ${AGENTOS_OFFERING:-}
+      AGENTOS_OFFERINGS: ${AGENTOS_OFFERINGS:-}
+      AGENTOS_RECORDING: ${AGENTOS_RECORDING:-}
+      AGENTOS_PROVIDERS: ${AGENTOS_PROVIDERS:-}
+      AGENTOS_ISSUERS: ${AGENTOS_ISSUERS:-}
+      AGENTOS_ACCESS: ${AGENTOS_ACCESS:-}
+      AGENTOS_AUTH: ${AGENTOS_AUTH:-}
+      AGENTOS_TRUSTED_PROXIES: ${AGENTOS_TRUSTED_PROXIES:-}
+
+volumes:
+  agentos-postgres-data:

@@ -1,15 +1,19 @@
-# Only what the server image needs; never local settings, keys or build output.
-**/bin/
-**/obj/
-**/TestResults/
-.git/
-.vs/
-.idea/
-.vscode/
-*.local.json
+# Keep build context small and ensure no local secrets or artifacts enter the image.
+.git
+.github
+.vs
+.vscode
+.idea
 .env
 .env.*
-.mcp.json
-*.png
+**/bin/
+**/obj/
+TestResults/
+**/*.trx
+**/*.user
+docs/
+samples/
 spikes/
-samples/**/run/output/
+tests/
+infra/
+compose.yml

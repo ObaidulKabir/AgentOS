@@ -17,26 +17,9 @@ using AgentOS.Runtime.Services;
 // instead trusts the tenant and principal headers, on this machine only. A hosted application is deployed in the tenant
 // AGENTOS_TENANT names (default "local"). AGENTOS_TRUSTED_PROXIES lists the proxies whose forwarded headers are believed.
 var connectionString = Environment.GetEnvironmentVariable("AGENTOS_POSTGRES");
-
-// "migrate" brings the database named by AGENTOS_POSTGRES up to date and exits, so an upgrade can migrate
-// before the new server starts (ADR-0054). Running it again changes nothing.
-if (args is ["migrate", ..])
+if (MigrationCommand.IsMigrateInvocation(args))
 {
-    if (string.IsNullOrWhiteSpace(connectionString))
-    {
-        Console.Error.WriteLine("migrate needs AGENTOS_POSTGRES, the database to bring up to date.");
-        return 2;
-    }
-
-    if (args.Length > 1)
-    {
-        Console.Error.WriteLine("migrate takes no other arguments.");
-        return 2;
-    }
-
-    await PostgresExecutionStore.EnsureCurrentSchemaAsync(connectionString);
-    Console.WriteLine("migrate: the database schema is up to date");
-    return 0;
+    return await MigrationCommand.RunAsync(args[1..], connectionString, Console.Out, Console.Error);
 }
 
 IExecutionStore store = string.IsNullOrWhiteSpace(connectionString)
