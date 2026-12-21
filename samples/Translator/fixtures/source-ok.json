@@ -1,0 +1,7 @@
+{
+  "sentences": [
+    { "id": "p1.s1", "english": "The meeting starts at 10 a.m." },
+    { "id": "p1.s2", "english": "Please do not be late." }
+  ],
+  "notes": ["Polite and formal."]
+}

@@ -80,6 +80,26 @@ public class OpenAiCompatibleInferenceGatewayTests
         Assert.DoesNotContain("max_", Assert.Single(provider.Sent).Body);
     }
 
+    [Theory]
+    [InlineData("low")]
+    [InlineData(null)]
+    public async Task SendsTheReasoningEffortOnBothKindsOfCallOnlyWhenConfigured(string? effort)
+    {
+        var provider = FakeProvider.Answering(HttpStatusCode.OK, Completion);
+        var connection = new ProviderConnection(new Uri("https://x.test/v1"), "m", Key, reasoningEffort: effort);
+        var gateway = new OpenAiCompatibleInferenceGateway(new Dictionary<string, ProviderConnection> { ["brief"] = connection }, new HttpClient(provider));
+
+        await gateway.CompleteAsync(Request());
+        await gateway.CompleteTurnAsync(new TurnRequest("brief", [new TurnMessage("user", "hi")], []));
+
+        Assert.Equal(2, provider.Sent.Count);
+        Assert.All(provider.Sent, sent =>
+        {
+            using var body = JsonDocument.Parse(sent.Body);
+            Assert.Equal(effort, body.RootElement.TryGetProperty("reasoning_effort", out var value) ? value.GetString() : null);
+        });
+    }
+
     [Fact]
     public async Task AnAnswerCutOffAtItsLimitIsAFailedCallAndNotATransportFailure()
     {

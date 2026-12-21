@@ -402,6 +402,10 @@ To record what each call costs, add the provider's price to the offering as `usd
 
 To limit how long one answer can be, add `maxOutputTokens` to the offering. It is sent with every request, so it also limits what one call can cost. On models that reason before answering, the reasoning counts towards it. An answer that reaches the limit is a failed call, because it is incomplete. Without the setting, an OpenAI-compatible provider applies its own limit, and the Anthropic adapter asks for 8,192.
 
+To make a model that reasons think less, or more, before it answers, add `reasoningEffort` to the offering, for example `"low"`. Less thinking is usually faster and cheaper, and can make answers worse. The provider decides which levels a model supports, and may refuse others. Without the setting, the model uses its own default. Only the OpenAI-compatible adapter sends it.
+
+When a local run ends, it prints the time each model call took on the error stream, as `aos: time: <work item> by <offering>: <seconds> s`.
+
 `apiBaseUrl` and `modelId` are the two fields ModelLattice reports as an offering's connection, so a connections file can be filled from ModelLattice's catalog. ModelLattice itself never calls the provider.
 
 ### Give agents tools

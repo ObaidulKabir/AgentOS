@@ -1,0 +1,21 @@
+{
+  "offerings": {
+    "translator": {
+      "apiBaseUrl": "https://openrouter.ai/api/v1",
+      "modelId": "REPLACE-translator-model-id",
+      "apiKeyEnv": "AOS_PROVIDER_KEY",
+      "usdPerMillionInputTokens": 10,
+      "usdPerMillionOutputTokens": 30,
+      "maxOutputTokens": 16000,
+      "reasoningEffort": "low"
+    },
+    "judge": {
+      "apiBaseUrl": "https://openrouter.ai/api/v1",
+      "modelId": "REPLACE-judge-model-id",
+      "apiKeyEnv": "AOS_PROVIDER_KEY",
+      "usdPerMillionInputTokens": 10,
+      "usdPerMillionOutputTokens": 30,
+      "maxOutputTokens": 16000
+    }
+  }
+}
