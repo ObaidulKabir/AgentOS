@@ -22,7 +22,7 @@ By default (`AGENTOS_AUTH=tokens`, ADR-0046), callers present asymmetric-signed 
 Every caller must be registered in the PostgreSQL-backed access registry (`AGENTOS_ACCESS`) for its tenant and issuer. Every mutating command and read request checks explicit grants (`StartExecution`, `ReadExecution`, etc.). Cross-tenant reads return `404 Not Found` so execution IDs cannot be probed across tenants.
 
 **Q: Do health endpoints expose sensitive information?**
-No. `GET /health/live` and `GET /health/ready` require no token and return only minimal liveness/readiness status (`live` / `ready` / unavailable) with no execution IDs, tenant names, settings, or error messages.
+No. `GET /health/live` and `GET /health/ready` require no token and return only minimal liveness/readiness status (`{"status":"ok"}`, or `{"status":"unavailable"}` when the database does not answer) with no execution IDs, tenant names, settings, or error messages.
 
 ## 3. Secrets & credentials
 
