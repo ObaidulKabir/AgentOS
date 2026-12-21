@@ -1,0 +1,8 @@
+blank_issues_enabled: false
+contact_links:
+  - name: How-to questions
+    url: https://github.com/ObaidulKabir/AgentOS/discussions
+    about: Ask the community for help using Agent OS.
+  - name: Report a security vulnerability privately
+    url: https://github.com/ObaidulKabir/AgentOS/security/policy
+    about: Follow the security policy instead of filing a public issue or discussion.
