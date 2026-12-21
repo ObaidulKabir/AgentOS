@@ -1,0 +1,18 @@
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Ask how to use Agent OS. This discussion is public; do not include credentials or private data.
+        For a suspected vulnerability, follow the [private reporting policy](https://github.com/ObaidulKabir/AgentOS/security/policy).
+  - type: textarea
+    id: question
+    attributes:
+      label: What are you trying to do?
+      description: Explain your question and what outcome you want.
+    validations:
+      required: true
+  - type: textarea
+    id: context
+    attributes:
+      label: What have you tried?
+      description: Include relevant version, platform, and links to docs or examples you used.

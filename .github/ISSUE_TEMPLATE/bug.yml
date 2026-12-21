@@ -1,0 +1,43 @@
+name: Bug report
+description: Report incorrect or unexpected behavior in Agent OS.
+body:
+  - type: markdown
+    attributes:
+      value: |
+        This report will be public. Remove secrets and private data.
+        For [how-to questions](https://github.com/ObaidulKabir/AgentOS/discussions), use Discussions.
+        For a suspected vulnerability, follow the [private reporting policy](https://github.com/ObaidulKabir/AgentOS/security/policy).
+  - type: input
+    id: version
+    attributes:
+      label: Agent OS version or commit
+      description: Include the release version, build, or commit SHA.
+    validations:
+      required: true
+  - type: input
+    id: platform
+    attributes:
+      label: Platform
+      description: Include the OS and architecture and, if relevant, the .NET version or container environment.
+    validations:
+      required: true
+  - type: textarea
+    id: steps
+    attributes:
+      label: Steps to reproduce
+      description: List the smallest set of steps that shows the bug.
+    validations:
+      required: true
+  - type: textarea
+    id: expected
+    attributes:
+      label: Expected behavior
+    validations:
+      required: true
+  - type: textarea
+    id: actual
+    attributes:
+      label: Actual behavior
+      description: Include any relevant error message with sensitive details removed.
+    validations:
+      required: true
