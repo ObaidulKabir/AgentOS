@@ -14,6 +14,8 @@ public sealed class PostgresAccessStore : IAccessStore, IDisposable, IAsyncDispo
 {
     private readonly NpgsqlDataSource _dataSource;
 
+    public bool SupportsSharedRefresh => true;
+
     private PostgresAccessStore(string connectionString) => _dataSource = NpgsqlDataSource.Create(connectionString);
 
     /// <summary>Opens the store, first bringing the kernel schema up to date.</summary>
@@ -111,6 +113,22 @@ public sealed class PostgresAccessStore : IAccessStore, IDisposable, IAsyncDispo
                 JsonSerializer.Serialize(role.Groups)).ConfigureAwait(false);
         }
 
+        await transaction.CommitAsync(cancellationToken).ConfigureAwait(false);
+    }
+
+    public async Task RevokeGrantAsync(
+        TenantId tenant, PrincipalId principal, string action, string resource, CancellationToken cancellationToken = default)
+    {
+        await using var connection = await _dataSource.OpenConnectionAsync(cancellationToken).ConfigureAwait(false);
+        await using var transaction = await connection.BeginTransactionAsync(cancellationToken).ConfigureAwait(false);
+        await ExecuteAsync(
+            connection,
+            "delete from kernel.access_grant where tenant_id = $1 and principal_id = $2 and action = $3 and resource = $4",
+            cancellationToken,
+            tenant.Value,
+            principal.Value,
+            action,
+            resource).ConfigureAwait(false);
         await transaction.CommitAsync(cancellationToken).ConfigureAwait(false);
     }
 
