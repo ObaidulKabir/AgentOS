@@ -5,7 +5,7 @@
 | Status | Proposed |
 | Date | 2026-12-21 |
 | Affects | Charter §12.3 (consumption patterns), §12.4 (deployment models), §12.5 if a visual Studio is offered online; Runtime §12.1 (topologies); MVP build plan M6 ("install guide for local and single-region") |
-| DevWeave | AOS-ADR-0054-DISTRIBUTION-AND-WEBSITE; requirements AOS-REQ-RELEASE-CHANNELS, AOS-REQ-WEBSITE-FIRST-RELEASE, AOS-REQ-QUESTION-ROUTING, AOS-REQ-SALES-PILOT-KIT; open questions AOS-Q-LICENCE, AOS-Q-NAME-DOMAIN-POSITIONING; builds on AOS-REQ-SINGLE-MACHINE-TOPOLOGY |
+| DevWeave | AOS-ADR-0054-DISTRIBUTION-AND-WEBSITE; licence decision AOS-ADR-LICENCE-APACHE-2 (resolves AOS-Q-LICENCE); requirements AOS-REQ-RELEASE-CHANNELS, AOS-REQ-WEBSITE-FIRST-RELEASE, AOS-REQ-QUESTION-ROUTING, AOS-REQ-SALES-PILOT-KIT; open questions AOS-Q-LICENCE, AOS-Q-NAME-DOMAIN-POSITIONING; builds on AOS-REQ-SINGLE-MACHINE-TOPOLOGY |
 
 ## Context
 
@@ -14,7 +14,7 @@ The charter says Agent OS runs as managed SaaS, self-hosted and distributed (Cha
 - `AgentOS.Cli` builds the `aos` command. `aos run --local` runs an application in one process with recorded or real providers and needs no database.
 - `AgentOS.Api` builds the server. It reads its settings from `AGENTOS_*` environment variables and needs PostgreSQL, with 24 migrations in `db/migrations`.
 - CI builds and tests on every change, but nothing is packaged or released: there is no container file, no release workflow and no website.
-- The repository is public and has **no licence**, so nobody may legally reuse or redistribute it, whatever channel is chosen.
+- The repository was public with **no licence**, so nobody could legally reuse or redistribute it, whatever channel was chosen. The owner chose Apache-2.0 on 2026-12-22 (see "Licence" below).
 
 The question was whether Agent OS should be a runtime downloaded as an installer from an Agent OS website. Before anyone downloads anything, they have to hear of Agent OS and understand what it does for them; nothing in the design covers that either. The people who would download it need different things:
 
@@ -48,7 +48,7 @@ An **Agent OS website** is the front door: it is where people learn what Agent O
 | Documentation | Developers, operators | The AOL guide, the install guide (local and single-region), the API reference and the decision records, built from `docs/` on every release so the site never drifts from the code |
 | Download | Developers, operators | Links to the current GitHub Release, NuGet package and container image (§1, §2), with checksums and release notes |
 | Security and trust | Decision makers, security reviewers | How data, keys and model calls are governed, what is sent where (nothing to the makers by default), how to report a vulnerability |
-| Pricing or editions | Decision makers | The licence, and support or hosted plans once they exist; until then, a plain statement of what is free |
+| Pricing or editions | Decision makers | The Apache-2.0 licence (free to use, including commercially), and support or hosted plans once they exist; until then, a plain statement of what is free |
 | Contact | Everyone | A short contact form and an email address for questions, pilots and support |
 | Compared with | Evaluators, search visitors | Factual, dated comparisons with the frameworks people weigh against Agent OS (for example Microsoft Agent Framework, LangGraph, CrewAI): what each does, where Agent OS differs (governance, budgets, explanation), and when another tool is the better choice |
 | Pilot | Decision makers | What a pilot includes, how long it takes, what the customer provides and what they get at the end (see "Reaching the team" below) |
@@ -158,9 +158,15 @@ The image itself, a Compose file that starts it with PostgreSQL, HTTPS, a develo
 | 2 | When there are outside users | Use cases, comparison pages, blog or changelog, `llms.txt` and visitor statistics on the site, with the monthly review of the numbers; frequently-asked questions; sales kit; Visual Studio Code extension; GitHub Discussions; first articles and talks; signed Windows program; winget and Homebrew |
 | 3 | If a hosted service is chosen | SaaS sign-up; Helm chart; split-plane packaging (Runtime §12.1) |
 
-### Before anything is published
+### Licence
 
-A **licence must be chosen**. With none, publishing downloads gives nobody the right to use them. This is the owner's decision and is not made here.
+The owner chose the **Apache License, Version 2.0** on 2026-12-22 (AOS-Q-LICENCE, answered). The repository holds `LICENSE` (the official text) and a `NOTICE` file, and every package built from it declares `Apache-2.0`.
+
+- **Why it fits:** the first target customer's legal teams approve Apache-2.0 quickly; it grants a patent licence as well as copyright; and it lets anyone build on Agent OS, including commercially.
+- **How the business earns:** from what the licence doesn't give away: pilots, support, the hosted service, and later enterprise features or services.
+- **What it doesn't protect:** anyone, including a large cloud provider, may offer Agent OS as a service. The answer is to be the best place to run it, not a licence restriction.
+- **The name is not licensed:** section 6 of the licence grants no right to the Agent OS name or logo. Registering the name as a trademark is the owner's follow-up.
+- **Contributions:** outside contributions are accepted under the same licence (section 5); a contributor agreement or sign-off rule is decided before the first outside pull request is merged.
 
 ## Alternatives considered
 
@@ -176,7 +182,7 @@ A **licence must be chosen**. With none, publishing downloads gives nobody the r
 - **Easier:** people who have never heard of Agent OS have somewhere to learn about it and a way to reach the team. A developer can install Agent OS with one command and no clone, and an operator can deploy and upgrade a known version. The MVP "clean install" exit criterion gets an artifact to test against.
 - **Harder:** the website needs someone to keep its content current and answer what arrives through the contact form; the documentation must be written for outside readers, not only for the team. Every release has to build and sign for six platforms and a container image, and the signing keys and certificate must be kept safe.
 - **Follow-up work, once this decision is accepted:**
-  1. Choose and add a licence (owner).
+  1. ~~Choose and add a licence (owner).~~ Done 2026-12-22: Apache-2.0. Still to do: register the name as a trademark, and decide how outside contributions are signed off.
   2. Make `AgentOS.Cli` packable as a .NET tool and as self-contained single-file programs.
   3. Build AOS-REQ-SINGLE-MACHINE-TOPOLOGY (container file, Compose, HTTPS, health endpoints, runbook), adding a migration command to the image.
   4. Add a release workflow triggered by version tags, publishing to NuGet, GitHub Releases and the container registry, with checksums, SBOMs and signatures.
@@ -187,7 +193,6 @@ A **licence must be chosen**. With none, publishing downloads gives nobody the r
   9. Set up question routing: `SECURITY.md` with private vulnerability reporting, issue and discussion templates, the contact form's destination and the lead tracker.
   10. Write the discovery questions, the pilot offer and the sales kit.
 - **Open questions for the owner:**
-  - The licence, and with it the business model it allows (for example a free open-source core with paid support and hosting, or a commercial licence). The licence decides what the pricing page can say.
   - The first target customer and the one-line message (see the website section).
   - The product's public name and the website's domain name, used for the package, image and site.
   - Who writes and answers for the website: its content, the contact inbox and the discussion space; and who owns sales leads and security reports.

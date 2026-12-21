@@ -35,3 +35,7 @@ The codebase scaffold from the [MVP Build Plan](delivery/mvp-build-plan.md) §5 
 - Every normative section is marked **[LOCKED]**, **[PROPOSED]** or **[OPEN]**. Only an ADR can change a locked decision or lock a proposed one.
 - Later documents refine the charter and the domain model; they must not silently change them. Each document ends with an open-questions table and a traceability table back to the charter.
 - Diagrams use Mermaid so they stay in version control as text.
+
+## Licence
+
+Agent OS is licensed under the [Apache License, Version 2.0](../LICENSE). You may use, change and distribute it, including commercially, under its terms. See [NOTICE](../NOTICE) for the copyright notice. The licence does not grant use of the Agent OS name or logo (Apache License 2.0, section 6). The choice is recorded in [ADR-0054](architecture/decisions/0054-how-agent-os-is-distributed.md).

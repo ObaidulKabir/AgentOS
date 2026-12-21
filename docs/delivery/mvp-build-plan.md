@@ -328,4 +328,4 @@ The plan said how Agent OS is built, not how anyone gets it or hears of it. [ADR
 
 It is filed in DevWeave as AOS-ADR-0054-DISTRIBUTION-AND-WEBSITE, with requirements AOS-REQ-RELEASE-CHANNELS, AOS-REQ-WEBSITE-FIRST-RELEASE, AOS-REQ-QUESTION-ROUTING and AOS-REQ-SALES-PILOT-KIT, and builds on the approved AOS-REQ-SINGLE-MACHINE-TOPOLOGY (container image, Compose, HTTPS, health endpoints, runbook), which has no work item yet.
 
-**Blocking before anything is published:** a licence (AOS-Q-LICENCE). The public name, domain, first target customer and message are AOS-Q-NAME-DOMAIN-POSITIONING. Both are the owner's to answer.
+**Licence:** answered on 2026-12-22. Agent OS is licensed under Apache-2.0 (`LICENSE`, `NOTICE`; AOS-Q-LICENCE). **Still open, and blocking the website:** the public name, domain, first target customer and message (AOS-Q-NAME-DOMAIN-POSITIONING), the owner's to answer.
