@@ -1,0 +1,35 @@
+{
+  "solution": {
+    "path": "AgentOS.slnx",
+    "projects": [
+      "src\\AgentOS.Abstractions\\AgentOS.Abstractions.csproj",
+      "src\\AgentOS.Agent.Sandbox\\AgentOS.Agent.Sandbox.csproj",
+      "src\\AgentOS.Agent\\AgentOS.Agent.csproj",
+      "src\\AgentOS.Api\\AgentOS.Api.csproj",
+      "src\\AgentOS.Cli\\AgentOS.Cli.csproj",
+      "src\\AgentOS.Client\\AgentOS.Client.csproj",
+      "src\\AgentOS.Compiler\\AgentOS.Compiler.csproj",
+      "src\\AgentOS.Console\\AgentOS.Console.csproj",
+      "src\\AgentOS.Context\\AgentOS.Context.csproj",
+      "src\\AgentOS.EventFabric\\AgentOS.EventFabric.csproj",
+      "src\\AgentOS.Gateways\\AgentOS.Gateways.csproj",
+      "src\\AgentOS.Kernel\\AgentOS.Kernel.csproj",
+      "src\\AgentOS.Language\\AgentOS.Language.csproj",
+      "src\\AgentOS.LanguageServer\\AgentOS.LanguageServer.csproj",
+      "src\\AgentOS.Persistence\\AgentOS.Persistence.csproj",
+      "src\\AgentOS.Quality\\AgentOS.Quality.csproj",
+      "src\\AgentOS.Resources\\AgentOS.Resources.csproj",
+      "src\\AgentOS.Runtime.Services\\AgentOS.Runtime.Services.csproj",
+      "tests\\AgentOS.Api.Tests\\AgentOS.Api.Tests.csproj",
+      "tests\\AgentOS.ArchitectureTests\\AgentOS.ArchitectureTests.csproj",
+      "tests\\AgentOS.Cli.Tests\\AgentOS.Cli.Tests.csproj",
+      "tests\\AgentOS.Client.Tests\\AgentOS.Client.Tests.csproj",
+      "tests\\AgentOS.Compiler.Tests\\AgentOS.Compiler.Tests.csproj",
+      "tests\\AgentOS.Gateways.Tests\\AgentOS.Gateways.Tests.csproj",
+      "tests\\AgentOS.Kernel.Tests\\AgentOS.Kernel.Tests.csproj",
+      "tests\\AgentOS.Language.Tests\\AgentOS.Language.Tests.csproj",
+      "tests\\AgentOS.Persistence.Tests\\AgentOS.Persistence.Tests.csproj",
+      "tests\\AgentOS.Runtime.Services.Tests\\AgentOS.Runtime.Services.Tests.csproj"
+    ]
+  }
+}
