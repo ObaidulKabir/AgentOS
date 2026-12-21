@@ -1,18 +1,18 @@
 {
   "workItems": {
     "identify": [
-      { "toolCalls": [ { "id": "call-1", "name": "LegalEntity", "arguments": "{\"lei\":\"EXAMPLE0000SUPPLIER1\"}" } ] },
-      { "content": "[i1] The supplier's legal name is Northwind Components Ltd.\n[i2] Its entity status is ACTIVE.\n[i3] Its registration status is LAPSED." }
+      { "toolCalls": [ { "id": "call-1", "name": "LegalEntity", "arguments": "{\"lei\":\"EXAMPLE0000SUPPLIER1\"}" } ], "costUsd": 0.03 },
+      { "content": "[i1] The supplier's legal name is Northwind Components Ltd.\n[i2] Its entity status is ACTIVE.\n[i3] Its registration status is LAPSED.", "costUsd": 0.03 }
     ],
     "trace": [
-      { "toolCalls": [ { "id": "call-1", "name": "UltimateParent", "arguments": "{\"lei\":\"EXAMPLE0000SUPPLIER1\"}" } ] },
-      { "content": "[o1] The registry reports Northwind Holdings plc as the ultimate parent.\n[o2] The parent's entity status is ACTIVE." }
+      { "toolCalls": [ { "id": "call-1", "name": "UltimateParent", "arguments": "{\"lei\":\"EXAMPLE0000SUPPLIER1\"}" } ], "costUsd": 0.03 },
+      { "content": "[o1] The registry reports Northwind Holdings plc as the ultimate parent.\n[o2] The parent's entity status is ACTIVE.", "costUsd": 0.03 }
     ],
     "rate": [
-      { "content": "# Identity\nThe supplier is Northwind Components Ltd, an active company [i1][i2].\n# Ownership\nIts ultimate parent is Northwind Holdings plc [o1][o2].\n# Risk rating\nMedium: the registration has lapsed [i3]. The findings do not show its finances.\n# Recommendation\nAsk for a renewed registration before signing." }
+      { "content": "# Identity\nThe supplier is Northwind Components Ltd, an active company [i1][i2].\n# Ownership\nIts ultimate parent is Northwind Holdings plc [o1][o2].\n# Risk rating\nMedium: the registration has lapsed [i3]. The findings do not show its finances.\n# Recommendation\nAsk for a renewed registration before signing.", "costUsd": 0.03 }
     ],
     "rate#gate:Grounding:1": [
-      { "content": "{\"score\": 0.9, \"confidence\": 0.9, \"rationale\": \"The rating follows from the lapsed registration.\"}" }
+      { "content": "{\"score\": 0.9, \"confidence\": 0.9, \"rationale\": \"The rating follows from the lapsed registration.\"}", "costUsd": 0.03 }
     ]
   }
 }

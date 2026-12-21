@@ -109,6 +109,74 @@ public class SupplierRiskReviewTests
         Assert.Equal(ExecutionPhase.Failed, (await store.FindExecutionAsync(new ExecutionId("review")))!.Phase);
     }
 
+    [Fact]
+    public async Task ItsPackageCompletesFromItsRecordedTurnsFileWithinIts4UsdBudget()
+    {
+        using var run = new ReviewRun();
+        var package = await run.BuildAsync();
+        var store = new InMemoryExecutionStore();
+
+        var (exitCode, stdout, stderr) = await Run(run.TurnsArgs(package, run.RecordedTurnsPath), store);
+
+        Assert.True(exitCode == 0, stderr);
+        Assert.Contains("work identify by IdentityAnalyst", stdout);
+        Assert.Contains("work trace by OwnershipAnalyst", stdout);
+        Assert.Contains("work rate by RiskReviewer", stdout);
+        Assert.Contains("Medium: the registration has lapsed [i3].", stdout);
+
+        var state = (await store.FindExecutionAsync(new ExecutionId("review")))!;
+        Assert.Equal(ExecutionPhase.Completed, state.Phase);
+        Assert.Equal(2, state.CapabilityCalls!.Count);
+        Assert.True(state.GateVerdictOf("rate", 1)!.Passed);
+        Assert.Equal(6, state.ModelCalls.Count);
+        Assert.All(state.ModelCalls, call => Assert.Equal(0.03m, call.ActualUsd));
+    }
+
+    [Fact]
+    public async Task ATurnWithNoStatedCostIsNeverRecordedAsFree()
+    {
+        var parsed = AgentOS.Runtime.Services.ToolFiles.ParseTurns("""{ "workItems": { "step": [ { "content": "ok" } ] } }""");
+        Assert.Null(Assert.Single(parsed["step"]).CostUsd);
+
+        using var run = new ReviewRun();
+        var turnsWithoutCost = run.WriteTurnsWithCost(costUsd: null);
+        var store = new InMemoryExecutionStore();
+
+        // With no stated cost, each call keeps its whole reservation and is never settled as 0 USD.
+        var (exitCode, _, stderr) = await Run(run.TurnsArgs(await run.BuildAsync(), turnsWithoutCost), store);
+
+        Assert.Equal(1, exitCode);
+        Assert.Contains("money budget", stderr);
+        var state = (await store.FindExecutionAsync(new ExecutionId("review")))!;
+        var answered = state.ModelCalls.Where(call => call.Content is not null || call.ToolRequests is { Count: > 0 }).ToArray();
+        Assert.NotEmpty(answered);
+        Assert.All(answered, call => Assert.Null(call.ActualUsd));
+    }
+
+    [Fact]
+    public async Task RecordedTurnCostsOverTheMoneyLimitAreRefusedAtBudget()
+    {
+        using var run = new ReviewRun();
+        var expensiveTurns = run.WriteTurnsWithCost(costUsd: 2.5m);
+        var store = new InMemoryExecutionStore();
+
+        var (exitCode, stdout, stderr) = await Run(run.TurnsArgs(await run.BuildAsync(), expensiveTurns), store);
+
+        Assert.Equal(1, exitCode);
+        Assert.Contains("money budget", stderr);
+        Assert.DoesNotContain("work rate", stdout);
+        Assert.Equal(ExecutionPhase.Failed, (await store.FindExecutionAsync(new ExecutionId("review")))!.Phase);
+    }
+
+    [Theory]
+    [InlineData("""{ "workItems": { "step": [ { "content": "ok", "costUsd": -0.01 } ] } }""")]
+    [InlineData("""{ "workItems": { "step": [ { "content": "ok", "costUsd": "free" } ] } }""")]
+    public void NegativeOrNonNumericTurnCostIsRefused(string json)
+    {
+        var ex = Assert.Throws<AgentOS.Runtime.Services.ToolFileException>(() => AgentOS.Runtime.Services.ToolFiles.ParseTurns(json));
+        Assert.Contains("costUsd", ex.Message);
+    }
+
     private static async Task<(int ExitCode, string Stdout, string Stderr)> Run(string[] args, IExecutionStore? store = null)
     {
         var stdout = new StringWriter();
@@ -154,6 +222,8 @@ public class SupplierRiskReviewTests
 
         public string Source => Sample("SupplierRiskReview.aol");
 
+        public string RecordedTurnsPath => Sample("run", "recorded-turns.json");
+
         public async Task<string> BuildAsync()
         {
             var package = Path.Combine(_folder, "review.aopkg");
@@ -172,6 +242,41 @@ public class SupplierRiskReviewTests
             "--quality", FileOf("quality"),
             "--execution", "review",
         ];
+
+        public string[] TurnsArgs(string package, string turnsPath) =>
+        [
+            "run", "--local", package,
+            "--offering", "analyst",
+            "--input", Lei,
+            "--tools", FileOf("tools"),
+            "--turns", turnsPath,
+            "--quality", FileOf("quality"),
+            "--execution", "review",
+        ];
+
+        public string WriteTurnsWithCost(decimal? costUsd)
+        {
+            var root = JsonNode.Parse(File.ReadAllText(RecordedTurnsPath))!;
+            foreach (var (_, turns) in root["workItems"]!.AsObject())
+            {
+                foreach (var turn in turns!.AsArray())
+                {
+                    var obj = turn!.AsObject();
+                    if (costUsd is null)
+                    {
+                        obj.Remove("costUsd");
+                    }
+                    else
+                    {
+                        obj["costUsd"] = costUsd.Value;
+                    }
+                }
+            }
+
+            var path = Path.Combine(_folder, $"turns-{Guid.NewGuid():N}.json");
+            File.WriteAllText(path, root.ToJsonString());
+            return path;
+        }
 
         public void Dispose()
         {

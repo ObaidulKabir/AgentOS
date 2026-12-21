@@ -108,8 +108,10 @@ public static class ToolFiles
     }
 
     /// <summary>
-    /// <c>{ "workItems": { "gather": [ { "content": "...", "toolCalls": [ { "id": "call-1", "name": "Search", "arguments": "{}" } ] } ] } }</c>:
-    /// the answers each work item gets, in order. A turn has text, tool calls, or both.
+    /// <c>{ "workItems": { "gather": [ { "content": "...", "toolCalls": [ { "id": "call-1", "name": "Search", "arguments": "{}" } ], "costUsd": 0.03 } ] } }</c>:
+    /// the answers each work item gets, in order. A turn has text, tool calls, or both, and an optional non-negative
+    /// <c>costUsd</c>. When <c>costUsd</c> is omitted the cost is unknown (<see langword="null"/>), never free, so the
+    /// call keeps its budget reservation.
     /// </summary>
     public static IReadOnlyDictionary<string, IEnumerable<TurnResponse>> ParseTurns(string json)
     {
@@ -171,8 +173,19 @@ public static class ToolFiles
             throw new ToolFileException($"a turn of '{workItem}' needs \"content\", \"toolCalls\" or both");
         }
 
+        decimal? costUsd = null;
+        if (entry.ContainsKey("costUsd") && entry["costUsd"] is not null)
+        {
+            if (entry["costUsd"] is not JsonValue costValue || !costValue.TryGetValue<decimal>(out var parsedCost) || parsedCost < 0m)
+            {
+                throw new ToolFileException($"a turn of '{workItem}' needs \"costUsd\" to be a non-negative number");
+            }
+
+            costUsd = parsedCost;
+        }
+
         // The offering is filled in when the turn is answered, so the file does not name one.
-        return new TurnResponse(string.Empty, content, calls);
+        return new TurnResponse(string.Empty, content, calls, costUsd);
     }
 
     private static IEnumerable<(string Name, JsonNode? Value)> Members(string json, string key, string missing)
