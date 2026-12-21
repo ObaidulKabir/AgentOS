@@ -132,6 +132,49 @@ public sealed class PostgresAccessStore : IAccessStore, IDisposable, IAsyncDispo
         await transaction.CommitAsync(cancellationToken).ConfigureAwait(false);
     }
 
+    public async Task<AccessChangeRecord> RecordChangeAsync(
+        TenantId tenant, PrincipalId actor, DateTimeOffset occurredAt, string kind, string target, string summary, CancellationToken cancellationToken = default)
+    {
+        await using var connection = await _dataSource.OpenConnectionAsync(cancellationToken).ConfigureAwait(false);
+        await using var command = new NpgsqlCommand(
+            "insert into kernel.access_change (tenant_id, actor_id, occurred_at, kind, target, summary) "
+            + "values ($1, $2, $3, $4, $5, $6) returning sequence",
+            connection);
+        command.Parameters.Add(new NpgsqlParameter { Value = tenant.Value });
+        command.Parameters.Add(new NpgsqlParameter { Value = actor.Value });
+        command.Parameters.Add(new NpgsqlParameter { Value = occurredAt.ToUniversalTime() });
+        command.Parameters.Add(new NpgsqlParameter { Value = kind });
+        command.Parameters.Add(new NpgsqlParameter { Value = target });
+        command.Parameters.Add(new NpgsqlParameter { Value = summary });
+        var sequence = (long)(await command.ExecuteScalarAsync(cancellationToken).ConfigureAwait(false))!;
+        return new AccessChangeRecord(sequence, tenant, actor, occurredAt.ToUniversalTime(), kind, target, summary);
+    }
+
+    public async Task<IReadOnlyList<AccessChangeRecord>> LoadChangesAsync(TenantId tenant, CancellationToken cancellationToken = default)
+    {
+        await using var connection = await _dataSource.OpenConnectionAsync(cancellationToken).ConfigureAwait(false);
+        await using var command = new NpgsqlCommand(
+            "select sequence, tenant_id, actor_id, occurred_at, kind, target, summary "
+            + "from kernel.access_change where tenant_id = $1 order by sequence",
+            connection);
+        command.Parameters.Add(new NpgsqlParameter { Value = tenant.Value });
+        await using var reader = await command.ExecuteReaderAsync(cancellationToken).ConfigureAwait(false);
+        var rows = new List<AccessChangeRecord>();
+        while (await reader.ReadAsync(cancellationToken).ConfigureAwait(false))
+        {
+            rows.Add(new AccessChangeRecord(
+                reader.GetInt64(0),
+                new TenantId(reader.GetString(1)),
+                new PrincipalId(reader.GetString(2)),
+                reader.GetFieldValue<DateTimeOffset>(3),
+                reader.GetString(4),
+                reader.GetString(5),
+                reader.GetString(6)));
+        }
+
+        return rows;
+    }
+
     public void Dispose() => _dataSource.Dispose();
 
     public ValueTask DisposeAsync() => _dataSource.DisposeAsync();

@@ -125,6 +125,7 @@ public static class ExecutionApi
             StreamEventsAsync(context, id, after, access, pipeline, store, cancellation));
         app.MapGet("/v1/executions/{id}/explanation", (string id, string? workItem, HttpRequest request, CancellationToken cancellation) =>
             ExplainStepAsync(id, workItem, request, access, pipeline, store, cancellation));
+        AccessAdminApi.Map(app, access, pipeline, Json);
         return app;
     }
 

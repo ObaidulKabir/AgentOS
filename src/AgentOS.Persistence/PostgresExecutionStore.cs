@@ -145,6 +145,9 @@ public sealed class PostgresExecutionStore : IExecutionStore, ITimerStore, IDisp
         if (await ScalarAsync(connection, packageColumn, cancellationToken).ConfigureAwait(false) is null)
             await ApplyAsync("0024_execution_package.sql").ConfigureAwait(false);
 
+        if (await ScalarAsync(connection, "select to_regclass('kernel.access_change')::text", cancellationToken).ConfigureAwait(false) is not string)
+            await ApplyAsync("0025_access_changes.sql").ConfigureAwait(false);
+
         const string failureColumn =
             "select 1 from information_schema.columns where table_schema = 'kernel' and table_name = 'model_call' and column_name = 'failed_attempts'";
         if (await ScalarAsync(connection, failureColumn, cancellationToken).ConfigureAwait(false) is null)

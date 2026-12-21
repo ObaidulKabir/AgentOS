@@ -75,6 +75,16 @@ public sealed record AccessRecords(
     }
 }
 
+/// <summary>An immutable audit entry for one change to the access registry (ADR-0046).</summary>
+public sealed record AccessChangeRecord(
+    long Sequence,
+    TenantId Tenant,
+    PrincipalId Actor,
+    DateTimeOffset OccurredAt,
+    string Kind,
+    string Target,
+    string Summary);
+
 /// <summary>Where the registry keeps its records (ADR-0017): PostgreSQL in a deployment, memory in tests.</summary>
 public interface IAccessStore
 {
@@ -92,6 +102,15 @@ public interface IAccessStore
     /// <summary>Removes one grant from the store so no host honors it after its next refresh.</summary>
     Task RevokeGrantAsync(TenantId tenant, PrincipalId principal, string action, string resource, CancellationToken cancellationToken = default) =>
         throw new NotSupportedException("This access store does not support revoking grants.");
+
+    /// <summary>Records an immutable audit entry for one registry change.</summary>
+    Task<AccessChangeRecord> RecordChangeAsync(
+        TenantId tenant, PrincipalId actor, DateTimeOffset occurredAt, string kind, string target, string summary, CancellationToken cancellationToken = default) =>
+        throw new NotSupportedException("This access store does not support recording access changes.");
+
+    /// <summary>Returns all recorded registry changes for <paramref name="tenant"/> in sequence order.</summary>
+    Task<IReadOnlyList<AccessChangeRecord>> LoadChangesAsync(TenantId tenant, CancellationToken cancellationToken = default) =>
+        Task.FromResult<IReadOnlyList<AccessChangeRecord>>([]);
 }
 
 /// <summary>Registry records kept in memory, for tests and for a host without a database.</summary>
@@ -99,6 +118,8 @@ public sealed class InMemoryAccessStore : IAccessStore
 {
     private readonly Lock _gate = new();
     private AccessRecords _records = AccessRecords.Empty;
+    private readonly List<AccessChangeRecord> _changes = [];
+    private long _nextSequence = 1;
 
     public Task<AccessRecords> LoadAsync(CancellationToken cancellationToken = default)
     {
@@ -126,6 +147,26 @@ public sealed class InMemoryAccessStore : IAccessStore
         }
 
         return Task.CompletedTask;
+    }
+
+    public Task<AccessChangeRecord> RecordChangeAsync(
+        TenantId tenant, PrincipalId actor, DateTimeOffset occurredAt, string kind, string target, string summary, CancellationToken cancellationToken = default)
+    {
+        lock (_gate)
+        {
+            var entry = new AccessChangeRecord(_nextSequence++, tenant, actor, occurredAt, kind, target, summary);
+            _changes.Add(entry);
+            return Task.FromResult(entry);
+        }
+    }
+
+    public Task<IReadOnlyList<AccessChangeRecord>> LoadChangesAsync(TenantId tenant, CancellationToken cancellationToken = default)
+    {
+        lock (_gate)
+        {
+            IReadOnlyList<AccessChangeRecord> result = _changes.Where(change => change.Tenant == tenant).ToArray();
+            return Task.FromResult(result);
+        }
     }
 }
 
@@ -245,6 +286,59 @@ public sealed class AccessRegistry : IDisposable, IAsyncDisposable
             _writes.Release();
         }
     }
+
+    /// <summary>Registers a principal in <paramref name="tenant"/> and records who made the change.</summary>
+    public async Task<AccessChangeRecord> RegisterPrincipalAsync(
+        TenantId tenant, PrincipalId actor, PrincipalId principalId, PrincipalKind kind, DateTimeOffset now, CancellationToken cancellationToken = default)
+    {
+        var principal = new AccessPrincipal(tenant, principalId, kind);
+        await ApplyAsync(new AccessRecords([], [principal], [], []), now, cancellationToken).ConfigureAwait(false);
+        return await _store.RecordChangeAsync(
+            tenant, actor, now, "principal.registered", principalId.Value, $"Registered {kind} principal '{principalId.Value}'.", cancellationToken).ConfigureAwait(false);
+    }
+
+    /// <summary>Grants an action backed by <paramref name="actor"/>'s authority (ADR-0005) and records the change.</summary>
+    public async Task<AccessChangeRecord> GrantAsync(
+        TenantId tenant, PrincipalId actor, PrincipalId principalId, string action, string resource, DateTimeOffset? expires, DateTimeOffset now, CancellationToken cancellationToken = default)
+    {
+        var grant = new Grant(tenant, principalId, action, resource, expires, actor);
+        await ApplyAsync(new AccessRecords([], [], [grant], []), now, cancellationToken).ConfigureAwait(false);
+        var expiryText = expires is { } until ? $" until {until:O}" : "";
+        return await _store.RecordChangeAsync(
+            tenant, actor, now, "grant.granted", $"{principalId.Value}:{action}@{resource}",
+            $"Granted '{action}' on '{resource}' to '{principalId.Value}'{expiryText}.", cancellationToken).ConfigureAwait(false);
+    }
+
+    /// <summary>Revokes a grant and records who revoked it.</summary>
+    public async Task<AccessChangeRecord> RevokeGrantAsync(
+        TenantId tenant, PrincipalId actor, PrincipalId principalId, string action, string resource, DateTimeOffset now, CancellationToken cancellationToken = default)
+    {
+        await RevokeGrantAsync(tenant, principalId, action, resource, cancellationToken).ConfigureAwait(false);
+        return await _store.RecordChangeAsync(
+            tenant, actor, now, "grant.revoked", $"{principalId.Value}:{action}@{resource}",
+            $"Revoked '{action}' on '{resource}' from '{principalId.Value}'.", cancellationToken).ConfigureAwait(false);
+    }
+
+    /// <summary>Binds an application role to principals and/or groups and records the change.</summary>
+    public async Task<AccessChangeRecord> BindRoleAsync(
+        TenantId tenant, PrincipalId actor, RoleBinding binding, DateTimeOffset now, CancellationToken cancellationToken = default)
+    {
+        ArgumentNullException.ThrowIfNull(binding);
+        if (binding.Tenant != tenant)
+        {
+            throw new AccessRecordsException($"role binding tenant '{binding.Tenant.Value}' does not match '{tenant.Value}'");
+        }
+
+        await ApplyAsync(new AccessRecords([], [], [], [binding]), now, cancellationToken).ConfigureAwait(false);
+        return await _store.RecordChangeAsync(
+            tenant, actor, now, "role.bound", $"{binding.Application}:{binding.Role}",
+            $"Bound role '{binding.Role}' on '{binding.Application}' ({binding.Principals.Count} principal(s), {binding.Groups.Count} group(s)).",
+            cancellationToken).ConfigureAwait(false);
+    }
+
+    /// <summary>Returns all recorded access changes for <paramref name="tenant"/> in sequence order.</summary>
+    public Task<IReadOnlyList<AccessChangeRecord>> ChangesAsync(TenantId tenant, CancellationToken cancellationToken = default) =>
+        _store.LoadChangesAsync(tenant, cancellationToken);
 
     public void Dispose()
     {
