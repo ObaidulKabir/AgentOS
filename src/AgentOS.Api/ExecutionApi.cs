@@ -43,7 +43,8 @@ public static class ExecutionApi
     /// <exception cref="InvalidOperationException">The local header mode was asked for on an address other than this machine's.</exception>
     public static WebApplication Create(
         IExecutionStore store, AdmissionPipeline pipeline, ApiAccess access, string[]? args = null, string? listenUrl = null,
-        HostedApplication? application = null, IReadOnlyCollection<IPAddress>? trustedProxies = null)
+        HostedApplication? application = null, IReadOnlyCollection<IPAddress>? trustedProxies = null,
+        Func<CancellationToken, Task<bool>>? readinessCheck = null)
     {
         ArgumentNullException.ThrowIfNull(store);
         ArgumentNullException.ThrowIfNull(pipeline);
@@ -107,6 +108,8 @@ public static class ExecutionApi
         }
 
         var worker = app.Services.GetService<ExecutionWorker>();
+        app.MapGet("/health/live", () => Results.Json(new HealthResponse("ok"), Json, statusCode: StatusCodes.Status200OK));
+        app.MapGet("/health/ready", (CancellationToken cancellation) => CheckReadinessAsync(store, readinessCheck, cancellation));
         app.MapPost("/v1/executions", (HttpRequest request, CancellationToken cancellation) => StartAsync(request, access, pipeline, application, worker, cancellation));
         app.MapGet("/v1/executions/{id}", (string id, HttpRequest request, CancellationToken cancellation) =>
             ReadExecutionAsync(id, request, access, pipeline, store, cancellation));
@@ -448,11 +451,43 @@ public static class ExecutionApi
         state.Revision,
         state.Input);
 
+    private static async Task<IResult> CheckReadinessAsync(
+        IExecutionStore store, Func<CancellationToken, Task<bool>>? readinessCheck, CancellationToken cancellation)
+    {
+        bool ready;
+        try
+        {
+            if (readinessCheck is not null)
+            {
+                ready = await readinessCheck(cancellation).ConfigureAwait(false);
+            }
+            else
+            {
+                _ = await store.GetEpochAsync(cancellation).ConfigureAwait(false);
+                ready = true;
+            }
+        }
+        catch (OperationCanceledException) when (cancellation.IsCancellationRequested)
+        {
+            throw;
+        }
+        catch
+        {
+            ready = false;
+        }
+
+        return ready
+            ? Results.Json(new HealthResponse("ok"), Json, statusCode: StatusCodes.Status200OK)
+            : Results.Json(new HealthResponse("unavailable"), Json, statusCode: StatusCodes.Status503ServiceUnavailable);
+    }
+
     private static IResult Problem(int status, string message) =>
         Results.Json(new { message }, Json, statusCode: status);
 
     private static string NewId(string prefix) => prefix + "-" + Guid.NewGuid().ToString("n");
 }
+
+public sealed record HealthResponse(string Status);
 
 /// <summary>
 /// <see cref="Input"/> is the application's input text. It is stored when the execution is

@@ -1,0 +1,19 @@
+# Keep build context small and ensure no local secrets or artifacts enter the image.
+.git
+.github
+.vs
+.vscode
+.idea
+.env
+.env.*
+**/bin/
+**/obj/
+TestResults/
+**/*.trx
+**/*.user
+docs/
+samples/
+spikes/
+tests/
+infra/
+compose.yml

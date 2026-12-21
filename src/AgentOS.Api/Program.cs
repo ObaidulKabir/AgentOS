@@ -17,6 +17,11 @@ using AgentOS.Runtime.Services;
 // instead trusts the tenant and principal headers, on this machine only. A hosted application is deployed in the tenant
 // AGENTOS_TENANT names (default "local"). AGENTOS_TRUSTED_PROXIES lists the proxies whose forwarded headers are believed.
 var connectionString = Environment.GetEnvironmentVariable("AGENTOS_POSTGRES");
+if (MigrationCommand.IsMigrateInvocation(args))
+{
+    return await MigrationCommand.RunAsync(args[1..], connectionString, Console.Out, Console.Error);
+}
+
 IExecutionStore store = string.IsNullOrWhiteSpace(connectionString)
     ? new InMemoryExecutionStore()
     : await PostgresExecutionStore.OpenAsync(connectionString);
