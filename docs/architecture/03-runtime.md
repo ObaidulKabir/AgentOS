@@ -556,6 +556,8 @@ When a kernel node is lost, the new owner loads current state (already durable) 
 
 ### 12.1 Topologies [PROPOSED]
 
+How each topology is packaged and installed is proposed in [ADR-0054](decisions/0054-how-agent-os-is-distributed.md).
+
 | Topology | Shape | Use |
 |---|---|---|
 | Local | One process: kernel, services, a T0/T1 host and gateways; embedded PostgreSQL or a local instance; local object storage | `aos run --local`, tests, development |
