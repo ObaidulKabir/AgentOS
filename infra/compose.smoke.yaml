@@ -1,0 +1,31 @@
+# A smoke test of the single-machine setup: the server hosts a one-step sample with a recorded
+# answer, and a curl container on the server's own network starts it and waits for it to finish.
+# The local header mode is used because it is reachable only from the server's own loopback,
+# which the curl container shares; it is never used in a deployment.
+#
+#   export POSTGRES_PASSWORD=smoke
+#   docker compose -f infra/compose.yaml -f infra/compose.smoke.yaml up --build -d api
+#   docker compose -f infra/compose.yaml -f infra/compose.smoke.yaml run --rm smoke
+#   docker compose -f infra/compose.yaml -f infra/compose.smoke.yaml down -v
+#
+# (--abort-on-container-exit does not fit: the one-shot migration exiting would stop everything.)
+
+services:
+  api:
+    command: ["--urls", "http://127.0.0.1:8080"]
+    ports: !reset []
+    environment:
+      AGENTOS_AUTH: local-headers
+      AGENTOS_APP: /smoke/summarize.aol
+      AGENTOS_OFFERING: pinned-1
+      AGENTOS_RECORDING: /smoke/pinned.txt
+    volumes:
+      - ./smoke:/smoke:ro
+
+  smoke:
+    image: curlimages/curl:8.11.1
+    network_mode: service:api
+    profiles: [smoke]
+    volumes:
+      - ./smoke:/smoke:ro
+    entrypoint: ["/bin/sh", "/smoke/smoke.sh"]

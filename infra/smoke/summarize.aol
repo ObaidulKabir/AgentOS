@@ -1,0 +1,19 @@
+module demo.summarize
+
+capability Summarize(text: Text) -> Text { effects none }
+
+agent Summarizer {
+  role "You summarize the input."
+  provides Summarize
+  autonomy {
+    allow call
+    allow publish
+  }
+}
+
+application SummarizeOnce {
+  input text: Text
+  objective Produce achievement {
+    work summarize = Summarize(text) by Summarizer
+  }
+}
