@@ -8,7 +8,7 @@ using AgentOS.Kernel.State;
 using AgentOS.Persistence;
 using AgentOS.Runtime.Services;
 
-// AGENTOS_APP names an .aol file to host; its started executions then run here under its
+// AGENTOS_APP names an .aol file, or a checked .aopkg package, to host; its started executions then run here under its
 // governance, with every model call for AGENTOS_OFFERING answered from AGENTOS_RECORDING, or
 // sent to the OpenAI-compatible provider AGENTOS_PROVIDERS names for it. AGENTOS_RECORDING is one file answering every call,
 // or a ';'-separated list where an entry 'offering=file' answers that offering's calls, such as a gate's judge; this is what
@@ -197,13 +197,21 @@ else
         gateway = RoutedInferenceGateway.ForConnections(connections, OpenAiCompatibleInferenceGateway.CreateHttpClient());
     }
 
-    var compilation = Deployment.Compile(
-        await File.ReadAllTextAsync(appPath),
-        hostTenant,
-        new Principal(new PrincipalId("aos-host"), CommandOrigin.System),
-        callers: access.IsLocalHeaders ? [ExecutionApi.LocalCaller] : [],
-        quality: quality,
-        boundRoles: name => registry.BoundRoles(hostTenant, name));
+    var hostPrincipal = new Principal(new PrincipalId("aos-host"), CommandOrigin.System);
+    IEnumerable<PrincipalId> hostCallers = access.IsLocalHeaders ? [ExecutionApi.LocalCaller] : [];
+    var hosted = await HostedSource.OpenAsync(
+        appPath, hostTenant, hostPrincipal, hostCallers, quality, name => registry.BoundRoles(hostTenant, name));
+    if (hosted.Refusal is { } refusal)
+    {
+        // An altered package stops the host before it serves anything (ADR-0045).
+        Console.Error.WriteLine($"{appPath}: package refused — {refusal}");
+        return 1;
+    }
+
+    var package = hosted.Package;
+    if (package is not null)
+        Console.Error.WriteLine($"hosting package {package.Identity}, version {package.Version}");
+    var compilation = hosted.Compilation!;
     foreach (var diagnostic in compilation.Diagnostics.Diagnostics)
         Console.Error.WriteLine($"{appPath}({diagnostic.Span.Line},{diagnostic.Span.Column}): {diagnostic.Severity} {diagnostic.Code}: {diagnostic.Message}");
     if (compilation.Deployment is not { } deployment)
@@ -217,7 +225,8 @@ else
     catalog = deployment.Catalog.WithAccess(registry);
     application = new HostedApplication(
         deployment, gateway, offering ?? "",
-        Selection: offerings is null ? null : new ModelSelection(offerings, deployment.Models!));
+        Selection: offerings is null ? null : new ModelSelection(offerings, deployment.Models!),
+        Package: package);
 }
 
 var pipeline = new AdmissionPipeline(store, catalog);

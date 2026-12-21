@@ -78,6 +78,9 @@
     <EmbeddedResource Include="..\..\db\migrations\0023_model_call_tokens.sql">
       <LogicalName>AgentOS.Persistence.0023_model_call_tokens.sql</LogicalName>
     </EmbeddedResource>
+    <EmbeddedResource Include="..\..\db\migrations\0024_execution_package.sql">
+      <LogicalName>AgentOS.Persistence.0024_execution_package.sql</LogicalName>
+    </EmbeddedResource>
   </ItemGroup>
 
 </Project>

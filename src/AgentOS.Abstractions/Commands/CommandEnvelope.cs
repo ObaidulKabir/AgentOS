@@ -89,8 +89,16 @@ public abstract record CommandPayload;
 /// <summary>
 /// Opens an execution of a named application. The application body is not interpreted here.
 /// <see cref="Input"/> is stored with the execution, so every later run uses the same one.
+/// <see cref="Package"/> names the checked package the host runs it from, or is null when the host compiled source (ADR-0045).
 /// </summary>
-public sealed record StartExecutionPayload(string ApplicationName, string Input = "") : CommandPayload;
+public sealed record StartExecutionPayload(string ApplicationName, string Input = "", PackageRef? Package = null) : CommandPayload;
+
+/// <summary>
+/// The package an execution runs from (ADR-0045): its identity, the SHA-256 of its lock written <c>sha256:</c> and 64
+/// lowercase hex digits, and the version its manifest names. Recorded when the execution starts; a host running another
+/// package does not resume it.
+/// </summary>
+public sealed record PackageRef(string Identity, string Version);
 
 public sealed record CancelExecutionPayload(string Reason) : CommandPayload;
 

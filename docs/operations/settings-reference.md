@@ -26,7 +26,7 @@ Secrets are never baked into container images or Compose files; supply them thro
 
 | Variable | Required | Default | Secret | Description |
 |---|---|---|---|---|
-| `AGENTOS_APP` | No | *(unset → API records starts only)* | No | Path to an `.aol` application file to compile and host in the background execution worker. |
+| `AGENTOS_APP` | No | *(unset → API records starts only)* | No | Path to an application to host in the background execution worker: an `.aol` file, compiled at start, or an `.aopkg` package from `aos build`, checked against its lock and hosted as built. An altered package stops the API from starting (exit code `1`). Each execution records the package it started from, and a host running another package does not resume it (`409`). |
 | `AGENTOS_OFFERING` | Conditional | *(unset)* | No | Single pinned model offering ID. When `AGENTOS_APP` is set, supply **exactly one** of `AGENTOS_OFFERING` or `AGENTOS_OFFERINGS`. |
 | `AGENTOS_OFFERINGS` | Conditional | *(unset)* | No | Path to an offerings catalog JSON file for model selection. Mutually exclusive with `AGENTOS_OFFERING`. |
 | `AGENTOS_RECORDING` | Conditional | *(unset)* | No | Path to a recorded-response text file used instead of live model calls (zero network calls). When `AGENTOS_APP` is set, supply **exactly one** of `AGENTOS_RECORDING` or `AGENTOS_PROVIDERS`. |

@@ -157,7 +157,8 @@ public sealed record ExecutionState(
     IReadOnlyList<SplitWorkItem>? SplitItems = null,
     IReadOnlyList<GateVerdict>? GateVerdicts = null,
     IReadOnlyList<DurableTimer>? Timers = null,
-    IReadOnlyList<DelegationLink>? Delegations = null)
+    IReadOnlyList<DelegationLink>? Delegations = null,
+    PackageRef? Package = null)
 {
     /// <summary>The timer with this name, or null when none was set.</summary>
     public DurableTimer? TimerNamed(string name) => Timers?.FirstOrDefault(timer => timer.Name == name);

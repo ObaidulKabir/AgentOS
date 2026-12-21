@@ -905,6 +905,43 @@ public class PostgresExecutionStoreTests : IAsyncLifetime
     }
 
     [Fact]
+    public async Task ThePackageAnExecutionRunsFromSurvivesReopening()
+    {
+        var package = new PackageRef("sha256:" + new string('a', 64), "1.2.0");
+        using (var store = new PostgresExecutionStore(ConnectionString))
+        {
+            Assert.True((await Pipeline(store).SubmitAsync(Start(new ExecutionId("exec-package"), package: package))).Accepted);
+            Assert.True((await Pipeline(store).SubmitAsync(Start(new ExecutionId("exec-source"), key: "start:source"))).Accepted);
+        }
+
+        using var reopened = new PostgresExecutionStore(ConnectionString);
+        Assert.Equal(package, (await reopened.FindExecutionAsync(new ExecutionId("exec-package")))!.Package);
+        Assert.Null((await reopened.FindExecutionAsync(new ExecutionId("exec-source")))!.Package);
+    }
+
+    [Fact]
+    public async Task OpeningADatabaseFromBeforeThePackageColumnsAddsThem()
+    {
+        using (var store = new PostgresExecutionStore(ConnectionString))
+        {
+            Assert.True((await Pipeline(store).SubmitAsync(Start(new ExecutionId("exec-before-0024")))).Accepted);
+        }
+
+        await using (var dataSource = Npgsql.NpgsqlDataSource.Create(ConnectionString))
+        await using (var drop = dataSource.CreateCommand("alter table kernel.execution drop column package_identity, drop column package_version"))
+        {
+            await drop.ExecuteNonQueryAsync();
+        }
+
+        using var upgraded = await PostgresExecutionStore.OpenAsync(ConnectionString);
+
+        Assert.Null((await upgraded.FindExecutionAsync(new ExecutionId("exec-before-0024")))!.Package);
+        var package = new PackageRef("sha256:" + new string('b', 64), "2.0.0");
+        Assert.True((await Pipeline(upgraded).SubmitAsync(Start(new ExecutionId("exec-after-0024"), key: "start:after", package: package))).Accepted);
+        Assert.Equal(package, (await upgraded.FindExecutionAsync(new ExecutionId("exec-after-0024")))!.Package);
+    }
+
+    [Fact]
     public async Task OpeningADatabaseFromBeforeTheInputColumnAddsIt()
     {
         var execution = new ExecutionId("exec-before-0004");
@@ -945,7 +982,8 @@ public class PostgresExecutionStoreTests : IAsyncLifetime
         Assert.Equal(1L, await store.GetEpochAsync());
     }
 
-    private static CommandEnvelope Start(ExecutionId execution, TenantId? tenant = null, string key = "start:once", string input = "") => new(
+    private static CommandEnvelope Start(
+        ExecutionId execution, TenantId? tenant = null, string key = "start:once", string input = "", PackageRef? package = null) => new(
         new CommandId("cmd-start"),
         key,
         CommandTypes.StartExecution,
@@ -957,5 +995,5 @@ public class PostgresExecutionStoreTests : IAsyncLifetime
         execution,
         new CorrelationId("corr-1"),
         null,
-        new StartExecutionPayload("summarize", input));
+        new StartExecutionPayload("summarize", input, package));
 }

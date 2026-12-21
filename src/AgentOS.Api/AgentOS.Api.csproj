@@ -15,6 +15,7 @@
   </ItemGroup>
 
   <ItemGroup>
+    <ProjectReference Include="..\AgentOS.Compiler\AgentOS.Compiler.csproj" />
     <ProjectReference Include="..\AgentOS.Kernel\AgentOS.Kernel.csproj" />
     <ProjectReference Include="..\AgentOS.Persistence\AgentOS.Persistence.csproj" />
     <ProjectReference Include="..\AgentOS.Runtime.Services\AgentOS.Runtime.Services.csproj" />

@@ -182,7 +182,7 @@ public static class Cli
             return 1;
         }
 
-        var target = outputPath ?? compiled.ModuleName + ".aopkg";
+        var target = outputPath ?? compiled.ModuleName + PackageLayout.FileExtension;
         File.WriteAllBytes(target, package.Bytes);
         stderr.WriteLine($"aos: wrote {target}: {package.Manifest.Name} {package.Manifest.Version}, package {package.Identity}");
         return 0;
@@ -438,7 +438,7 @@ public static class Cli
         }
 
         DeploymentCompilation compilation;
-        if (file.EndsWith(".aopkg", StringComparison.OrdinalIgnoreCase))
+        if (file.EndsWith(PackageLayout.FileExtension, StringComparison.OrdinalIgnoreCase))
         {
             // A package is checked before anything in it is trusted, then run from its CSM, never from its sources (ADR-0045).
             ApplicationPackage package;

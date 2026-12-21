@@ -72,12 +72,13 @@ The proposed answers to the open questions were accepted: `aos build` writes a p
 - **CLI.** `aos build` writes a package and prints its identity; `--version` sets its version, and `--csm` keeps the old output. `aos run --local` takes a `.aopkg`, prints the package it runs, and refuses an altered one before anything runs.
 - **Tests.** Language: every node kind reads back to the same canonical text, and text that is not canonical `csm/1` is refused with the reason. Compiler: building Market Brief pins every entry, the compiler, the schema and its import (AC-1); the same sources give the same bytes, whatever the line endings; a package repacked by another ZIP tool still opens; ten kinds of alteration and a changed byte are refused with the entry and the reason (AC-3). CLI: Market Brief's package runs the same plan, with the same events, as its source, from a folder without the sources (AC-2); an altered package is refused before an execution exists (AC-3).
 
+- **API server** (AOS-W-API-HOSTS-PACKAGES). `AGENTOS_APP` takes a `.aopkg` as well as an `.aol` file. The server opens it with `ApplicationPackage.Open` and deploys it with `Deployment.FromCompiled`, so it hosts what was built and runs no compiler; an altered package stops it before it serves anything, with the entry and the reason, and exit code 1. A started execution records the package's identity and version (`PackageRef` on `StartExecutionPayload`, two nullable columns on `kernel.execution` from migration `0024`, and the `Execution.Started` event), and the execution API returns them as `package`. A repeated start of a running execution is refused with 409 when its recorded package is not the one the host runs, counting compiled source as no package; a finished execution is returned unchanged. Admission refuses a package reference that is not `sha256:` and 64 lowercase hex digits with a version.
+- **Tests.** API: a built package is hosted and its execution records and returns its identity and version; source records none; an altered package is refused naming the entry; a running execution is not resumed by a host running another package or source, and is resumed by the same package; a finished execution is still returned; a malformed reference is refused at admission. PostgreSQL: the package survives reopening, and a database from before `0024` gains the columns. Checked on the real server with PostgreSQL on 2026-12-22.
+
 ## Not built
 
 - Parsing `package.aol`, and packages of more than one module.
 - Package dependencies and a registry, signing (AOL Q11), and extension binaries.
-- Recording on the execution which package it ran.
-- Hosting a package in the API server, which still loads an `.aol` file from `AGENTOS_APP`.
 
 ## Open questions for review
 

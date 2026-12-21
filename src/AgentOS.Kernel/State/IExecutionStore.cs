@@ -90,7 +90,8 @@ public sealed record CreateExecutionCommit(
     IdempotencyRecord Idempotency,
     PendingEvent Event,
     string ApplicationName,
-    string Input) : CommitRequest(Tenant, ExecutionId, Idempotency, Event);
+    string Input,
+    PackageRef? Package = null) : CommitRequest(Tenant, ExecutionId, Idempotency, Event);
 
 public sealed record BeginModelCallCommit(
     TenantId Tenant,
