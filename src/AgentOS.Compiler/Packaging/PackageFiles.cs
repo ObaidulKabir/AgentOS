@@ -34,6 +34,9 @@ public sealed record PackageLock(
 public static partial class PackageLayout
 {
     public const string Format = "aopkg/1";
+
+    /// <summary>The file extension of a package.</summary>
+    public const string FileExtension = ".aopkg";
     public const string Manifest = "package.json";
     public const string Lock = "package.lock";
     public const string Csm = "csm.json";

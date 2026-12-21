@@ -353,9 +353,10 @@ public sealed class AdmissionPipeline
                 command.Tenant,
                 command.ExecutionId,
                 record,
-                EventFor(command, EventTypes.ExecutionStarted, JsonSerializer.Serialize(new { applicationName = start.ApplicationName, input = start.Input })),
+                EventFor(command, EventTypes.ExecutionStarted, StartedEvent(start)),
                 start.ApplicationName,
-                start.Input),
+                start.Input,
+                start.Package),
             CancelExecutionPayload cancel => new ApplyTransitionCommit(
                 command.Tenant,
                 command.ExecutionId,
@@ -777,6 +778,13 @@ public sealed class AdmissionPipeline
                 if (start.Input is null || start.Input.Length > MaxPayloadChars)
                 {
                     problem = new CheckProblem("input", $"Input is required and must not exceed {MaxPayloadChars} characters; it may be empty.");
+                    return false;
+                }
+
+                if (start.Package is { } package && !IsPackageRef(package))
+                {
+                    problem = new CheckProblem(
+                        "package", $"A package is named by 'sha256:' and 64 lowercase hex digits, with a version of 1 to {MaxNameLength} characters.");
                     return false;
                 }
 
@@ -1270,6 +1278,13 @@ public sealed class AdmissionPipeline
         problem = default;
         return true;
     }
+
+    private static bool IsPackageRef(PackageRef package) =>
+        package.Identity is { Length: 71 } identity
+        && identity.StartsWith("sha256:", StringComparison.Ordinal)
+        && identity.AsSpan(7).IndexOfAnyExcept("0123456789abcdef") < 0
+        && !string.IsNullOrWhiteSpace(package.Version)
+        && package.Version.Length <= MaxNameLength;
 
     private static bool CheckText(string? value, string emptyRule, string label, int maxField, out CheckProblem problem)
     {
@@ -1971,6 +1986,17 @@ public sealed class AdmissionPipeline
         string? rejectionCode,
         string message) =>
         new(command.Tenant, command.IdempotencyKey, accepted, stage, rule, rejectionCode, message, command.ExecutionId);
+
+    /// <summary>The started event: the application, its input and, when the host runs a checked package, that package (ADR-0045).</summary>
+    private static string StartedEvent(StartExecutionPayload start) =>
+        start.Package is { } package
+            ? JsonSerializer.Serialize(new
+            {
+                applicationName = start.ApplicationName,
+                input = start.Input,
+                package = new { identity = package.Identity, version = package.Version },
+            })
+            : JsonSerializer.Serialize(new { applicationName = start.ApplicationName, input = start.Input });
 
     private PendingEvent EventFor(CommandEnvelope command, string type, string payloadJson)
     {

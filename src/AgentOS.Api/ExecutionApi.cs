@@ -202,10 +202,19 @@ public static class ExecutionApi
             new ExecutionId(executionId),
             new CorrelationId(body.CorrelationId ?? ""),
             CausationId: null,
-            new StartExecutionPayload(body.ApplicationName ?? "", body.Input ?? ""));
+            new StartExecutionPayload(body.ApplicationName ?? "", body.Input ?? "", application?.Package));
 
         var result = await pipeline.SubmitAsync(command, cancellation).ConfigureAwait(false);
         var visible = Visible(result.State, tenant);
+        if (result.Accepted && visible is { Phase: ExecutionPhase.Running } && application is not null && !Equals(visible.Package, application.Package))
+        {
+            // An execution runs from the package it started with (ADR-0045). A host running another package, or
+            // compiled source, does not resume it: its steps would be decided by a different build.
+            return Problem(
+                StatusCodes.Status409Conflict,
+                $"Execution '{visible.Id.Value}' was started from {Describe(visible.Package)}; this host runs {Describe(application.Package)}, so it is not resumed here.");
+        }
+
         if (result.Accepted && visible is { Phase: ExecutionPhase.Running } && worker is not null)
         {
             // A repeated start of a running execution resumes it, unless a run is already on it.
@@ -455,7 +464,11 @@ public static class ExecutionApi
         state.ApplicationName,
         state.Phase.ToString(),
         state.Revision,
-        state.Input);
+        state.Input,
+        state.Package is { } package ? new PackageResponse(package.Identity, package.Version) : null);
+
+    private static string Describe(PackageRef? package) =>
+        package is null ? "compiled source, not a package" : $"package {package.Identity} (version {package.Version})";
 
     private static async Task<IResult> CheckReadinessAsync(
         IExecutionStore store, Func<CancellationToken, Task<bool>>? readinessCheck, CancellationToken cancellation)
@@ -517,7 +530,11 @@ public sealed record AdmissionResponse(
     ExecutionResponse? Execution,
     IReadOnlyList<StageResponse> Trace);
 
-public sealed record ExecutionResponse(string Id, string Tenant, string ApplicationName, string Phase, long Revision, string Input);
+/// <param name="Package">The checked package the execution runs from, or null when its host compiled source (ADR-0045).</param>
+public sealed record ExecutionResponse(string Id, string Tenant, string ApplicationName, string Phase, long Revision, string Input, PackageResponse? Package = null);
+
+/// <summary>A package's identity, the SHA-256 of its lock, and its version (ADR-0045).</summary>
+public sealed record PackageResponse(string Identity, string Version);
 
 public sealed record StageResponse(string Stage, string Rule, string Outcome);
 

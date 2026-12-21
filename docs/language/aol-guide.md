@@ -334,6 +334,13 @@ curl -N -H "X-AgentOS-Tenant: local" -H "X-AgentOS-Principal: aos-api" http://12
 
 The start is admitted, then a background worker runs the work items under the same autonomy, policy and budget rules as `aos run`, and the stream closes after `Execution.Completed` (or `Execution.Failed` when governance refuses a work item). A start naming any other application is refused with 404 before anything is written. Sending the same start again resumes an execution that stopped before finishing, for example because a model call failed; it does nothing to a finished one. A model call gets three failed attempts in all, counted across resumes; the third fails the execution with `Execution.Failed`, naming the work item and the last failure. The input is stored when the execution is created, so a resuming start needs no input, and an input it does send is ignored.
 
+`AGENTOS_APP` can also name a package built by `aos build` (ADR-0045). The API checks it against its lock and hosts the application read from its CSM, with no compiler step, and prints the package's identity and version. An altered package stops the API before it starts: the message names the entry and the reason, and the exit code is 1. Each execution records the package it started from, and `GET /v1/executions/{id}` returns it as `package`, with its `identity` (the SHA-256 of the lock) and `version`; an execution hosted from source has `"package": null`. A host running another package, or source, does not resume a running execution: the repeated start gets `409` naming both. A finished execution is still returned as before.
+
+```text
+aos build summarize.aol --version 1.0.0 -o summarize.aopkg
+AGENTOS_AUTH=local-headers AGENTOS_APP=summarize.aopkg AGENTOS_OFFERING=pinned-1 AGENTOS_RECORDING=pinned.txt dotnet run --project src/AgentOS.Api -- --urls http://127.0.0.1:5000
+```
+
 To ask why a step did what it did, name its work item:
 
 ```text

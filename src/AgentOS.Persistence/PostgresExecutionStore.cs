@@ -140,6 +140,11 @@ public sealed class PostgresExecutionStore : IExecutionStore, ITimerStore, IDisp
         if (await ScalarAsync(connection, tokenColumn, cancellationToken).ConfigureAwait(false) is null)
             await ApplyAsync("0023_model_call_tokens.sql").ConfigureAwait(false);
 
+        const string packageColumn =
+            "select 1 from information_schema.columns where table_schema = 'kernel' and table_name = 'execution' and column_name = 'package_identity'";
+        if (await ScalarAsync(connection, packageColumn, cancellationToken).ConfigureAwait(false) is null)
+            await ApplyAsync("0024_execution_package.sql").ConfigureAwait(false);
+
         const string failureColumn =
             "select 1 from information_schema.columns where table_schema = 'kernel' and table_name = 'model_call' and column_name = 'failed_attempts'";
         if (await ScalarAsync(connection, failureColumn, cancellationToken).ConfigureAwait(false) is null)
@@ -322,10 +327,11 @@ public sealed class PostgresExecutionStore : IExecutionStore, ITimerStore, IDisp
 
                 await ExecuteAsync(connection, tx, ct,
                     """
-                    insert into kernel.execution (execution_id, tenant, application_name, phase, revision, input)
-                    values ($1, $2, $3, $4, 1, $5)
+                    insert into kernel.execution (execution_id, tenant, application_name, phase, revision, input, package_identity, package_version)
+                    values ($1, $2, $3, $4, 1, $5, $6, $7)
                     """,
-                    create.ExecutionId.Value, create.Tenant.Value, create.ApplicationName, nameof(ExecutionPhase.Running), create.Input).ConfigureAwait(false);
+                    create.ExecutionId.Value, create.Tenant.Value, create.ApplicationName, nameof(ExecutionPhase.Running), create.Input,
+                    (object?)create.Package?.Identity ?? DBNull.Value, (object?)create.Package?.Version ?? DBNull.Value).ConfigureAwait(false);
                 await InsertEventAsync(connection, tx, "kernel.execution_event", create.Tenant, create.ExecutionId, 1, create.Event, ct).ConfigureAwait(false);
                 return await CommittedAsync(connection, tx, create, ct).ConfigureAwait(false);
 
@@ -742,8 +748,10 @@ public sealed class PostgresExecutionStore : IExecutionStore, ITimerStore, IDisp
         long revision;
         string input;
         bool thresholdReached;
+        PackageRef? package;
         await using (var command = new NpgsqlCommand(
-            "select tenant, application_name, phase, revision, input, budget_threshold_reached from kernel.execution where execution_id = $1", connection, tx))
+            "select tenant, application_name, phase, revision, input, budget_threshold_reached, package_identity, package_version from kernel.execution where execution_id = $1",
+            connection, tx))
         {
             command.Parameters.AddWithValue(id.Value);
             await using var reader = await command.ExecuteReaderAsync(ct).ConfigureAwait(false);
@@ -756,6 +764,7 @@ public sealed class PostgresExecutionStore : IExecutionStore, ITimerStore, IDisp
             revision = reader.GetInt64(3);
             input = reader.GetString(4);
             thresholdReached = reader.GetBoolean(5);
+            package = reader.IsDBNull(6) ? null : new PackageRef(reader.GetString(6), reader.IsDBNull(7) ? "" : reader.GetString(7));
         }
 
         // One connection runs one command at a time, so the three journals load in turn.
@@ -772,7 +781,7 @@ public sealed class PostgresExecutionStore : IExecutionStore, ITimerStore, IDisp
         var gateVerdicts = await LoadGateVerdictsAsync(connection, tx, id, ct).ConfigureAwait(false);
         var timers = await LoadTimersAsync(connection, tx, id, ct).ConfigureAwait(false);
         var delegations = await LoadDelegationsAsync(connection, tx, id, ct).ConfigureAwait(false);
-        return new ExecutionState(id, tenant, application, phase, revision, artifacts, calls, steps, input, thresholdReached, profiles, allocations, capabilityCalls, spaces, interactions, verdicts, splitItems, gateVerdicts, timers, delegations);
+        return new ExecutionState(id, tenant, application, phase, revision, artifacts, calls, steps, input, thresholdReached, profiles, allocations, capabilityCalls, spaces, interactions, verdicts, splitItems, gateVerdicts, timers, delegations, package);
     }
 
     private static async Task<DelegationLink[]> LoadDelegationsAsync(NpgsqlConnection connection, NpgsqlTransaction? tx, ExecutionId id, CancellationToken ct)
