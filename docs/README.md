@@ -7,6 +7,7 @@ Agent OS is a declarative, event-driven, objective-oriented operating environmen
 | Document | What it is |
 |---|---|
 | [AOL guide](language/aol-guide.md) | The language the compiler implements today, with examples you can check, test, and run |
+| [Run Agent OS on one machine](operations/single-machine.md) | Install the server with Docker Compose, over HTTPS, and run the Market Brief demo with a token |
 
 ## Documents
 

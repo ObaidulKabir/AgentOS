@@ -330,6 +330,8 @@ curl -X POST -H "Content-Type: application/json" -H "X-AgentOS-Tenant: local" -H
 curl -N -H "X-AgentOS-Tenant: local" -H "X-AgentOS-Principal: aos-api" http://127.0.0.1:5000/v1/executions/demo0002/events/stream
 ```
 
+`AGENTOS_RECORDING` takes what `aos run --local --recording` takes, as a `;`-separated list: one file for every call, and `offering=file` entries for one offering each, such as a gate's judge. `AGENTOS_QUALITY` names the quality setup that binds the gates' evaluators, as `--quality` does. [Run Agent OS on one machine](../operations/single-machine.md) uses both to host Market Brief in a container.
+
 The start is admitted, then a background worker runs the work items under the same autonomy, policy and budget rules as `aos run`, and the stream closes after `Execution.Completed` (or `Execution.Failed` when governance refuses a work item). A start naming any other application is refused with 404 before anything is written. Sending the same start again resumes an execution that stopped before finishing, for example because a model call failed; it does nothing to a finished one. A model call gets three failed attempts in all, counted across resumes; the third fails the execution with `Execution.Failed`, naming the work item and the last failure. The input is stored when the execution is created, so a resuming start needs no input, and an input it does send is ignored.
 
 To ask why a step did what it did, name its work item:

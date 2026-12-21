@@ -1,0 +1,25 @@
+{
+  "interactiveLogin": false,
+  "httpServer": {
+    "type": "NettyWrapper",
+    "ssl": {
+      "keyPassword": "dev-only",
+      "keystoreFile": "/certs/server.p12",
+      "keystoreType": "PKCS12",
+      "keystorePassword": "dev-only"
+    }
+  },
+  "tokenCallbacks": [
+    {
+      "issuerId": "agentos",
+      "tokenExpiry": 900,
+      "requestMappings": [
+        {
+          "requestParam": "client_id",
+          "match": "demo-runner",
+          "claims": { "sub": "demo-runner", "aud": ["agentos"] }
+        }
+      ]
+    }
+  ]
+}

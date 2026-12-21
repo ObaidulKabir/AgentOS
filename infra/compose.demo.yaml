@@ -1,0 +1,49 @@
+# The Market Brief demo on the single-machine setup (AOS-REQ-SINGLE-MACHINE-TOPOLOGY AC-2, AC-3):
+# a development OpenID Connect provider, the server hosting Market Brief with recorded answers in
+# tenant "demo", and a script that gets a token, starts the brief and reads its events to the end.
+# Nothing calls a real model, so it costs nothing.
+#
+#   export POSTGRES_PASSWORD=<any local password>
+#   docker compose -f infra/compose.yaml -f infra/compose.demo.yaml up --build -d api
+#   docker compose -f infra/compose.yaml -f infra/compose.demo.yaml run --rm demo
+#   docker compose -f infra/compose.yaml -f infra/compose.demo.yaml down -v
+#
+# The identity provider issues a token to any client that asks; it is for this demo only and
+# never belongs in a deployment.
+
+services:
+  idp:
+    image: ghcr.io/navikt/mock-oauth2-server:2.1.10
+    environment:
+      SERVER_PORT: "8443"
+      JSON_CONFIG_PATH: /demo/idp.json
+    volumes:
+      - dev-certs:/certs:ro
+      - ./demo:/demo:ro
+    depends_on:
+      certs:
+        condition: service_completed_successfully
+
+  api:
+    environment:
+      AGENTOS_TENANT: demo
+      AGENTOS_ISSUERS: /demo/issuers.json
+      AGENTOS_ACCESS: /demo/access.json
+      AGENTOS_APP: /app-samples/MarketBrief.aol
+      AGENTOS_OFFERING: pinned-1
+      AGENTOS_QUALITY: /demo/quality.json
+      AGENTOS_RECORDING: /demo/recording.txt;judge-1=/demo/judge.json
+    volumes:
+      - ./demo:/demo:ro
+      - ../samples/MarketBrief:/app-samples:ro
+    depends_on:
+      idp:
+        condition: service_started
+
+  demo:
+    image: curlimages/curl:8.11.1
+    profiles: [demo]
+    volumes:
+      - dev-certs:/certs:ro
+      - ./demo:/demo:ro
+    entrypoint: ["/bin/sh", "/demo/demo.sh"]
