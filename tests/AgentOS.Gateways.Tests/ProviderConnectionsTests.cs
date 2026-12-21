@@ -56,16 +56,19 @@ public class ProviderConnectionsTests
 
         Assert.Equal(new TokenPrice(0.15m, 0.6m), connections["brief"].Price);
         Assert.Null(connections["brief"].MaxOutputTokens);
+        Assert.Null(connections["brief"].ReasoningEffort);
     }
 
     [Fact]
-    public void ReadsAnOfferingsOutputLimit()
+    public void ReadsAnOfferingsOutputLimitAndReasoningEffort()
     {
         var connections = ProviderConnections.Parse("""
-            {"offerings": {"brief": {"apiBaseUrl": "https://x.test/v1", "modelId": "m", "apiKeyEnv": "OPENROUTER_API_KEY", "maxOutputTokens": 16000}}}
+            {"offerings": {"brief": {"apiBaseUrl": "https://x.test/v1", "modelId": "m", "apiKeyEnv": "OPENROUTER_API_KEY", "maxOutputTokens": 16000,
+                                     "reasoningEffort": "low"}}}
             """, Environment);
 
         Assert.Equal(16000, connections["brief"].MaxOutputTokens);
+        Assert.Equal("low", connections["brief"].ReasoningEffort);
     }
 
     [Theory]
@@ -79,6 +82,10 @@ public class ProviderConnectionsTests
         "offering 'brief' needs \"maxOutputTokens\"")]
     [InlineData("""{"offerings": {"brief": {"apiBaseUrl": "https://x.test/v1", "modelId": "m", "apiKeyEnv": "OPENROUTER_API_KEY", "maxOutputTokens": "16000"}}}""",
         "offering 'brief' needs \"maxOutputTokens\"")]
+    [InlineData("""{"offerings": {"brief": {"apiBaseUrl": "https://x.test/v1", "modelId": "m", "apiKeyEnv": "OPENROUTER_API_KEY", "reasoningEffort": 1}}}""",
+        "offering 'brief' needs \"reasoningEffort\"")]
+    [InlineData("""{"offerings": {"brief": {"adapter": "anthropic-messages", "apiBaseUrl": "https://x.test/v1", "modelId": "m", "apiKeyEnv": "OPENROUTER_API_KEY", "reasoningEffort": "low"}}}""",
+        "offering 'brief' has a \"reasoningEffort\"")]
     [InlineData("not json", "provider connections are not valid JSON")]
     [InlineData("""{"offerings": {}}""", "provider connections name no offering")]
     [InlineData("""{"models": {}}""", "provider connections need an \"offerings\" object")]

@@ -18,6 +18,8 @@ internal static class RunProgress
             output.WriteLine($"event {happened.Sequence} {happened.Type}");
         }
 
+        CallTimes.Write(events, output);
+
         foreach (var name in state.Steps.Select(step => step.WorkItemName).Distinct(StringComparer.Ordinal))
         {
             WriteWork(state, name, output);

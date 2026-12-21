@@ -23,6 +23,7 @@ public enum InferenceAdapterKind
 /// holds the key (ADR-0015), and <see cref="ToString"/> never shows it.
 /// <see cref="Price"/> is optional; without it a call reports no cost.
 /// <see cref="MaxOutputTokens"/> is optional; it is sent with every request, so one answer has a known upper cost.
+/// <see cref="ReasoningEffort"/> is optional; it is sent with every request, so a model thinks less, or more, before it answers.
 /// <see cref="Adapter"/> chooses which gateway speaks that provider's wire format.
 /// </summary>
 public sealed class ProviderConnection
@@ -33,7 +34,8 @@ public sealed class ProviderConnection
         string apiKey,
         TokenPrice? price = null,
         InferenceAdapterKind adapter = InferenceAdapterKind.OpenAiCompatible,
-        int? maxOutputTokens = null)
+        int? maxOutputTokens = null,
+        string? reasoningEffort = null)
     {
         ArgumentNullException.ThrowIfNull(apiBaseUrl);
         ArgumentException.ThrowIfNullOrWhiteSpace(modelId);
@@ -60,18 +62,31 @@ public sealed class ProviderConnection
             throw new ArgumentOutOfRangeException(nameof(maxOutputTokens), maxOutputTokens, "The output limit must be a positive number of tokens.");
         }
 
+        if (reasoningEffort is not null)
+        {
+            ArgumentException.ThrowIfNullOrWhiteSpace(reasoningEffort);
+            if (adapter != InferenceAdapterKind.OpenAiCompatible)
+            {
+                throw new ArgumentException("Only the OpenAI-compatible adapter sends a reasoning effort.", nameof(reasoningEffort));
+            }
+        }
+
         ApiBaseUrl = apiBaseUrl;
         ModelId = modelId;
         ApiKey = apiKey;
         Price = price;
         Adapter = adapter;
         MaxOutputTokens = maxOutputTokens;
+        ReasoningEffort = reasoningEffort;
     }
 
     public TokenPrice? Price { get; }
 
     /// <summary>The most tokens one answer may have, or null to leave it to the adapter or the provider.</summary>
     public int? MaxOutputTokens { get; }
+
+    /// <summary>How much the model thinks before it answers, in the provider's own words ("low", "high"), or null for its default.</summary>
+    public string? ReasoningEffort { get; }
 
     public Uri ApiBaseUrl { get; }
 
@@ -189,6 +204,11 @@ public sealed class OpenAiCompatibleInferenceGateway : IInferenceGateway
         if (connection.MaxOutputTokens is { } limit)
         {
             payload[OutputLimitField(connection.ApiBaseUrl)] = limit;
+        }
+
+        if (connection.ReasoningEffort is { } effort)
+        {
+            payload["reasoning_effort"] = effort;
         }
 
         return payload;

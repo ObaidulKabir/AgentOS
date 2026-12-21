@@ -11,6 +11,7 @@ public sealed class ProviderConfigurationException(string message) : Exception(m
 /// so it can be committed and shared. An offering may also give its price, as both
 /// <c>usdPerMillionInputTokens</c> and <c>usdPerMillionOutputTokens</c>, so that calls report their cost,
 /// an optional <c>maxOutputTokens</c>, the most tokens one answer may have,
+/// an optional <c>reasoningEffort</c>, how much the model thinks before it answers (OpenAI-compatible adapter only),
 /// and an optional <c>adapter</c> (<c>openai-compatible</c> by default, or <c>anthropic-messages</c>)
 /// so a host routes the offering to the matching gateway (ADR-0049).
 /// <code>
@@ -92,9 +93,10 @@ public static class ProviderConnections
         var price = Price(entry, offering);
         var adapter = Adapter(entry, offering);
         var maxOutputTokens = MaxOutputTokens(entry, offering);
+        var reasoningEffort = ReasoningEffort(entry, offering, adapter);
         try
         {
-            return new ProviderConnection(uri, modelId, key, price, adapter, maxOutputTokens);
+            return new ProviderConnection(uri, modelId, key, price, adapter, maxOutputTokens, reasoningEffort);
         }
         catch (ArgumentException)
         {
@@ -135,6 +137,24 @@ public static class ProviderConnections
         return value.ValueKind == JsonValueKind.Number && value.TryGetInt32(out var limit) && limit > 0
             ? limit
             : throw new ProviderConfigurationException($"offering '{offering}' needs \"maxOutputTokens\" as a positive whole number, or omit it");
+    }
+
+    /// <summary>The levels differ by model, so the provider judges the word itself.</summary>
+    private static string? ReasoningEffort(JsonElement entry, string offering, InferenceAdapterKind adapter)
+    {
+        if (!entry.TryGetProperty("reasoningEffort", out var value))
+        {
+            return null;
+        }
+
+        if (value.ValueKind != JsonValueKind.String || string.IsNullOrWhiteSpace(value.GetString()))
+        {
+            throw new ProviderConfigurationException($"offering '{offering}' needs \"reasoningEffort\" as a level its model supports, such as \"low\", or omit it");
+        }
+
+        return adapter == InferenceAdapterKind.OpenAiCompatible
+            ? value.GetString()!.Trim()
+            : throw new ProviderConfigurationException($"offering '{offering}' has a \"reasoningEffort\", which only the openai-compatible adapter sends; omit it");
     }
 
     private static TokenPrice? Price(JsonElement entry, string offering)

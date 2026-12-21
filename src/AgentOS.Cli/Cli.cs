@@ -696,7 +696,9 @@ public static class Cli
             stdout.WriteLine($"offering {artifact.OfferingId}");
             stdout.WriteLine(artifact.Content);
         }
-        foreach (var happened in await store.ExecutionEventsAsync(executionId, cancellationToken: cancellationToken).ConfigureAwait(false))
+        var events = await store.ExecutionEventsAsync(executionId, cancellationToken: cancellationToken).ConfigureAwait(false);
+        CallTimes.Write(events, stderr);
+        foreach (var happened in events)
         {
             stdout.WriteLine($"event {happened.Sequence} {happened.Type}");
         }

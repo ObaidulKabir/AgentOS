@@ -1,0 +1,13 @@
+{
+  "workItems": {
+    "read": [
+      { "content": "Sentences\n[p1.s1] The meeting starts at 10 a.m.\n[p1.s2] Please do not be late.\n\nNotes\nPolite and formal." }
+    ],
+    "translate": [
+      { "content": "সভা সকাল ১০টায় শুরু হবে। অনুগ্রহ করে দেরি করবেন না।" }
+    ],
+    "translate#gate:Accuracy:1": [
+      { "content": "{\"score\": 0.95, \"confidence\": 0.9, \"rationale\": \"Both sentences are complete and natural.\"}" }
+    ]
+  }
+}
