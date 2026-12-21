@@ -1,0 +1,12 @@
+{"width":100,"title":"Agent OS — Market Brief HTTPS Demo (Development IdP, Recorded Answers)","env":{"TERM":"xterm-256color","SHELL":"/bin/sh"},"timestamp":1797882288,"height":28,"version":2}
+[0.009,"o","$ docker compose -f infra/compose.yaml -f infra/compose.demo.yaml up -d api\r\n"]
+[23.085,"o","Started postgres, migrate, certs, idp, and api (HTTPS on :8443).\r\n"]
+[23.085,"o","\r\n"]
+[23.085,"o","$ docker compose -f infra/compose.yaml -f infra/compose.demo.yaml run --rm demo\r\n"]
+[31.73,"o","demo: the server is ready on HTTPS\r\n"]
+[32.695,"o","demo: got a token from the development identity provider\r\n"]
+[32.762,"o","demo: a token sent over plain HTTP from another container is refused (400)\r\n"]
+[32.789,"o","demo: a request without a token is refused (401)\r\n"]
+[33.665,"o","demo: started Market Brief as execution brief-1797882286\r\n"]
+[35.302,"o","demo: events: Execution.Started Timer.Set Space.Defined Step.Started ModelCall.IntentRecorded ModelCall.Completed Artifact.Published Step.Completed Step.Started ModelCall.IntentRecorded ModelCall.Completed Quality.VerdictRecorded ModelCall.IntentRecorded ModelCall.Completed Quality.VerdictRecorded Quality.VerdictRecorded Quality.GateDecided Artifact.Published Step.Completed Budget.ThresholdReached Agent.ProfileSwitched Execution.Completed \r\n"]
+[35.303,"o","demo: Market Brief completed\r\n"]
