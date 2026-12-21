@@ -193,7 +193,7 @@ Can run in parallel with M2 after M1.
 | | |
 |---|---|
 | Workstreams | W7, W8 |
-| Deliverables | .NET client SDK; Event API streaming; Explain API v1; cost attribution; read-only console; second application; install guide for local and single-region; load baseline |
+| Deliverables | .NET client SDK; Event API streaming; Explain API v1; cost attribution; read-only console; second application; install guide for local and single-region; load baseline. Proposed by [ADR-0054](../architecture/decisions/0054-how-agent-os-is-distributed.md), if accepted: a release workflow publishing the `aos` .NET tool, self-contained programs and the server image; question routing and `SECURITY.md`; a first website; discovery questions and a pilot offer |
 | Exit criteria | All twelve Definition-of-Done items (§2) pass in CI and in the scripted demo; the second application runs without MVP code changes |
 
 ## 8. Test Strategy
@@ -317,3 +317,15 @@ A review of the M1/M2 runtime and its seam with the language, against the locked
 4. Build `AOS-W-ACTION-VOCAB` first — ADR-0037's fix is small and fully specified, and it closes a real bug (the `call` key collision). Then `AOS-W-STEP-JOURNAL`, M3's first accepted deliverable.
 5. Reconcile the stale W1 test-count note above.
 6. Continue DevWeave review of the remaining 22 proposals; answer new reviewer questions as they appear (agent guide C4b).
+
+## 15. Distribution, Website and First Customers — 21 December 2026
+
+The plan said how Agent OS is built, not how anyone gets it or hears of it. [ADR-0054](../architecture/decisions/0054-how-agent-os-is-distributed.md) (Proposed) answers both, after a review from sales, marketing, deployment, client questions and discovery:
+
+- **Find:** a static website for one first target customer, with documentation generated from `docs/`, a Pilot page and a contact route for each kind of question.
+- **Get:** the `aos` command as a .NET tool and as self-contained programs, a server container image, and no download for a hosted service, all from one tagged and verified release.
+- **Buy:** discovery questions that choose the deployment, and a fixed pilot judged by criteria written before it starts.
+
+It is filed in DevWeave as AOS-ADR-0054-DISTRIBUTION-AND-WEBSITE, with requirements AOS-REQ-RELEASE-CHANNELS, AOS-REQ-WEBSITE-FIRST-RELEASE, AOS-REQ-QUESTION-ROUTING and AOS-REQ-SALES-PILOT-KIT, and builds on the approved AOS-REQ-SINGLE-MACHINE-TOPOLOGY (container image, Compose, HTTPS, health endpoints, runbook), which has no work item yet.
+
+**Blocking before anything is published:** a licence (AOS-Q-LICENCE). The public name, domain, first target customer and message are AOS-Q-NAME-DOMAIN-POSITIONING. Both are the owner's to answer.

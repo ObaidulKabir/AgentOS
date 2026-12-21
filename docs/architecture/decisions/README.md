@@ -96,6 +96,7 @@ What becomes easier, what becomes harder, and what follow-up work it creates.
 | [0050](0050-durable-timers.md) | A timer is kernel state with a purpose; firing it is an admitted command, and a fired deadline fails its execution in one commit | Runtime §11 (RT-11), DM §13, AOL `wallTime` | Proposed |
 | [0051](0051-delegate-command.md) | An agent delegates an open work item to a member of its collaboration space through an admitted `Delegate` command, bounded by its delegation depth and never widening authority | DM §4.3, §6.4, §13; Runtime §4.4; ADR-0037 item 4 | Accepted |
 | [0052](0052-start-idempotency-returns-original-execution.md) | A repeated start key returns the original execution; event streams flush headers at once | Runtime admission; REST executions API | Accepted |
+| [0054](0054-how-agent-os-is-distributed.md) | A website is the front door where people find and learn about Agent OS, with one route for every question and a pilot offer for sales; the software is distributed as an `aos` command for developers, a container image for self-hosted servers, and no download for a hosted service | Charter §12.3, §12.4; Runtime §12.1; MVP M6 | Proposed |
 
 ### Deliberately not locked
 
