@@ -55,6 +55,7 @@ public static class Cli
                                          the execution after the process exits. A .aopkg is checked
                                          against its lock and run from its CSM; an altered package
                                          is refused before anything runs.
+          aos --version                     Show the CLI version.
           aos --help                        Show this message.
 
         Not yet implemented: publish, deploy, explain.
@@ -71,6 +72,11 @@ public static class Cli
         if (args[0] is "--help" or "-h")
         {
             stdout.WriteLine(Usage);
+            return 0;
+        }
+        if (args[0] is "--version" or "-v")
+        {
+            stdout.WriteLine(VersionString());
             return 0;
         }
 
@@ -813,5 +819,20 @@ public static class Cli
         }
         if (diagnostics.Diagnostics.Count == 0)
             writer.WriteLine($"{path}: no diagnostics");
+    }
+
+    private static string VersionString()
+    {
+        var assembly = typeof(Cli).Assembly;
+        var informational = System.Reflection.CustomAttributeExtensions
+            .GetCustomAttribute<System.Reflection.AssemblyInformationalVersionAttribute>(assembly)
+            ?.InformationalVersion;
+        if (!string.IsNullOrWhiteSpace(informational))
+        {
+            var plus = informational.IndexOf('+');
+            return plus > 0 ? informational[..plus] : informational;
+        }
+
+        return assembly.GetName().Version?.ToString() ?? "0.0.0-dev";
     }
 }

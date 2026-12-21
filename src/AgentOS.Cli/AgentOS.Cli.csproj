@@ -14,6 +14,23 @@
     <TargetFramework>net10.0</TargetFramework>
     <ImplicitUsings>enable</ImplicitUsings>
     <Nullable>enable</Nullable>
+    <AssemblyName Condition="'$(PublishSingleFile)' == 'true'">aos</AssemblyName>
+    <PackAsTool>true</PackAsTool>
+    <ToolCommandName>aos</ToolCommandName>
+    <PackageId>AgentOS.Cli</PackageId>
+    <Title>Agent OS CLI</Title>
+    <Description>Compiler, checker, formatter, test runner, and local runtime for Agent OS (AOL) applications.</Description>
+    <PackageProjectUrl>https://github.com/ObaidulKabir/AgentOS</PackageProjectUrl>
+    <RepositoryUrl>https://github.com/ObaidulKabir/AgentOS</RepositoryUrl>
+    <RepositoryType>git</RepositoryType>
+    <PackageReadmeFile>README.md</PackageReadmeFile>
+    <PackageTags>agentos;aol;ai-agents;cli</PackageTags>
   </PropertyGroup>
+
+  <ItemGroup>
+    <None Include="..\..\README.md" Pack="true" PackagePath="\" />
+    <None Include="..\..\LICENSE" Pack="true" PackagePath="\" />
+    <None Include="..\..\NOTICE" Pack="true" PackagePath="\" />
+  </ItemGroup>
 
 </Project>
