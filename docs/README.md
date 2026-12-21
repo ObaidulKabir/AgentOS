@@ -30,6 +30,7 @@ Agent OS is a declarative, event-driven, objective-oriented operating environmen
 | Document | Status |
 |---|---|
 | [MVP Build Plan](delivery/mvp-build-plan.md) | v0.1 — Milestone M0 scaffolded 2026-11-28: repo, solution, CI, architecture tests and telemetry plumbing in place; both validation spikes run at toy scale and passing (see `spikes/`) |
+| [Owner decisions for the first public release](delivery/owner-decisions.md) | Prepared 2026-12-22, awaiting the owner: seven open questions from ADR-0054 with options and a recommendation each |
 
 ## Repository
 
