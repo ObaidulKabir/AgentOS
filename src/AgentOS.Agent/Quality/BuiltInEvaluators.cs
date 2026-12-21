@@ -1,5 +1,6 @@
 using System.Globalization;
 using System.Text.Json;
+using System.Text.RegularExpressions;
 
 namespace AgentOS.Agent.Quality;
 
@@ -35,13 +36,25 @@ public static class BuiltInEvaluators
     {
         public string Name => "citation-coverage";
 
-        public string? CheckSettings(IReadOnlyDictionary<string, JsonElement> settings) => null;
+        public string? CheckSettings(IReadOnlyDictionary<string, JsonElement> settings)
+        {
+            try
+            {
+                _ = IdPattern(settings);
+                return null;
+            }
+            catch (Exception ex) when (ex is ArgumentException or NotSupportedException)
+            {
+                return "citation-coverage \"idPattern\" must be a non-empty, non-backtracking regular expression for the id inside the brackets";
+            }
+        }
 
         public BuiltInScore Score(string subject, IReadOnlyList<string> arguments, IReadOnlyDictionary<string, JsonElement> settings)
         {
-            var findings = arguments.Count > 0 ? arguments[0] : "";
-            var check = CitationCheck.Evaluate(subject, findings);
-            var ids = CitationCheck.ValidIds(findings);
+            ArgumentNullException.ThrowIfNull(subject);
+            var pattern = IdPattern(settings);
+            var ids = CitationCheck.ValidIds(arguments, pattern);
+            var check = CitationCheck.Evaluate(subject, ids, pattern);
             var evidence = check.Uncited.Take(5).Select(sentence => "Uncited: " + sentence)
                 .Append("Valid finding ids: " + (ids.Count == 0 ? "none" : string.Join(", ", ids)))
                 .ToArray();
@@ -55,6 +68,21 @@ public static class BuiltInEvaluators
                 decimal.Round((decimal)cited / check.Factual, 4),
                 $"{cited} of {check.Factual} factual sentences cite a valid finding id.",
                 evidence);
+        }
+
+        private static Regex IdPattern(IReadOnlyDictionary<string, JsonElement> settings)
+        {
+            if (!settings.TryGetValue("idPattern", out var value))
+            {
+                return CitationCheck.DefaultIdPattern;
+            }
+
+            if (value.ValueKind != JsonValueKind.String || value.GetString() is not { } pattern || string.IsNullOrWhiteSpace(pattern))
+            {
+                throw new ArgumentException("Expected a non-empty pattern.", nameof(settings));
+            }
+
+            return CitationCheck.CompileIdPattern(pattern);
         }
     }
 

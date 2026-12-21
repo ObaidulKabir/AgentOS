@@ -64,6 +64,68 @@ public class QualityGateTests
     }
 
     [Fact]
+    public void CitationCoverageCombinesAllFindingsAndDoesNotCountUnknownIds()
+    {
+        var scored = BuiltInEvaluators.All["citation-coverage"].Score(
+            "First source [c1]. Second source [c2]. Unknown source [c3].",
+            ["[c1] First source.", "[c2] Second source. [c1] Repeated."],
+            Settings("{}"));
+
+        Assert.Equal(0.6667m, scored.Score);
+        Assert.Equal(["Uncited: Unknown source [c3].", "Valid finding ids: c1, c2"], scored.Evidence);
+    }
+
+    [Fact]
+    public void CitationCoverageMatchesTheWholeIdUsingTheConfiguredPattern()
+    {
+        var scored = BuiltInEvaluators.All["citation-coverage"].Score(
+            "Matches [i1]. Matches [o1]. Old form [c1]. Partial match [o1extra].",
+            ["[i1] [c1]", "[o1] [o1extra]"],
+            Settings("""{"idPattern": "i\\d+|o\\d+"}"""));
+
+        Assert.Equal(0.5m, scored.Score);
+        Assert.Equal(["Uncited: Old form [c1].", "Uncited: Partial match [o1extra].", "Valid finding ids: i1, o1"], scored.Evidence);
+    }
+
+    [Theory]
+    [InlineData("""{"idPattern": null}""")]
+    [InlineData("""{"idPattern": 42}""")]
+    [InlineData("""{"idPattern": ""}""")]
+    [InlineData("""{"idPattern": "("}""")]
+    [InlineData("""{"idPattern": "(?=c)c\\d+"}""")]
+    public void CitationCoverageRejectsInvalidOrUnsupportedPatterns(string settings)
+    {
+        Assert.Contains("idPattern", BuiltInEvaluators.All["citation-coverage"].CheckSettings(Settings(settings)), StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public async Task AConfiguredCitationCriterionReadsBothFindingsArtifacts()
+    {
+        var source = File.ReadAllText(MarketBriefPath())
+            .Replace("ComposeBrief(findings: ResearchFindings)", "ComposeBrief(findings: ResearchFindings, other: ResearchFindings)", StringComparison.Ordinal)
+            .Replace("CitationCoverage(subject: Brief, findings: ResearchFindings)", "CitationCoverage(subject: Brief, findings: ResearchFindings, other: ResearchFindings)", StringComparison.Ordinal)
+            .Replace("BriefAcceptance(findings: ResearchFindings)", "BriefAcceptance(findings: ResearchFindings, other: ResearchFindings)", StringComparison.Ordinal)
+            .Replace("CitationCoverage(subject, findings)", "CitationCoverage(subject, findings, other)", StringComparison.Ordinal)
+            .Replace("work compose = ComposeBrief(gather.output)", "work external = GatherFindings(topic) by Researcher\n    work compose = ComposeBrief(gather.output, external.output)", StringComparison.Ordinal)
+            .Replace("accept BriefAcceptance(gather.output)", "accept BriefAcceptance(gather.output, external.output)", StringComparison.Ordinal);
+        var setup = QualitySetup.Parse(MarketBriefQuality.SetupJson.Replace(
+            """{ "builtin": "citation-coverage" }""", """{ "builtin": "citation-coverage", "idPattern": "[io]\\d+" }""", StringComparison.Ordinal));
+        var gateway = Gateway(
+            ("gather", [Text("[i1] Internal finding.")]),
+            ("external", [Text("[o1] External finding.")]),
+            ("compose", [Text("Uses internal research [i1]. Uses external research [o1].")]),
+            ("compose#gate:Consistency:1", [Text(MarketBriefQuality.JudgeAnswer)]));
+
+        var (result, _, _) = await Run(setup, gateway, source);
+
+        Assert.True(result.Completed, result.Failure);
+        var citation = result.State!.VerdictOf("compose", 1, "CitationCoverage")!;
+        Assert.True(citation.Passed, citation.Rationale);
+        Assert.Equal(1m, citation.Score);
+        Assert.Equal(["Valid finding ids: i1, o1"], citation.Evidence);
+    }
+
+    [Fact]
     public void MaxLengthAndContainsAllScoreTheSubject()
     {
         Assert.Equal(1m, BuiltInEvaluators.All["max-length"].Score("short", [], Settings("""{"chars": 10}""")).Score);
@@ -228,16 +290,17 @@ public class QualityGateTests
         return new Recorder(new ScriptedTurnGateway(all));
     }
 
-    private static Deployment Compile(QualitySetup setup)
+    private static Deployment Compile(QualitySetup setup, string? source = null)
     {
-        var compiled = Deployment.Compile(File.ReadAllText(MarketBriefPath()), Tenant, Host, callers: [], setup);
+        var compiled = Deployment.Compile(source ?? File.ReadAllText(MarketBriefPath()), Tenant, Host, callers: [], setup);
         Assert.True(compiled.Error is null, compiled.Error);
         return compiled.Deployment!;
     }
 
-    private static async Task<(LocalRunResult Result, Deployment Deployment, InMemoryExecutionStore Store)> Run(QualitySetup setup, IInferenceGateway gateway)
+    private static async Task<(LocalRunResult Result, Deployment Deployment, InMemoryExecutionStore Store)> Run(
+        QualitySetup setup, IInferenceGateway gateway, string? source = null)
     {
-        var deployment = Compile(setup);
+        var deployment = Compile(setup, source);
         var store = new InMemoryExecutionStore();
         var runner = new LocalWorkRunner(new AdmissionPipeline(store, deployment.Catalog), gateway);
         var result = await runner.RunPlanAsync(

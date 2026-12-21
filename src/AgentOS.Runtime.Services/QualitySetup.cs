@@ -24,6 +24,9 @@ public sealed record QualitySetup(
     /// Reads <c>{ "evaluators": { "&lt;Evaluator&gt;": { "builtin": "citation-coverage", ...settings } }, "calibration":
     /// { "&lt;Evaluator&gt;": { "agreementLowerBound": 0.9 } }, "version": "...", "offerings": { ... } }</c>. The offerings use the
     /// offerings file format, so one file can hold both. Every section is optional.
+    /// <c>citation-coverage</c> combines findings from all arguments after the subject. Set its optional
+    /// <c>"idPattern": "[io]\\d+"</c> to recognize ids such as <c>[i1]</c> and <c>[o1]</c>; the non-backtracking
+    /// regular expression matches the whole id inside the brackets. The default still recognizes <c>[c1]</c> and so on.
     /// </summary>
     public static QualitySetup Parse(string json)
     {
