@@ -1,0 +1,15 @@
+# Only what the server image needs; never local settings, keys or build output.
+**/bin/
+**/obj/
+**/TestResults/
+.git/
+.vs/
+.idea/
+.vscode/
+*.local.json
+.env
+.env.*
+.mcp.json
+*.png
+spikes/
+samples/**/run/output/

@@ -266,6 +266,26 @@ public sealed class PostgresExecutionStore : IExecutionStore, ITimerStore, IDisp
         return outcome;
     }
 
+    /// <summary>
+    /// Whether the database answers a trivial query within <paramref name="timeout"/>, for a host's readiness check.
+    /// Never throws for an unreachable or slow database; it answers false.
+    /// </summary>
+    public async Task<bool> IsReachableAsync(TimeSpan timeout, CancellationToken cancellationToken = default)
+    {
+        using var limit = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
+        limit.CancelAfter(timeout);
+        try
+        {
+            await using var connection = await _dataSource.OpenConnectionAsync(limit.Token).ConfigureAwait(false);
+            await using var command = new NpgsqlCommand("select 1", connection);
+            return await command.ExecuteScalarAsync(limit.Token).ConfigureAwait(false) is 1;
+        }
+        catch (Exception ex) when (ex is NpgsqlException or TimeoutException || (ex is OperationCanceledException && !cancellationToken.IsCancellationRequested))
+        {
+            return false;
+        }
+    }
+
     public void Dispose() => _dataSource.Dispose();
 
     public ValueTask DisposeAsync() => _dataSource.DisposeAsync();

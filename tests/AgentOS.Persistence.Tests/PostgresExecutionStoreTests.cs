@@ -117,6 +117,27 @@ public class PostgresExecutionStoreTests : IAsyncLifetime
         }
     }
 
+    [Fact]
+    public async Task MigratingAgainChangesNothingAndTheStoreIsReachable()
+    {
+        await PostgresExecutionStore.EnsureCurrentSchemaAsync(ConnectionString);
+        var before = await TablesAsync();
+
+        await PostgresExecutionStore.EnsureCurrentSchemaAsync(ConnectionString);
+
+        Assert.Equal(before, await TablesAsync());
+        using var store = new PostgresExecutionStore(ConnectionString);
+        Assert.True(await store.IsReachableAsync(TimeSpan.FromSeconds(5)));
+    }
+
+    private static async Task<string> TablesAsync()
+    {
+        await using var dataSource = Npgsql.NpgsqlDataSource.Create(ConnectionString);
+        await using var command = dataSource.CreateCommand(
+            "select string_agg(table_schema || '.' || table_name || ':' || column_name, ',' order by table_schema, table_name, column_name) from information_schema.columns where table_schema = 'kernel'");
+        return (string)(await command.ExecuteScalarAsync())!;
+    }
+
     private sealed class FixedClock(DateTimeOffset now) : TimeProvider
     {
         public override DateTimeOffset GetUtcNow() => now;
