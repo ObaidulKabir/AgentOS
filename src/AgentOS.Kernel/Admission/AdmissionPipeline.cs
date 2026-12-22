@@ -500,6 +500,7 @@ public sealed class AdmissionPipeline
                     DelegationStatus.Proposed,
                     delegation.Handoff ?? [])),
             DelegateExternalPayload external => DelegateExternalCommitFor(command, record, external),
+            RecordExternalDelegationPayload recordedExternal => RecordExternalCommitFor(command, record, visible!, recordedExternal),
             AcceptDelegationPayload acceptance => new AcceptDelegationCommit(
                 command.Tenant,
                 command.ExecutionId,
@@ -866,6 +867,41 @@ public sealed class AdmissionPipeline
                 return TryCheckDelegationShape(delegation, out problem);
             case CommandTypes.AcceptDelegation when command.Payload is AcceptDelegationPayload acceptance:
                 return CheckText(acceptance.WorkItemName, "work-item-name", "Work item name", MaxNameLength, out problem);
+            case CommandTypes.RecordExternalDelegation when command.Payload is RecordExternalDelegationPayload recorded:
+                if (!CheckText(recorded.WorkItemName, "work-item-name", "Work item name", MaxNameLength, out problem))
+                {
+                    return false;
+                }
+
+                if (!Enum.TryParse<ExternalDelegationStatus>(recorded.Status, ignoreCase: false, out var status)
+                    || status == ExternalDelegationStatus.Requested || !Enum.IsDefined(status))
+                {
+                    problem = new CheckProblem("external-status", "The status is one of Sending, Running, Completed, Failed or Held.");
+                    return false;
+                }
+
+                if (recorded.TaskId is not null && !CheckText(recorded.TaskId, "task-id", "Task id", MaxNameLength, out problem))
+                {
+                    return false;
+                }
+
+                if (recorded.TaskState is not null && !CheckText(recorded.TaskState, "task-state", "Task state", MaxNameLength, out problem))
+                {
+                    return false;
+                }
+
+                if (recorded.Reason is not null && !CheckText(recorded.Reason, "reason", "Reason", MaxReasonLength, out problem))
+                {
+                    return false;
+                }
+
+                if (status is ExternalDelegationStatus.Failed or ExternalDelegationStatus.Held && recorded.Reason is null)
+                {
+                    problem = new CheckProblem("reason", "A failed or held delegation records why.");
+                    return false;
+                }
+
+                return true;
             case CommandTypes.DelegateExternal when command.Payload is DelegateExternalPayload external:
                 if (!CheckText(external.WorkItemName, "work-item-name", "Work item name", MaxNameLength, out problem)
                     || !CheckText(external.Agent, "external-agent", "External agent", MaxNameLength, out problem))
@@ -1077,6 +1113,7 @@ public sealed class AdmissionPipeline
             case CommandTypes.Delegate:
             case CommandTypes.AcceptDelegation:
             case CommandTypes.DelegateExternal:
+            case CommandTypes.RecordExternalDelegation:
             case CommandTypes.RecordToolAnswer:
                 problem = new CheckProblem("payload-type-mismatch", "Payload does not match the command type.");
                 return false;
@@ -1833,6 +1870,11 @@ public sealed class AdmissionPipeline
             return TryCheckExternalDelegation(command, visible, external, out problem);
         }
 
+        if (command.Payload is RecordExternalDelegationPayload recordedExternal)
+        {
+            return TryCheckExternalProgress(command, visible, recordedExternal, out problem);
+        }
+
         if (command.Payload is ProposeSplitPayload proposedSplit)
         {
             return TryCheckSplit(command, visible, proposedSplit, out problem);
@@ -2029,6 +2071,41 @@ public sealed class AdmissionPipeline
         string message) =>
         new(command.Tenant, command.IdempotencyKey, accepted, stage, rule, rejectionCode, message, command.ExecutionId);
 
+    private RecordExternalDelegationCommit RecordExternalCommitFor(
+        CommandEnvelope command, IdempotencyRecord record, ExecutionState visible, RecordExternalDelegationPayload recorded)
+    {
+        var index = visible.OpenExternalDelegationIndex(recorded.WorkItemName);
+        var open = visible.ExternalDelegations![index];
+        var status = Enum.Parse<ExternalDelegationStatus>(recorded.Status);
+        var next = open with
+        {
+            Status = status,
+            TaskId = recorded.TaskId ?? open.TaskId,
+            TaskState = recorded.TaskState ?? open.TaskState,
+            Reason = recorded.Reason,
+        };
+
+        // A2A reports no cost, so an ended delegation settles at the price reserved for it (ADR-0055, Consequences).
+        var ended = status is ExternalDelegationStatus.Completed or ExternalDelegationStatus.Failed;
+        return new RecordExternalDelegationCommit(
+            command.Tenant,
+            command.ExecutionId,
+            record,
+            EventFor(command, EventTypes.ExternalDelegationUpdated, JsonSerializer.Serialize(new
+            {
+                workItem = next.WorkItemName,
+                agent = next.Agent,
+                status = next.Status.ToString(),
+                taskId = next.TaskId,
+                taskState = next.TaskState,
+                reason = next.Reason,
+                settledUsd = ended ? next.ReservedUsd : (decimal?)null,
+            })),
+            command.ExpectedRevision ?? throw new InvalidOperationException("State stage requires a revision."),
+            index,
+            next);
+    }
+
     private DelegateExternalCommit DelegateExternalCommitFor(CommandEnvelope command, IdempotencyRecord record, DelegateExternalPayload external)
     {
         var declared = _catalog.ExternalAgent(external.Agent)!;
@@ -2108,6 +2185,7 @@ public sealed class AdmissionPipeline
         CommandTypes.Delegate => AdmissionActions.Delegate,
         CommandTypes.AcceptDelegation => AdmissionActions.Delegate,
         CommandTypes.DelegateExternal => AdmissionActions.Delegate,
+        CommandTypes.RecordExternalDelegation => AdmissionActions.RecordStep,
         CommandTypes.RecordToolAnswer => AdmissionActions.RecordStep,
         CommandTypes.SetTimer => AdmissionActions.SetTimer,
         CommandTypes.CancelTimer => AdmissionActions.SetTimer,
@@ -2231,6 +2309,66 @@ public sealed class AdmissionPipeline
             problem = new CheckProblem(
                 "agent-card-changed",
                 $"The Agent Card of '{declared.Name}' has changed since the deployment recorded it: recorded {declared.CardHash}, now {external.ObservedCardHash}. Deploy the application again to accept the new card.");
+            return false;
+        }
+
+        return true;
+    }
+
+    /// <summary>
+    /// The moves an external delegation may make (ADR-0055, point 5). Requested goes to Sending, or straight to Failed when it
+    /// cannot be sent; Sending to Running, Completed, Failed or Held; Running to Running (a new task state), Completed or Failed.
+    /// Held, Completed and Failed are where it ends.
+    /// </summary>
+    private static bool IsExternalMove(ExternalDelegationStatus from, ExternalDelegationStatus to) => (from, to) switch
+    {
+        (ExternalDelegationStatus.Requested, ExternalDelegationStatus.Sending or ExternalDelegationStatus.Failed) => true,
+        (ExternalDelegationStatus.Sending, ExternalDelegationStatus.Running
+            or ExternalDelegationStatus.Completed or ExternalDelegationStatus.Failed or ExternalDelegationStatus.Held) => true,
+        (ExternalDelegationStatus.Running, ExternalDelegationStatus.Running or ExternalDelegationStatus.Completed
+            or ExternalDelegationStatus.Failed) => true,
+        _ => false,
+    };
+
+    /// <summary>
+    /// State rules for recording an external delegation's progress (ADR-0055, point 5): only the host records it, the work item
+    /// has an open external delegation, the move is allowed, and a task id, once recorded, never changes.
+    /// </summary>
+    private static bool TryCheckExternalProgress(CommandEnvelope command, ExecutionState? visible, RecordExternalDelegationPayload recorded, out CheckProblem problem)
+    {
+        if (!TryCheckRunning(command, visible, out problem))
+        {
+            return false;
+        }
+
+        if (command.Issuer!.Origin == CommandOrigin.Agent)
+        {
+            problem = new CheckProblem("external-record-by-agent", "Only the host records an external delegation's progress.");
+            return false;
+        }
+
+        if (visible!.OpenExternalDelegationOf(recorded.WorkItemName) is not { } open)
+        {
+            problem = new CheckProblem("external-delegation-not-open", "This work item has no open external delegation.");
+            return false;
+        }
+
+        var to = Enum.Parse<ExternalDelegationStatus>(recorded.Status);
+        if (!IsExternalMove(open.Status, to))
+        {
+            problem = new CheckProblem("external-move", $"An external delegation cannot go from {open.Status} to {to}.");
+            return false;
+        }
+
+        if (to == ExternalDelegationStatus.Running && recorded.TaskId is null && open.TaskId is null)
+        {
+            problem = new CheckProblem("task-id", "A running external delegation records its task id.");
+            return false;
+        }
+
+        if (open.TaskId is not null && recorded.TaskId is not null && recorded.TaskId != open.TaskId)
+        {
+            problem = new CheckProblem("task-id-changed", "An external delegation's task id never changes once recorded.");
             return false;
         }
 

@@ -2,7 +2,7 @@
 
 | Field | Value |
 |---|---|
-| Status | Proposed (2026-12-22). The owner agreed points 1 to 3 and approved the High risk on 2026-12-22; a person accepts it in DevWeave. First slice being built |
+| Status | Proposed (2026-12-22). The owner agreed points 1 to 3 and approved the High risk on 2026-12-22; a person accepts it in DevWeave. First slice built (admission); second slice built (sending and following the task, AOS-W-A2A-TASK-FOLLOWING) |
 | Date | 2026-12-22 |
 | Affects | Charter §10.5 (external agent registries) and §14.8 (federation); Runtime §4.4 (autonomy action keys); ADR-0051 open question 2 |
 | Builds on | [ADR-0005](0005-default-deny-and-non-widening-delegation.md) (default deny), [ADR-0007](0007-hierarchical-reserve-commit-budgets.md) (reserve before spend), [ADR-0014](0014-durable-steps-journal-and-reconciliation.md) (journal before effect), [ADR-0039](0039-tool-gateway-and-capability-invocation.md) (gateways behind ports), [ADR-0051](0051-delegate-command.md) (the `Delegate` command) |
@@ -58,4 +58,47 @@ Later slices, in the order of `AOS-REQ-A2A-OUTBOUND`, add: recording the task id
 - **State.** `ExecutionState.ExternalDelegations` with `OpenExternalDelegationOf`. `MoneyCommitted` counts each reservation, so later model calls and delegations see it.
 - **Storage.** The in-memory store and the PostgreSQL store (`kernel.external_delegation`, migration `0026_external_delegations.sql`, applied when the table is missing).
 - **Gateway.** `src/AgentOS.Gateways/Agents`: `IAgentGateway`, `A2AAgentGateway` (JSON-RPC `SendMessage`, header `A2A-Version: 1.0`, the key only as `Authorization: Bearer`), and `ExternalAgentsFile`. The card's endpoint must be on the card's own host. Card and reply sizes are capped.
-- **Not in this slice.** No setting names the agents file yet, so no host loads it, and nothing in a running application issues `DelegateExternal`. Task following, results and the error cases come in the later slices.
+- **Not in the first slice.** Loading the agents file, task following and the error cases came in the second slice, below. Nothing in a running application issues `DelegateExternal` yet, and the result is not used yet.
+
+## Second slice: sending the delegation and following its task
+
+Work item AOS-W-A2A-TASK-FOLLOWING. It covers AC-8, the error cases, and loading the agents file at deployment.
+
+- **AC-8** Given a host that stops at any point while it sends a delegation or follows its task, when a host starts again over the same store, then it follows the task again and never starts a second one.
+
+How it works:
+
+- **Deployment.** `AGENTOS_AGENTS_FILE` names the agents file. With `AGENTOS_APP`, the host reads every card it names before it serves anything (`ExternalAgentDirectory.LoadAsync`). It checks each card's skill and puts the card's hash in the catalog. If a card cannot be read, or lacks its skill, the host stops with exit code `1` and names the agent.
+- **States.** An external delegation moves through these states:
+  - `Requested` (admitted) goes to `Sending`.
+  - `Sending` goes to `Running` once the agent's task id is known.
+  - `Running` ends as `Completed` or `Failed`.
+  - `Held` means the outcome is unknown and a person decides.
+
+  Each move is the host-only command `RecordExternalDelegation`, event `ExternalDelegation.Updated`. Admission refuses:
+  - a move by an agent (`external-record-by-agent`);
+  - a move that is not allowed (`external-move`);
+  - a changed task id (`task-id-changed`).
+
+  An ended delegation settles at its reserved price, because A2A reports no cost. A held delegation keeps its reservation, and its work item gets no second delegation.
+- **Journal before effect.** `ExternalDelegationFollower` runs in `ExternalDelegationWorker` every second. For each delegation it:
+  1. sets the time-limit timer;
+  2. records `Sending`;
+  3. sends `SendMessage` under a message id fixed for the delegation;
+  4. records the task id as `Running` before it does anything else with the task.
+
+  Each move has its own idempotency key. If another host already made a move, this host leaves the delegation alone, so two hosts never send the same message twice.
+- **A lost reply.** Suppose the host finds a delegation still `Sending` after a restart, or the reply to the first message is lost. Whether the agent received the message is then unknown.
+  - The message is sent again only when the agents file sets `"recognisesDuplicates": true` for that agent. It goes under the same message id, so the agent starts one task.
+  - Otherwise the delegation is `Held` with its reason and is never sent again.
+- **Following.** The host calls `GetTask` each time a durable `wake` timer fires (`a2a-poll:{n}:{k}`, every `pollSeconds`, default 15). It stops at `COMPLETED`, `FAILED`, `CANCELED` or `REJECTED`. When the `a2a-limit:{n}` timer fires (`timeLimitMinutes`, default 60), the host calls `CancelTask` and the delegation fails.
+- **Errors.** Each of these ends the delegation with a recorded reason:
+  - the agent refuses, or sends a JSON-RPC error or an unusable answer;
+  - the task is `FAILED` or `REJECTED`;
+  - the task asks for input or authorization (`INPUT_REQUIRED`, `AUTH_REQUIRED`): it is cancelled first, because AgentOS never answers;
+  - the agent cannot be reached while its task is followed.
+
+  The key is read from its environment variable only when it is sent. It is removed from any error text an agent returns before that text is recorded.
+- **Gateway.** `IAgentGateway` gains `GetTaskAsync` and `CancelTaskAsync` (JSON-RPC `GetTask` and `CancelTask`, `params: {"id": ...}`). `AgentGatewayException.Definite` tells "the agent answered" apart from "it may or may not have received it".
+- **Storage.** Migration `0027_external_delegation_progress.sql` adds `task_id`, `task_state` and `reason` and widens the status check. It is applied when `task_id` is missing.
+- **Not in this slice.** The work item does not yet use the result, and a direct reply's text is not kept: both belong to the next slice, AOS-W-A2A-RESULT-CHECKING-V2. There are no push notifications and no streaming. Nothing in a running application issues `DelegateExternal` yet.

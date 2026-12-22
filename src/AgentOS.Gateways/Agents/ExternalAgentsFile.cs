@@ -10,10 +10,22 @@ public sealed class ExternalAgentsFileException(string message) : Exception(mess
 /// used for, the price reserved for each task in USD, and the name of the environment variable that holds its key. The file
 /// never holds the key itself.
 /// </summary>
-public sealed record ExternalAgentEntry(string Name, Uri CardUrl, string Skill, decimal PricePerTaskUsd, string? KeyVariable);
+/// <param name="RecognisesDuplicates">
+/// The operator says this agent treats a resent message with the same message id as the same request, so a message whose reply
+/// was lost may be sent again. Otherwise it never is, and the delegation is held for a person (ADR-0055 point 4).
+/// </param>
+/// <param name="PollSeconds">How often the host asks the agent how its task is going.</param>
+/// <param name="TimeLimitMinutes">How long a task may run before the host cancels it and the delegation fails.</param>
+public sealed record ExternalAgentEntry(
+    string Name, Uri CardUrl, string Skill, decimal PricePerTaskUsd, string? KeyVariable, bool RecognisesDuplicates = false,
+    int PollSeconds = ExternalAgentEntry.DefaultPollSeconds, int TimeLimitMinutes = ExternalAgentEntry.DefaultTimeLimitMinutes)
+{
+    public const int DefaultPollSeconds = 15;
+    public const int DefaultTimeLimitMinutes = 60;
+}
 
 /// <summary>
-/// Reads an agents file: <c>{"agents": [{"name", "card", "skill", "pricePerTaskUsd", "keyVariable"}]}</c>. Every external
+/// Reads an agents file: <c>{"agents": [{"name", "card", "skill", "pricePerTaskUsd", "keyVariable", "recognisesDuplicates", "pollSeconds", "timeLimitMinutes"}]}</c>. Every external
 /// agent AgentOS may reach is named here; none is discovered at run time.
 /// </summary>
 public static class ExternalAgentsFile
@@ -57,7 +69,14 @@ public static class ExternalAgentsFile
             if (agent.KeyVariable is { } variable && (variable.Length == 0 || variable.Any(c => !(char.IsAsciiLetterOrDigit(c) || c == '_'))))
                 throw new ExternalAgentsFileException($"agent '{agent.Name}': \"keyVariable\" names an environment variable, of letters, digits and '_'");
 
-            entries.Add(new ExternalAgentEntry(agent.Name, card, agent.Skill, price, agent.KeyVariable));
+            if (agent.PollSeconds is { } poll && poll is < 1 or > 3600)
+                throw new ExternalAgentsFileException($"agent '{agent.Name}': \"pollSeconds\" must be from 1 to 3600");
+            if (agent.TimeLimitMinutes is { } limit && limit is < 1 or > 10080)
+                throw new ExternalAgentsFileException($"agent '{agent.Name}': \"timeLimitMinutes\" must be from 1 to 10080 (a week)");
+
+            entries.Add(new ExternalAgentEntry(
+                agent.Name, card, agent.Skill, price, agent.KeyVariable, agent.RecognisesDuplicates ?? false,
+                agent.PollSeconds ?? ExternalAgentEntry.DefaultPollSeconds, agent.TimeLimitMinutes ?? ExternalAgentEntry.DefaultTimeLimitMinutes));
         }
 
         return entries;
@@ -69,5 +88,5 @@ public static class ExternalAgentsFile
 
     private sealed record FileShape(List<AgentShape>? Agents);
 
-    private sealed record AgentShape(string? Name, string? Card, string? Skill, decimal? PricePerTaskUsd, string? KeyVariable);
+    private sealed record AgentShape(string? Name, string? Card, string? Skill, decimal? PricePerTaskUsd, string? KeyVariable, bool? RecognisesDuplicates, int? PollSeconds, int? TimeLimitMinutes);
 }

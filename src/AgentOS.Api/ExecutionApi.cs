@@ -48,7 +48,7 @@ public static class ExecutionApi
     public static WebApplication Create(
         IExecutionStore store, AdmissionPipeline pipeline, ApiAccess access, string[]? args = null, string? listenUrl = null,
         HostedApplication? application = null, IReadOnlyCollection<IPAddress>? trustedProxies = null,
-        Func<CancellationToken, Task<bool>>? readinessCheck = null)
+        Func<CancellationToken, Task<bool>>? readinessCheck = null, ExternalDelegationFollower? externalDelegations = null)
     {
         ArgumentNullException.ThrowIfNull(store);
         ArgumentNullException.ThrowIfNull(pipeline);
@@ -82,6 +82,12 @@ public static class ExecutionApi
                 var deployment = application.Deployment;
                 builder.Services.AddSingleton(new TimerService(pipeline, timers, deployment.Tenant, deployment.ApplicationName, deployment.Host));
                 builder.Services.AddHostedService<TimerWorker>();
+            }
+
+            if (externalDelegations is not null)
+            {
+                builder.Services.AddSingleton(externalDelegations);
+                builder.Services.AddHostedService<ExternalDelegationWorker>();
             }
         }
 

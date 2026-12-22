@@ -61,35 +61,9 @@ public sealed class A2AAgentGateway(HttpClient http) : IAgentGateway
     {
         ArgumentNullException.ThrowIfNull(card);
         ArgumentNullException.ThrowIfNull(message);
-        using var request = new HttpRequestMessage(HttpMethod.Post, card.Endpoint)
-        {
-            Content = new StringContent(RequestBody(message).ToJsonString(), Encoding.UTF8, "application/json"),
-        };
-        request.Headers.Add(VersionHeader, ProtocolVersion);
-        if (!string.IsNullOrEmpty(bearerKey))
-            request.Headers.Authorization = new AuthenticationHeaderValue("Bearer", bearerKey);
-
-        using var response = await http.SendAsync(request, HttpCompletionOption.ResponseHeadersRead, cancellationToken).ConfigureAwait(false);
-        if (!response.IsSuccessStatusCode)
-            throw new AgentGatewayException($"{card.Endpoint}: SendMessage was refused ({(int)response.StatusCode})");
-
-        var bytes = await ReadLimitedAsync(response.Content, MaxReplyBytes, card.Endpoint, cancellationToken).ConfigureAwait(false);
-        JsonNode? reply;
-        try
-        {
-            reply = JsonNode.Parse(bytes);
-        }
-        catch (JsonException)
-        {
-            throw new AgentGatewayException($"{card.Endpoint}: the answer to SendMessage is not JSON");
-        }
-
-        if (reply?["error"] is JsonObject error)
-            throw new AgentGatewayException($"{card.Endpoint}: SendMessage failed: {(string?)error["message"] ?? "no message"} ({error["code"]?.ToJsonString() ?? "no code"})");
-
-        var result = reply?["result"];
+        var result = await CallAsync(card, RequestBody(message), "SendMessage", bearerKey, cancellationToken).ConfigureAwait(false);
         if (result?["task"] is JsonObject task)
-            return new AgentSendResult((string?)task["id"], (string?)task["status"]?["state"], null);
+            return TaskResult(task);
         if (result?["message"] is JsonObject direct)
         {
             var text = string.Join("\n", (direct["parts"] as JsonArray)?.OfType<JsonObject>().Select(part => (string?)part["text"]).OfType<string>() ?? []);
@@ -97,6 +71,86 @@ public sealed class A2AAgentGateway(HttpClient http) : IAgentGateway
         }
 
         throw new AgentGatewayException($"{card.Endpoint}: the answer to SendMessage holds neither a task nor a message");
+    }
+
+    public Task<AgentSendResult> GetTaskAsync(AgentCard card, string taskId, string? bearerKey, CancellationToken cancellationToken = default) =>
+        TaskCallAsync(card, "GetTask", taskId, bearerKey, cancellationToken);
+
+    public Task<AgentSendResult> CancelTaskAsync(AgentCard card, string taskId, string? bearerKey, CancellationToken cancellationToken = default) =>
+        TaskCallAsync(card, "CancelTask", taskId, bearerKey, cancellationToken);
+
+    /// <summary>The JSON-RPC request for a call on one task: <c>GetTask</c> or <c>CancelTask</c>, with the task's id.</summary>
+    public static JsonObject TaskRequestBody(string method, string taskId) => new()
+    {
+        ["jsonrpc"] = "2.0",
+        ["id"] = $"{method}:{taskId}",
+        ["method"] = method,
+        ["params"] = new JsonObject { ["id"] = taskId },
+    };
+
+    private async Task<AgentSendResult> TaskCallAsync(AgentCard card, string method, string taskId, string? bearerKey, CancellationToken cancellationToken)
+    {
+        ArgumentNullException.ThrowIfNull(card);
+        ArgumentException.ThrowIfNullOrEmpty(taskId);
+        var result = await CallAsync(card, TaskRequestBody(method, taskId), method, bearerKey, cancellationToken).ConfigureAwait(false);
+
+        // The specification gives no example answer for these calls, so the task is read where it is: the result itself, or under "task".
+        var task = result?["task"] as JsonObject ?? result as JsonObject;
+        if (task?["status"] is null)
+            throw new AgentGatewayException($"{card.Endpoint}: the answer to {method} holds no task");
+        return TaskResult(task);
+    }
+
+    private static AgentSendResult TaskResult(JsonObject task) => new((string?)task["id"], (string?)task["status"]?["state"], null);
+
+    /// <summary>
+    /// Sends one JSON-RPC request and returns its result. A refusal, a JSON-RPC error or an unusable answer is definite; a lost
+    /// connection or a timeout is not, because the request may have reached the agent.
+    /// </summary>
+    private async Task<JsonNode?> CallAsync(AgentCard card, JsonObject body, string method, string? bearerKey, CancellationToken cancellationToken)
+    {
+        using var request = new HttpRequestMessage(HttpMethod.Post, card.Endpoint)
+        {
+            Content = new StringContent(body.ToJsonString(), Encoding.UTF8, "application/json"),
+        };
+        request.Headers.Add(VersionHeader, ProtocolVersion);
+        if (!string.IsNullOrEmpty(bearerKey))
+            request.Headers.Authorization = new AuthenticationHeaderValue("Bearer", bearerKey);
+
+        HttpResponseMessage response;
+        try
+        {
+            response = await http.SendAsync(request, HttpCompletionOption.ResponseHeadersRead, cancellationToken).ConfigureAwait(false);
+        }
+        catch (HttpRequestException)
+        {
+            throw new AgentGatewayException($"{card.Endpoint}: {method} could not reach the agent", definite: false);
+        }
+        catch (TaskCanceledException) when (!cancellationToken.IsCancellationRequested)
+        {
+            throw new AgentGatewayException($"{card.Endpoint}: {method} got no answer in time", definite: false);
+        }
+
+        using (response)
+        {
+            if (!response.IsSuccessStatusCode)
+                throw new AgentGatewayException($"{card.Endpoint}: {method} was refused ({(int)response.StatusCode})");
+
+            var bytes = await ReadLimitedAsync(response.Content, MaxReplyBytes, card.Endpoint, cancellationToken).ConfigureAwait(false);
+            JsonNode? reply;
+            try
+            {
+                reply = JsonNode.Parse(bytes);
+            }
+            catch (JsonException)
+            {
+                throw new AgentGatewayException($"{card.Endpoint}: the answer to {method} is not JSON");
+            }
+
+            if (reply?["error"] is JsonObject error)
+                throw new AgentGatewayException($"{card.Endpoint}: {method} failed: {(string?)error["message"] ?? "no message"} ({error["code"]?.ToJsonString() ?? "no code"})");
+            return reply?["result"];
+        }
     }
 
     /// <summary>

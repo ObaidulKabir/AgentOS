@@ -29,6 +29,16 @@ public interface IExecutionStore
 /// The port a timer service finds due timers through (ADR-0017). It only reads: a timer fires by an admitted
 /// <see cref="CommandTypes.FireTimer"/>, which checks it again.
 /// </summary>
+/// <summary>Finds the executions whose external delegations the host still has to send or follow (ADR-0055).</summary>
+public interface IExternalDelegationStore
+{
+    /// <summary>
+    /// Running executions of one application in one tenant with an external delegation that is Requested, Sending or Running,
+    /// at most <paramref name="limit"/> of them.
+    /// </summary>
+    Task<IReadOnlyList<ExecutionId>> ExecutionsWithExternalWorkAsync(TenantId tenant, string applicationName, int limit, CancellationToken cancellationToken = default);
+}
+
 public interface ITimerStore
 {
     /// <summary>
@@ -186,6 +196,16 @@ public sealed record DelegateExternalCommit(
     IdempotencyRecord Idempotency,
     PendingEvent Event,
     long ExpectedRevision,
+    ExternalDelegation Delegation) : CommitRequest(Tenant, ExecutionId, Idempotency, Event);
+
+/// <summary>Replaces the external delegation at <paramref name="Index"/> with <paramref name="Delegation"/>, its next state (ADR-0055).</summary>
+public sealed record RecordExternalDelegationCommit(
+    TenantId Tenant,
+    ExecutionId ExecutionId,
+    IdempotencyRecord Idempotency,
+    PendingEvent Event,
+    long ExpectedRevision,
+    int Index,
     ExternalDelegation Delegation) : CommitRequest(Tenant, ExecutionId, Idempotency, Event);
 
 /// <summary>Records an acceptance (ADR-0051, rule 5): the proposed link takes effect and the open step passes to the delegatee.</summary>

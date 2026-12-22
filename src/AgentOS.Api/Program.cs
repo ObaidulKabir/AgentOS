@@ -1,5 +1,6 @@
 using AgentOS.Abstractions;
 using AgentOS.Api;
+using AgentOS.Gateways.Agents;
 using AgentOS.Gateways.Inference;
 using System.Net;
 using AgentOS.Kernel.Access;
@@ -95,6 +96,8 @@ foreach (var proxy in (Environment.GetEnvironmentVariable("AGENTOS_TRUSTED_PROXI
 var hostTenant = new TenantId(Environment.GetEnvironmentVariable("AGENTOS_TENANT") is { Length: > 0 } named ? named : ExecutionApi.LocalTenant.Value);
 
 HostedApplication? application = null;
+ExternalAgentDirectory? externalAgents = null;
+A2AAgentGateway? agentGateway = null;
 AdmissionCatalog catalog;
 var appPath = Environment.GetEnvironmentVariable("AGENTOS_APP");
 if (string.IsNullOrWhiteSpace(appPath))
@@ -223,6 +226,26 @@ else
     foreach (var warning in deployment.Warnings)
         Console.Error.WriteLine($"warning: {warning}");
     catalog = deployment.Catalog.WithAccess(registry);
+
+    // AGENTOS_AGENTS_FILE names the external agents this deployment may hand work to (ADR-0055). Each card is read now; one that
+    // cannot be read, or that lacks its declared skill, stops the host, naming the agent.
+    if (Environment.GetEnvironmentVariable("AGENTOS_AGENTS_FILE") is { Length: > 0 } agentsPath)
+    {
+        agentGateway = new A2AAgentGateway(new HttpClient { Timeout = TimeSpan.FromSeconds(30) });
+        try
+        {
+            externalAgents = await ExternalAgentDirectory.LoadAsync(await File.ReadAllTextAsync(agentsPath), agentGateway);
+        }
+        catch (Exception ex) when (ex is ExternalAgentsFileException or IOException or UnauthorizedAccessException)
+        {
+            Console.Error.WriteLine($"AGENTOS_AGENTS_FILE {agentsPath}: {ex.Message}");
+            return 1;
+        }
+
+        catalog = catalog.WithExternalAgents(externalAgents.Declared);
+        Console.Error.WriteLine($"external agents: {string.Join(", ", externalAgents.Declared.Select(agent => agent.Name))}");
+    }
+
     application = new HostedApplication(
         deployment, gateway, offering ?? "",
         Selection: offerings is null ? null : new ModelSelection(offerings, deployment.Models!),
@@ -236,7 +259,14 @@ try
     Func<CancellationToken, Task<bool>>? readinessCheck = store is PostgresExecutionStore postgres
         ? cancellation => postgres.IsReachableAsync(TimeSpan.FromSeconds(2), cancellation)
         : null;
-    app = ExecutionApi.Create(store, pipeline, access, args, application: application, trustedProxies: proxies, readinessCheck: readinessCheck);
+    var follower = application is not null && externalAgents is not null && agentGateway is not null && store is IExternalDelegationStore delegationStore
+        ? new ExternalDelegationFollower(
+            pipeline, delegationStore, agentGateway, externalAgents,
+            application.Deployment.PlanWith(application.PinnedOfferingId, application.ReserveUsd),
+            application.Deployment.Tenant, application.Deployment.ApplicationName, application.Deployment.Host)
+        : null;
+    app = ExecutionApi.Create(
+        store, pipeline, access, args, application: application, trustedProxies: proxies, readinessCheck: readinessCheck, externalDelegations: follower);
 }
 catch (InvalidOperationException ex)
 {

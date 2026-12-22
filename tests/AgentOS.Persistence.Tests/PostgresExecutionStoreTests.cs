@@ -1027,6 +1027,84 @@ public class PostgresExecutionStoreTests : IAsyncLifetime
         Assert.True(handed.Accepted, handed.Message);
     }
 
+    [Fact]
+    public async Task AnExternalDelegationsTaskAndStateSurviveReopeningAndOnlyUnendedOnesAreOpenWork()
+    {
+        var following = new ExecutionId("exec-following");
+        var held = new ExecutionId("exec-held");
+        using (var store = new PostgresExecutionStore(ConnectionString))
+        {
+            Assert.True((await HandedToExternalAgent(store, following)).Accepted);
+            Assert.True((await HandedToExternalAgent(store, held)).Accepted);
+            var running = await RecordProgress(store, following, "running", "Running", "task-1", "TASK_STATE_WORKING");
+            Assert.True(running.Accepted, running.Message);
+            var holding = await RecordProgress(store, held, "held", "Held", reason: "No answer came to the message.");
+            Assert.True(holding.Accepted, holding.Message);
+        }
+
+        using var reopened = new PostgresExecutionStore(ConnectionString);
+        var state = (await reopened.FindExecutionAsync(following))!;
+        Assert.Equal(
+            new ExternalDelegation("compose", "Writer", "Translator", "translate", ExternalCardHash, 0.40m, ExternalDelegationStatus.Running, "task-1", "TASK_STATE_WORKING"),
+            Assert.Single(state.ExternalDelegations!));
+        var kept = Assert.Single((await reopened.FindExecutionAsync(held))!.ExternalDelegations!);
+        Assert.Equal((ExternalDelegationStatus.Held, "No answer came to the message."), (kept.Status, kept.Reason));
+        Assert.Equal([following], await reopened.ExecutionsWithExternalWorkAsync(Acme, "summarize", 10));
+
+        var swapped = await RecordProgress(reopened, following, "swap", "Running", "task-2", "TASK_STATE_WORKING");
+        Assert.Equal("task-id-changed", swapped.Rule);
+        var completed = await RecordProgress(reopened, following, "end", "Completed", taskState: "TASK_STATE_COMPLETED");
+        Assert.True(completed.Accepted, completed.Message);
+        Assert.Equal("task-1", Assert.Single(completed.State!.ExternalDelegations!).TaskId);
+        Assert.Empty(await reopened.ExecutionsWithExternalWorkAsync(Acme, "summarize", 10));
+        Assert.Equal(0.40m, (await reopened.FindExecutionAsync(following))!.MoneyCommitted());
+    }
+
+    [Fact]
+    public async Task OpeningADatabaseFromBeforeExternalDelegationProgressAddsItsColumns()
+    {
+        var execution = new ExecutionId("exec-before-0027");
+        using (var store = new PostgresExecutionStore(ConnectionString))
+        {
+            Assert.True((await HandedToExternalAgent(store, execution)).Accepted);
+        }
+
+        await using (var dataSource = Npgsql.NpgsqlDataSource.Create(ConnectionString))
+        await using (var undo = dataSource.CreateCommand("""
+            alter table kernel.external_delegation drop column task_id, drop column task_state, drop column reason;
+            alter table kernel.external_delegation drop constraint external_delegation_status_check;
+            alter table kernel.external_delegation add constraint external_delegation_status_check check (status in ('Requested'));
+            """))
+        {
+            await undo.ExecuteNonQueryAsync();
+        }
+
+        using var upgraded = await PostgresExecutionStore.OpenAsync(ConnectionString);
+
+        Assert.Null(Assert.Single((await upgraded.FindExecutionAsync(execution))!.ExternalDelegations!).TaskId);
+        var running = await RecordProgress(upgraded, execution, "running", "Running", "task-1", "TASK_STATE_SUBMITTED");
+        Assert.True(running.Accepted, running.Message);
+        Assert.Equal("task-1", Assert.Single((await upgraded.FindExecutionAsync(execution))!.ExternalDelegations!).TaskId);
+    }
+
+    /// <summary>The host records Sending, when the delegation is still Requested, and then the given progress.</summary>
+    private static async Task<AdmissionResult> RecordProgress(
+        PostgresExecutionStore store, ExecutionId execution, string key, string status, string? taskId = null, string? taskState = null, string? reason = null)
+    {
+        var pipeline = ExternalPipeline(store);
+        var state = (await store.FindExecutionAsync(execution))!;
+        if (state.ExternalDelegations![0].Status == ExternalDelegationStatus.Requested)
+        {
+            var sending = await pipeline.SubmitAsync(ExternalCommand(execution, "sending", state.Revision, CommandTypes.RecordExternalDelegation, Operator,
+                new RecordExternalDelegationPayload("compose", "Sending")));
+            Assert.True(sending.Accepted, sending.Message);
+            state = sending.State!;
+        }
+
+        return await pipeline.SubmitAsync(ExternalCommand(execution, key, state.Revision, CommandTypes.RecordExternalDelegation, Operator,
+            new RecordExternalDelegationPayload("compose", status, taskId, taskState, reason)));
+    }
+
     private static readonly Principal ExternalWriter = new(new PrincipalId("Writer"), CommandOrigin.Agent);
     private static readonly string ExternalCardHash = "sha256:" + new string('c', 64);
 

@@ -123,10 +123,20 @@ public enum DelegationStatus
 /// </summary>
 public sealed record DelegationLink(string WorkItemName, string From, string To, int Depth, DelegationStatus Status, IReadOnlyList<ArtifactReference> Handoff);
 
-/// <summary>How far an external delegation has come (ADR-0055). The first slice records only the request.</summary>
+/// <summary>
+/// How far an external delegation has come (ADR-0055). Requested: admitted, not sent. Sending: the host is about to send it, so
+/// whether the agent received it is unknown until a task id is recorded. Running: the agent's task is known and followed.
+/// Completed and Failed end it. Held: the outcome is unknown (the reply to the first message was lost), so a person decides;
+/// its reservation is kept and the work item gets no second delegation meanwhile.
+/// </summary>
 public enum ExternalDelegationStatus
 {
     Requested,
+    Sending,
+    Running,
+    Completed,
+    Failed,
+    Held,
 }
 
 /// <summary>
@@ -134,7 +144,12 @@ public enum ExternalDelegationStatus
 /// against, and the price reserved from the money budget.
 /// </summary>
 public sealed record ExternalDelegation(
-    string WorkItemName, string From, string Agent, string Skill, string CardHash, decimal ReservedUsd, ExternalDelegationStatus Status);
+    string WorkItemName, string From, string Agent, string Skill, string CardHash, decimal ReservedUsd, ExternalDelegationStatus Status,
+    string? TaskId = null, string? TaskState = null, string? Reason = null)
+{
+    /// <summary>Whether it still holds its work item: not Completed or Failed. A held delegation waits for a person.</summary>
+    public bool IsOpen => Status is not (ExternalDelegationStatus.Completed or ExternalDelegationStatus.Failed);
+}
 
 public enum TimerStatus
 {
@@ -176,7 +191,22 @@ public sealed record ExecutionState(
 {
     /// <summary>The open external delegation of a work item, or null (ADR-0055).</summary>
     public ExternalDelegation? OpenExternalDelegationOf(string workItemName) =>
-        (ExternalDelegations ?? []).FirstOrDefault(delegation => delegation.WorkItemName == workItemName && delegation.Status == ExternalDelegationStatus.Requested);
+        (ExternalDelegations ?? []).FirstOrDefault(delegation => delegation.WorkItemName == workItemName && delegation.IsOpen);
+
+    /// <summary>The position of a work item's open external delegation in <see cref="ExternalDelegations"/>, or -1.</summary>
+    public int OpenExternalDelegationIndex(string workItemName)
+    {
+        var delegations = ExternalDelegations ?? [];
+        for (var i = 0; i < delegations.Count; i++)
+        {
+            if (delegations[i].WorkItemName == workItemName && delegations[i].IsOpen)
+            {
+                return i;
+            }
+        }
+
+        return -1;
+    }
 
     /// <summary>The timer with this name, or null when none was set.</summary>
     public DurableTimer? TimerNamed(string name) => Timers?.FirstOrDefault(timer => timer.Name == name);
