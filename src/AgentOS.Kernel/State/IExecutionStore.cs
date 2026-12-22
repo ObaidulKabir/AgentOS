@@ -179,6 +179,15 @@ public sealed record DelegateCommit(
     long ExpectedRevision,
     DelegationLink Link) : CommitRequest(Tenant, ExecutionId, Idempotency, Event);
 
+/// <summary>Records an admitted hand-over to an external agent and its reservation, before anything is sent (ADR-0055).</summary>
+public sealed record DelegateExternalCommit(
+    TenantId Tenant,
+    ExecutionId ExecutionId,
+    IdempotencyRecord Idempotency,
+    PendingEvent Event,
+    long ExpectedRevision,
+    ExternalDelegation Delegation) : CommitRequest(Tenant, ExecutionId, Idempotency, Event);
+
 /// <summary>Records an acceptance (ADR-0051, rule 5): the proposed link takes effect and the open step passes to the delegatee.</summary>
 public sealed record AcceptDelegationCommit(
     TenantId Tenant,

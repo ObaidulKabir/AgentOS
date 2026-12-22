@@ -1,0 +1,73 @@
+using System.Text.Json;
+
+namespace AgentOS.Gateways.Agents;
+
+/// <summary>An agents file that cannot be used (ADR-0055, point 2). The message names the entry and the reason.</summary>
+public sealed class ExternalAgentsFileException(string message) : Exception(message);
+
+/// <summary>
+/// One external agent the operator names (ADR-0055, point 2): its name, the address of its Agent Card, the one skill it may be
+/// used for, the price reserved for each task in USD, and the name of the environment variable that holds its key. The file
+/// never holds the key itself.
+/// </summary>
+public sealed record ExternalAgentEntry(string Name, Uri CardUrl, string Skill, decimal PricePerTaskUsd, string? KeyVariable);
+
+/// <summary>
+/// Reads an agents file: <c>{"agents": [{"name", "card", "skill", "pricePerTaskUsd", "keyVariable"}]}</c>. Every external
+/// agent AgentOS may reach is named here; none is discovered at run time.
+/// </summary>
+public static class ExternalAgentsFile
+{
+    private static readonly JsonSerializerOptions Json = new(JsonSerializerDefaults.Web) { AllowTrailingCommas = false };
+
+    public static IReadOnlyList<ExternalAgentEntry> Parse(string json)
+    {
+        ArgumentNullException.ThrowIfNull(json);
+        FileShape? file;
+        try
+        {
+            file = JsonSerializer.Deserialize<FileShape>(json, Json);
+        }
+        catch (JsonException ex)
+        {
+            throw new ExternalAgentsFileException($"it is not valid JSON: {ex.Message}");
+        }
+
+        if (file?.Agents is not { Count: > 0 } agents)
+        {
+            throw new ExternalAgentsFileException("it names no agents under \"agents\"");
+        }
+
+        var entries = new List<ExternalAgentEntry>();
+        var names = new HashSet<string>(StringComparer.Ordinal);
+        for (var i = 0; i < agents.Count; i++)
+        {
+            var agent = agents[i];
+            var at = $"agents[{i}]";
+            if (string.IsNullOrWhiteSpace(agent.Name))
+                throw new ExternalAgentsFileException($"{at} has no \"name\"");
+            if (!names.Add(agent.Name))
+                throw new ExternalAgentsFileException($"{at} repeats the name '{agent.Name}'");
+            if (!Uri.TryCreate(agent.Card, UriKind.Absolute, out var card) || !IsAllowedAddress(card))
+                throw new ExternalAgentsFileException($"agent '{agent.Name}': \"card\" must be an https address, or http on this machine only");
+            if (string.IsNullOrWhiteSpace(agent.Skill))
+                throw new ExternalAgentsFileException($"agent '{agent.Name}' has no \"skill\"");
+            if (agent.PricePerTaskUsd is not { } price || price <= 0m)
+                throw new ExternalAgentsFileException($"agent '{agent.Name}': \"pricePerTaskUsd\" must be a price above 0");
+            if (agent.KeyVariable is { } variable && (variable.Length == 0 || variable.Any(c => !(char.IsAsciiLetterOrDigit(c) || c == '_'))))
+                throw new ExternalAgentsFileException($"agent '{agent.Name}': \"keyVariable\" names an environment variable, of letters, digits and '_'");
+
+            entries.Add(new ExternalAgentEntry(agent.Name, card, agent.Skill, price, agent.KeyVariable));
+        }
+
+        return entries;
+    }
+
+    /// <summary>Only https is called, or http on this machine (ADR-0055, point 2).</summary>
+    public static bool IsAllowedAddress(Uri address) =>
+        address.IsAbsoluteUri && (address.Scheme == Uri.UriSchemeHttps || (address.Scheme == Uri.UriSchemeHttp && address.IsLoopback));
+
+    private sealed record FileShape(List<AgentShape>? Agents);
+
+    private sealed record AgentShape(string? Name, string? Card, string? Skill, decimal? PricePerTaskUsd, string? KeyVariable);
+}

@@ -141,7 +141,7 @@ public sealed class AdmissionPipeline
                     AutonomyDecision.RequireApproval => ("require-approval", "This action requires approval, which is not routed yet."),
                     _ => ("default-deny", "The agent has no allow rule for this action."),
                 };
-                if (command.Payload is DelegatePayload or AcceptDelegationPayload)
+                if (command.Payload is DelegatePayload or AcceptDelegationPayload or DelegateExternalPayload)
                 {
                     rule = "delegate-denied";
                 }
@@ -268,6 +268,27 @@ public sealed class AdmissionPipeline
                     trace.Add(new StageTrace(AdmissionStage.Budget, "money-reserved", StageOutcome.Passed));
                     break;
             }
+        }
+        else if (command.Type == CommandTypes.DelegateExternal && _catalog.HasMoneyLimit)
+        {
+            // The declared price is the task's worst case: A2A reports no cost, so it is all the budget can hold (ADR-0055, point 1).
+            var external = (DelegateExternalPayload)command.Payload;
+            var price = _catalog.ExternalAgent(external.Agent)!.PricePerTaskUsd;
+            if (_catalog.ReserveMoney(visible?.MoneyCommitted() ?? 0m, price) != ModelCallBudgetDecision.Reserve)
+            {
+                return await RejectAsync(
+                    epoch,
+                    command,
+                    AdmissionStage.Budget,
+                    "money-exhausted",
+                    "budget",
+                    $"The delegation's price of {price} USD would exceed the money budget.",
+                    trace,
+                    appendToExecution: true,
+                    cancellationToken).ConfigureAwait(false);
+            }
+
+            trace.Add(new StageTrace(AdmissionStage.Budget, "money-reserved", StageOutcome.Passed));
         }
         else if (command.Type == CommandTypes.CompleteModelCall && _catalog.HasMoneyLimit)
         {
@@ -478,6 +499,7 @@ public sealed class AdmissionPipeline
                     visible!.DelegationsOf(delegation.WorkItemName).Count + 1,
                     DelegationStatus.Proposed,
                     delegation.Handoff ?? [])),
+            DelegateExternalPayload external => DelegateExternalCommitFor(command, record, external),
             AcceptDelegationPayload acceptance => new AcceptDelegationCommit(
                 command.Tenant,
                 command.ExecutionId,
@@ -844,6 +866,20 @@ public sealed class AdmissionPipeline
                 return TryCheckDelegationShape(delegation, out problem);
             case CommandTypes.AcceptDelegation when command.Payload is AcceptDelegationPayload acceptance:
                 return CheckText(acceptance.WorkItemName, "work-item-name", "Work item name", MaxNameLength, out problem);
+            case CommandTypes.DelegateExternal when command.Payload is DelegateExternalPayload external:
+                if (!CheckText(external.WorkItemName, "work-item-name", "Work item name", MaxNameLength, out problem)
+                    || !CheckText(external.Agent, "external-agent", "External agent", MaxNameLength, out problem))
+                {
+                    return false;
+                }
+
+                if (!IsSha256(external.ObservedCardHash))
+                {
+                    problem = new CheckProblem("card-hash", "The observed Agent Card hash is 'sha256:' and 64 lowercase hex digits.");
+                    return false;
+                }
+
+                return true;
             case CommandTypes.ProposeSplit when command.Payload is ProposeSplitPayload proposal:
                 return CheckText(proposal.ParentWorkItem, "work-item-name", "Parent work item", MaxNameLength, out problem)
                     && TryCheckSplitShape(proposal, out problem);
@@ -1040,6 +1076,7 @@ public sealed class AdmissionPipeline
             case CommandTypes.ProposeSplit:
             case CommandTypes.Delegate:
             case CommandTypes.AcceptDelegation:
+            case CommandTypes.DelegateExternal:
             case CommandTypes.RecordToolAnswer:
                 problem = new CheckProblem("payload-type-mismatch", "Payload does not match the command type.");
                 return false;
@@ -1791,6 +1828,11 @@ public sealed class AdmissionPipeline
             return TryCheckAcceptance(command, visible, acceptance, out problem);
         }
 
+        if (command.Payload is DelegateExternalPayload external)
+        {
+            return TryCheckExternalDelegation(command, visible, external, out problem);
+        }
+
         if (command.Payload is ProposeSplitPayload proposedSplit)
         {
             return TryCheckSplit(command, visible, proposedSplit, out problem);
@@ -1987,6 +2029,27 @@ public sealed class AdmissionPipeline
         string message) =>
         new(command.Tenant, command.IdempotencyKey, accepted, stage, rule, rejectionCode, message, command.ExecutionId);
 
+    private DelegateExternalCommit DelegateExternalCommitFor(CommandEnvelope command, IdempotencyRecord record, DelegateExternalPayload external)
+    {
+        var declared = _catalog.ExternalAgent(external.Agent)!;
+        return new DelegateExternalCommit(
+            command.Tenant,
+            command.ExecutionId,
+            record,
+            EventFor(command, EventTypes.ExternalDelegationRequested, JsonSerializer.Serialize(new
+            {
+                workItem = external.WorkItemName,
+                agent = declared.Name,
+                skill = declared.Skill,
+                cardHash = declared.CardHash,
+                reservedUsd = declared.PricePerTaskUsd,
+            })),
+            command.ExpectedRevision ?? throw new InvalidOperationException("State stage requires a revision."),
+            new ExternalDelegation(
+                external.WorkItemName, command.Issuer!.Id.Value, declared.Name, declared.Skill, declared.CardHash, declared.PricePerTaskUsd,
+                ExternalDelegationStatus.Requested));
+    }
+
     /// <summary>The started event: the application, its input and, when the host runs a checked package, that package (ADR-0045).</summary>
     private static string StartedEvent(StartExecutionPayload start) =>
         start.Package is { } package
@@ -2044,6 +2107,7 @@ public sealed class AdmissionPipeline
         CommandTypes.ProposeSplit => AdmissionActions.WorkSplit,
         CommandTypes.Delegate => AdmissionActions.Delegate,
         CommandTypes.AcceptDelegation => AdmissionActions.Delegate,
+        CommandTypes.DelegateExternal => AdmissionActions.Delegate,
         CommandTypes.RecordToolAnswer => AdmissionActions.RecordStep,
         CommandTypes.SetTimer => AdmissionActions.SetTimer,
         CommandTypes.CancelTimer => AdmissionActions.SetTimer,
@@ -2125,6 +2189,58 @@ public sealed class AdmissionPipeline
 
         return true;
     }
+
+    /// <summary>
+    /// State rules for a hand-over to an external agent (ADR-0055, point 1): the execution runs, the work item is open and held by
+    /// the issuer, no other external delegation of it is open, the agent is declared, and its Agent Card is the one deployed.
+    /// </summary>
+    private bool TryCheckExternalDelegation(CommandEnvelope command, ExecutionState? visible, DelegateExternalPayload external, out CheckProblem problem)
+    {
+        if (!TryCheckRunning(command, visible, out problem))
+        {
+            return false;
+        }
+
+        var step = visible!.Steps.FirstOrDefault(journal => journal.WorkItemName == external.WorkItemName);
+        if (step is null || step.Outcome is not null)
+        {
+            problem = new CheckProblem("delegate-not-open", "A delegation needs an open work item.");
+            return false;
+        }
+
+        if (step.Agent is null || step.Agent != command.Issuer!.Id.Value)
+        {
+            problem = new CheckProblem("delegate-not-assignee", "Only the agent working on a work item may delegate it.");
+            return false;
+        }
+
+        if (visible.OpenExternalDelegationOf(external.WorkItemName) is not null)
+        {
+            problem = new CheckProblem("external-delegation-open", "This work item already has an open external delegation.");
+            return false;
+        }
+
+        if (_catalog.ExternalAgent(external.Agent) is not { } declared)
+        {
+            problem = new CheckProblem("external-agent-unknown", $"No external agent named '{external.Agent}' is declared in this deployment's agents file.");
+            return false;
+        }
+
+        if (!string.Equals(declared.CardHash, external.ObservedCardHash, StringComparison.Ordinal))
+        {
+            problem = new CheckProblem(
+                "agent-card-changed",
+                $"The Agent Card of '{declared.Name}' has changed since the deployment recorded it: recorded {declared.CardHash}, now {external.ObservedCardHash}. Deploy the application again to accept the new card.");
+            return false;
+        }
+
+        return true;
+    }
+
+    private static bool IsSha256(string? value) =>
+        value is { Length: 71 }
+        && value.StartsWith("sha256:", StringComparison.Ordinal)
+        && value.AsSpan(7).IndexOfAnyExcept("0123456789abcdef") < 0;
 
     /// <summary>State rules for an acceptance (ADR-0051, rule 5): the work item has a proposal awaiting acceptance, and the sender is the agent it names.</summary>
     private static bool TryCheckAcceptance(CommandEnvelope command, ExecutionState? visible, AcceptDelegationPayload acceptance, out CheckProblem problem)

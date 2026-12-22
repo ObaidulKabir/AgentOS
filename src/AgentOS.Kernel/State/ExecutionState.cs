@@ -123,6 +123,19 @@ public enum DelegationStatus
 /// </summary>
 public sealed record DelegationLink(string WorkItemName, string From, string To, int Depth, DelegationStatus Status, IReadOnlyList<ArtifactReference> Handoff);
 
+/// <summary>How far an external delegation has come (ADR-0055). The first slice records only the request.</summary>
+public enum ExternalDelegationStatus
+{
+    Requested,
+}
+
+/// <summary>
+/// One hand-over of a work item to an external agent (ADR-0055): the agent and skill, the Agent Card hash it was admitted
+/// against, and the price reserved from the money budget.
+/// </summary>
+public sealed record ExternalDelegation(
+    string WorkItemName, string From, string Agent, string Skill, string CardHash, decimal ReservedUsd, ExternalDelegationStatus Status);
+
 public enum TimerStatus
 {
     Set,
@@ -158,8 +171,13 @@ public sealed record ExecutionState(
     IReadOnlyList<GateVerdict>? GateVerdicts = null,
     IReadOnlyList<DurableTimer>? Timers = null,
     IReadOnlyList<DelegationLink>? Delegations = null,
-    PackageRef? Package = null)
+    PackageRef? Package = null,
+    IReadOnlyList<ExternalDelegation>? ExternalDelegations = null)
 {
+    /// <summary>The open external delegation of a work item, or null (ADR-0055).</summary>
+    public ExternalDelegation? OpenExternalDelegationOf(string workItemName) =>
+        (ExternalDelegations ?? []).FirstOrDefault(delegation => delegation.WorkItemName == workItemName && delegation.Status == ExternalDelegationStatus.Requested);
+
     /// <summary>The timer with this name, or null when none was set.</summary>
     public DurableTimer? TimerNamed(string name) => Timers?.FirstOrDefault(timer => timer.Name == name);
 
@@ -243,7 +261,7 @@ public sealed record ExecutionState(
             }
 
             return call.ReservedUsd ?? 0m;
-        });
+        }) + (ExternalDelegations ?? []).Sum(delegation => delegation.ReservedUsd);
     }
 
     /// <summary>

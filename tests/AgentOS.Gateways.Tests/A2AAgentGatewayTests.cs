@@ -1,0 +1,197 @@
+using System.Net;
+using System.Security.Cryptography;
+using System.Text;
+using System.Text.Json.Nodes;
+using AgentOS.Gateways.Agents;
+
+namespace AgentOS.Gateways.Tests;
+
+/// <summary>The A2A agent gateway and the agents file, against a fake A2A agent (ADR-0055; AC-5, AC-9).</summary>
+public class A2AAgentGatewayTests
+{
+    private static readonly Uri CardUrl = new("https://translator.example/.well-known/agent-card.json");
+    private const string Key = "test-key-not-a-secret";
+
+    private const string Card = """
+        {"name":"Translator","description":"Translates text","version":"1.0.0",
+         "supportedInterfaces":[{"url":"https://translator.example/a2a","protocolBinding":"JSONRPC","protocolVersion":"1.0"}],
+         "capabilities":{},"defaultInputModes":["text/plain"],"defaultOutputModes":["text/plain"],
+         "skills":[{"id":"translate","name":"Translate","description":"Translates text","tags":["language"]}]}
+        """;
+
+    [Fact]
+    public async Task TheCardIsReadWithItsHashEndpointAndSkills()
+    {
+        var agent = new FakeAgent(Card);
+
+        var card = await new A2AAgentGateway(agent.Client).ReadCardAsync(CardUrl);
+
+        Assert.Equal("sha256:" + Convert.ToHexStringLower(SHA256.HashData(Encoding.UTF8.GetBytes(Card))), card.Hash);
+        Assert.Equal(new Uri("https://translator.example/a2a"), card.Endpoint);
+        Assert.Equal(["translate"], card.SkillIds);
+    }
+
+    [Fact]
+    public async Task AnyChangeToTheCardChangesItsHash()
+    {
+        var before = await new A2AAgentGateway(new FakeAgent(Card).Client).ReadCardAsync(CardUrl);
+        var after = await new A2AAgentGateway(new FakeAgent(Card.Replace("1.0.0", "1.0.1", StringComparison.Ordinal)).Client).ReadCardAsync(CardUrl);
+
+        Assert.NotEqual(before.Hash, after.Hash);
+    }
+
+    [Fact]
+    public async Task TheMessageHoldsOnlyTheGoalAndTheDeclaredInputsAndTheKeyTravelsOnlyInTheHeader()
+    {
+        var agent = new FakeAgent(Card);
+        var gateway = new A2AAgentGateway(agent.Client);
+        var card = await gateway.ReadCardAsync(CardUrl);
+
+        var sent = await gateway.SendMessageAsync(
+            card,
+            new AgentMessage("exec-1/compose/1", "Translate the brief into Bangla.", [new DeclaredInput("brief", "EU payments are growing.")]),
+            Key);
+
+        Assert.Equal(new AgentSendResult("task-1", "TASK_STATE_SUBMITTED", null), sent);
+        var request = agent.Requests.Last();
+        Assert.Equal(new Uri("https://translator.example/a2a"), request.Uri);
+        Assert.Equal("Bearer " + Key, request.Authorization);
+        Assert.Equal("1.0", request.Version);
+        Assert.DoesNotContain(Key, request.Body, StringComparison.Ordinal);
+
+        var body = JsonNode.Parse(request.Body)!.AsObject();
+        Assert.Equal(["jsonrpc", "id", "method", "params"], body.Select(property => property.Key));
+        Assert.Equal("SendMessage", (string?)body["method"]);
+        var message = body["params"]!["message"]!.AsObject();
+        Assert.Equal(["messageId", "role", "parts"], message.Select(property => property.Key));
+        Assert.Equal("ROLE_USER", (string?)message["role"]);
+        Assert.Equal(
+            ["Translate the brief into Bangla.", "brief: EU payments are growing."],
+            message["parts"]!.AsArray().Select(part => (string?)part!["text"]));
+    }
+
+    [Fact]
+    public async Task WithNoKeyNoAuthorizationIsSent()
+    {
+        var agent = new FakeAgent(Card);
+        var gateway = new A2AAgentGateway(agent.Client);
+        var card = await gateway.ReadCardAsync(CardUrl);
+
+        await gateway.SendMessageAsync(card, new AgentMessage("m-1", "Goal", []), null);
+
+        Assert.Null(agent.Requests.Last().Authorization);
+    }
+
+    [Fact]
+    public async Task AJsonRpcErrorIsReportedWithItsMessage()
+    {
+        var agent = new FakeAgent(Card, """{"jsonrpc":"2.0","id":"m-1","error":{"code":-32602,"message":"Invalid params"}}""");
+        var gateway = new A2AAgentGateway(agent.Client);
+        var card = await gateway.ReadCardAsync(CardUrl);
+
+        var failed = await Assert.ThrowsAsync<AgentGatewayException>(() => gateway.SendMessageAsync(card, new AgentMessage("m-1", "Goal", []), Key));
+
+        Assert.Contains("Invalid params", failed.Message, StringComparison.Ordinal);
+        Assert.DoesNotContain(Key, failed.Message, StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public async Task ADirectReplyWithNoTaskIsReturnedAsText()
+    {
+        var agent = new FakeAgent(Card, """{"jsonrpc":"2.0","id":"m-1","result":{"message":{"messageId":"r-1","role":"ROLE_AGENT","parts":[{"text":"Done."}]}}}""");
+        var gateway = new A2AAgentGateway(agent.Client);
+        var card = await gateway.ReadCardAsync(CardUrl);
+
+        var sent = await gateway.SendMessageAsync(card, new AgentMessage("m-1", "Goal", []), null);
+
+        Assert.Equal(new AgentSendResult(null, null, "Done."), sent);
+    }
+
+    [Theory]
+    [InlineData("http://translator.example/a2a")]
+    [InlineData("https://elsewhere.example/a2a")]
+    public async Task ACardWhoseEndpointLeavesItsHostOrHttpsIsRefused(string endpoint)
+    {
+        var card = Card.Replace("https://translator.example/a2a", endpoint, StringComparison.Ordinal);
+
+        await Assert.ThrowsAsync<AgentGatewayException>(() => new A2AAgentGateway(new FakeAgent(card).Client).ReadCardAsync(CardUrl));
+    }
+
+    [Fact]
+    public async Task ACardWithNoJsonRpcInterfaceIsRefused()
+    {
+        var card = Card.Replace("\"JSONRPC\"", "\"GRPC\"", StringComparison.Ordinal);
+
+        var refused = await Assert.ThrowsAsync<AgentGatewayException>(() => new A2AAgentGateway(new FakeAgent(card).Client).ReadCardAsync(CardUrl));
+
+        Assert.Contains("JSON-RPC", refused.Message, StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public async Task ACardOverPlainHttpOffThisMachineIsNotRead()
+    {
+        var agent = new FakeAgent(Card);
+
+        await Assert.ThrowsAsync<AgentGatewayException>(() => new A2AAgentGateway(agent.Client).ReadCardAsync(new Uri("http://translator.example/.well-known/agent-card.json")));
+        Assert.Empty(agent.Requests);
+    }
+
+    [Fact]
+    public void TheAgentsFileNamesEachAgentWithItsCardSkillPriceAndKeyVariable()
+    {
+        var agents = ExternalAgentsFile.Parse("""
+            {"agents":[{"name":"Translator","card":"https://translator.example/.well-known/agent-card.json",
+                        "skill":"translate","pricePerTaskUsd":0.40,"keyVariable":"TRANSLATOR_KEY"},
+                       {"name":"Local","card":"http://localhost:7070/.well-known/agent-card.json","skill":"echo","pricePerTaskUsd":0.01}]}
+            """);
+
+        Assert.Equal(
+            [
+                new ExternalAgentEntry("Translator", CardUrl, "translate", 0.40m, "TRANSLATOR_KEY"),
+                new ExternalAgentEntry("Local", new Uri("http://localhost:7070/.well-known/agent-card.json"), "echo", 0.01m, null),
+            ],
+            agents);
+    }
+
+    [Theory]
+    [InlineData("""{"agents":[]}""", "names no agents")]
+    [InlineData("""{"agents":[{"name":"A","card":"http://a.example/c","skill":"s","pricePerTaskUsd":1}]}""", "https")]
+    [InlineData("""{"agents":[{"name":"A","card":"https://a.example/c","skill":"s","pricePerTaskUsd":0}]}""", "above 0")]
+    [InlineData("""{"agents":[{"name":"A","card":"https://a.example/c","pricePerTaskUsd":1}]}""", "skill")]
+    [InlineData("""{"agents":[{"name":"A","card":"https://a.example/c","skill":"s","pricePerTaskUsd":1,"keyVariable":"MY KEY"}]}""", "environment variable")]
+    [InlineData("""{"agents":[{"name":"A","card":"https://a.example/c","skill":"s","pricePerTaskUsd":1},{"name":"A","card":"https://a.example/c","skill":"s","pricePerTaskUsd":1}]}""", "repeats")]
+    [InlineData("not json", "not valid JSON")]
+    public void AnUnusableAgentsFileIsRefusedNamingTheProblem(string json, string expected)
+    {
+        var refused = Assert.Throws<ExternalAgentsFileException>(() => ExternalAgentsFile.Parse(json));
+
+        Assert.Contains(expected, refused.Message, StringComparison.Ordinal);
+    }
+
+    private sealed record Captured(Uri Uri, string? Authorization, string? Version, string Body);
+
+    /// <summary>A fake A2A agent: it serves the card at its address and answers SendMessage with a submitted task, or a set reply.</summary>
+    private sealed class FakeAgent(string card, string? reply = null) : HttpMessageHandler
+    {
+        public List<Captured> Requests { get; } = [];
+
+        public HttpClient Client => new(this);
+
+        protected override async Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, CancellationToken cancellationToken)
+        {
+            if (request.Method == HttpMethod.Get && request.RequestUri == CardUrl)
+            {
+                return new HttpResponseMessage(HttpStatusCode.OK) { Content = new StringContent(card, Encoding.UTF8, "application/json") };
+            }
+
+            var body = request.Content is null ? "" : await request.Content.ReadAsStringAsync(cancellationToken);
+            Requests.Add(new Captured(
+                request.RequestUri!,
+                request.Headers.Authorization?.ToString(),
+                request.Headers.TryGetValues(A2AAgentGateway.VersionHeader, out var versions) ? versions.Single() : null,
+                body));
+            var answer = reply ?? """{"jsonrpc":"2.0","id":"x","result":{"task":{"id":"task-1","contextId":"ctx-1","status":{"state":"TASK_STATE_SUBMITTED"}}}}""";
+            return new HttpResponseMessage(HttpStatusCode.OK) { Content = new StringContent(answer, Encoding.UTF8, "application/json") };
+        }
+    }
+}

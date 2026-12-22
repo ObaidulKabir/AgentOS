@@ -270,6 +270,26 @@ public sealed class InMemoryExecutionStore : IExecutionStore, ITimerStore
                     _idempotency[idemKey] = delegateCommit.Idempotency;
                     return new CommitOutcome(CommitOutcomeKind.Committed, delegateCommit.Idempotency, delegated);
 
+                case DelegateExternalCommit external:
+                    if (!_executions.TryGetValue(external.ExecutionId, out var handing)
+                        || handing.Tenant != external.Tenant
+                        || handing.Revision != external.ExpectedRevision
+                        || handing.Phase != ExecutionPhase.Running
+                        || handing.OpenExternalDelegationOf(external.Delegation.WorkItemName) is not null)
+                    {
+                        return new CommitOutcome(CommitOutcomeKind.Conflict, null, null);
+                    }
+
+                    var handed = handing with
+                    {
+                        ExternalDelegations = (handing.ExternalDelegations ?? []).Append(external.Delegation).ToArray(),
+                        Revision = handing.Revision + 1,
+                    };
+                    AppendExecution(handed, external.Event, handed.Revision);
+                    _executions[handed.Id] = handed;
+                    _idempotency[idemKey] = external.Idempotency;
+                    return new CommitOutcome(CommitOutcomeKind.Committed, external.Idempotency, handed);
+
                 case AcceptDelegationCommit acceptCommit:
                     if (!_executions.TryGetValue(acceptCommit.ExecutionId, out var accepting)
                         || accepting.Tenant != acceptCommit.Tenant
