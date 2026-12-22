@@ -250,6 +250,12 @@ public enum AutonomyDecision
     DefaultDeny,
 }
 
+/// <summary>
+/// An external agent the deployment declared (ADR-0055): its name, the skill it may be used for, the price reserved for each
+/// task, and the SHA-256 of the Agent Card read at deployment.
+/// </summary>
+public sealed record DeclaredExternalAgent(string Name, string Skill, decimal PricePerTaskUsd, string CardHash);
+
 public sealed class AdmissionCatalog
 {
     private readonly HashSet<PrincipalId> _known;
@@ -262,6 +268,7 @@ public sealed class AdmissionCatalog
     private readonly decimal? _warnAt;
     private readonly HashSet<DeclaredProfile> _profiles;
     private readonly AccessRegistry? _access;
+    private readonly Dictionary<string, DeclaredExternalAgent> _externalAgents;
 
     public AdmissionCatalog(
         IEnumerable<PrincipalId> knownPrincipals,
@@ -274,7 +281,8 @@ public sealed class AdmissionCatalog
         IEnumerable<DeclaredProfile>? profiles = null,
         SplitLimits? splits = null,
         AccessRegistry? access = null,
-        IEnumerable<TokenBudgetRule>? tokens = null)
+        IEnumerable<TokenBudgetRule>? tokens = null,
+        IEnumerable<DeclaredExternalAgent>? externalAgents = null)
     {
         ArgumentNullException.ThrowIfNull(knownPrincipals);
         ArgumentNullException.ThrowIfNull(grants);
@@ -289,11 +297,21 @@ public sealed class AdmissionCatalog
         _profiles = profiles?.ToHashSet() ?? [];
         Splits = splits ?? SplitLimits.Default;
         _access = access;
+        _externalAgents = (externalAgents ?? []).ToDictionary(agent => agent.Name, StringComparer.Ordinal);
     }
 
     /// <summary>This catalog, with callers registered in <paramref name="access"/> known and granted as it says (ADR-0046).</summary>
     public AdmissionCatalog WithAccess(AccessRegistry access) =>
-        new(_known, _grants, _autonomy, _policies, _modelCalls, _money, _warnAt, _profiles, Splits, access ?? throw new ArgumentNullException(nameof(access)), _tokens);
+        new(_known, _grants, _autonomy, _policies, _modelCalls, _money, _warnAt, _profiles, Splits, access ?? throw new ArgumentNullException(nameof(access)), _tokens,
+            _externalAgents.Values);
+
+    /// <summary>This catalog, with the external agents the deployment's agents file names (ADR-0055).</summary>
+    public AdmissionCatalog WithExternalAgents(IEnumerable<DeclaredExternalAgent> agents) =>
+        new(_known, _grants, _autonomy, _policies, _modelCalls, _money, _warnAt, _profiles, Splits, _access, _tokens,
+            agents ?? throw new ArgumentNullException(nameof(agents)));
+
+    /// <summary>The declared external agent with this name, or null when the deployment names none (ADR-0055).</summary>
+    public DeclaredExternalAgent? ExternalAgent(string name) => _externalAgents.GetValueOrDefault(name);
 
     /// <summary>How large splits may grow in this deployment (ADR-0043).</summary>
     public SplitLimits Splits { get; }

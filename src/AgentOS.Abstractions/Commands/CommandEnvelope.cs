@@ -45,6 +45,7 @@ public static class CommandTypes
     public const string ProposeSplit = "ProposeSplit";
     public const string Delegate = "Delegate";
     public const string AcceptDelegation = "AcceptDelegation";
+    public const string DelegateExternal = "DelegateExternal";
     public const string RecordToolAnswer = "RecordToolAnswer";
     public const string SetTimer = "SetTimer";
     public const string CancelTimer = "CancelTimer";
@@ -77,6 +78,7 @@ public static class EventTypes
     public const string ArtifactIntegrityFailed = "Artifact.IntegrityFailed";
     public const string WorkItemSplit = "WorkItem.Split";
     public const string DelegationProposed = "Delegation.Proposed";
+    public const string ExternalDelegationRequested = "ExternalDelegation.Requested";
     public const string DelegationAccepted = "Delegation.Accepted";
     public const string ToolAnswerRecorded = "Tool.AnswerRecorded";
     public const string TimerSet = "Timer.Set";
@@ -209,6 +211,14 @@ public sealed record ProposeSplitPayload(string ParentWorkItem, IReadOnlyList<Sp
 /// <see cref="Handoff"/> names artifacts of the execution only. The chain so far is read from the journal, not sent by the caller.
 /// </summary>
 public sealed record DelegatePayload(string WorkItemName, string Delegatee, IReadOnlyList<ArtifactReference>? Handoff = null) : CommandPayload;
+
+/// <summary>
+/// An agent hands its open work item to an external agent the deployment declared (ADR-0055). Admitted under
+/// <c>coordination.delegate</c>. <see cref="ObservedCardHash"/> is the hash of the Agent Card the runtime read just before;
+/// admission refuses it when it differs from the hash recorded at deployment. The price comes from the deployment, never
+/// from the caller.
+/// </summary>
+public sealed record DelegateExternalPayload(string WorkItemName, string Agent, string ObservedCardHash) : CommandPayload;
 
 /// <summary>The named delegatee takes over a proposed delegation (ADR-0051, rule 5).</summary>
 public sealed record AcceptDelegationPayload(string WorkItemName) : CommandPayload;

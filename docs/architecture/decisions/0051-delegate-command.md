@@ -2,7 +2,7 @@
 
 | Field | Value |
 |---|---|
-| Status | Accepted (2026-12-19), except open question 2, which stays open. Being built |
+| Status | Accepted (2026-12-19). Open question 2 answered by ADR-0055 (2026-12-22). Being built |
 | Date | 2026-12-19 |
 | Affects | Domain Model §4.3 (AutonomyBoundary, "may delegate to members of the same collaboration space"), §6.4 (Delegation, LOCKED under ADR-0005), §13 (`Delegate` → `Delegation.Accepted`); Runtime §4.4 (autonomy action keys, RT-14); AOL §2 (`allow delegate`, `deny delegate`); ADR-0037 item 4 |
 | Builds on | [ADR-0005](0005-default-deny-and-non-widening-delegation.md) (default deny; non-widening; smallest limit wins), [ADR-0014](0014-durable-steps-journal-and-reconciliation.md) (durable journal), [ADR-0037](0037-autonomy-action-vocabulary-mapping.md) (`delegate` → `coordination.delegate`), [ADR-0042](0042-shared-directed-space-and-conversation.md) (collaboration space), [ADR-0043](0043-agent-proposed-work-splits.md) (the admitted-command pattern and depth from the autonomy constraint) |
@@ -48,7 +48,7 @@ The spec already fixes the main rules. A delegation transfers responsibility for
 ## Open questions for acceptance
 
 1. **Handshake (rule 5).** Accepted 2026-12-19: two commands, `Delegation.Proposed` and `Delegation.Accepted`.
-2. **External agents.** *Still open.* An A2A agent is outside the space. Does it get its own command, or does the same-space rule exempt the gateway? No recommendation was given, and the A2A ADR still assumes `coordination.delegate`. The A2A outbound work waits for this answer.
+2. **External agents.** Answered 2026-12-22 by [ADR-0055](0055-a2a-agent-gateway.md): an external agent gets its own command, `DelegateExternal`, admitted under the same `coordination.delegate` key. `Delegate` keeps its same-space rule unchanged.
 3. **Depth.** Accepted 2026-12-19: depth counts links in one chain.
 
 ## Implementation notes (build, 2026-12-19)
@@ -62,4 +62,4 @@ Where the decision text left room, the build chose as follows. The decision owne
 - **Depth.** A new link is bounded by the smallest depth among its delegator's `allow delegate depth` and each earlier delegator's in the chain.
 - **Refusal names.** Autonomy refusals of a delegation: `delegate-denied`, `delegate-too-deep`, `delegate-outside-space`, `widens-authority`. Autonomy refusal of an acceptance: `delegate-denied`. State refusals: `delegate-not-open`, `delegate-not-assignee`, `delegate-to-self`, `delegation-pending`, `handoff-not-artifact`, `delegation-not-proposed`, `accept-not-delegatee`.
 - **Storage.** Migration `0021_delegations.sql` creates `kernel.delegation`. Migrations are never renumbered once merged, so if another branch takes 0021 first, this one renumbers before it merges.
-- **Not in this change.** No agent tool issues `Delegate` yet, and the runtime does not run delegated work beyond the change of step agent. Open question 2 (external A2A agents) stays open.
+- **Not in this change.** No agent tool issues `Delegate` yet, and the runtime does not run delegated work beyond the change of step agent. Open question 2 (external A2A agents) is answered by ADR-0055.

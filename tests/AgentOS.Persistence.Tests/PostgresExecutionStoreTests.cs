@@ -982,6 +982,92 @@ public class PostgresExecutionStoreTests : IAsyncLifetime
         Assert.Equal(1L, await store.GetEpochAsync());
     }
 
+    [Fact]
+    public async Task AnExternalDelegationAndItsReservationSurviveReopening()
+    {
+        var execution = new ExecutionId("exec-external");
+        using (var store = new PostgresExecutionStore(ConnectionString))
+        {
+            var handed = await HandedToExternalAgent(store, execution);
+            Assert.True(handed.Accepted, handed.Message);
+        }
+
+        using var reopened = new PostgresExecutionStore(ConnectionString);
+        var state = (await reopened.FindExecutionAsync(execution))!;
+        Assert.Equal(
+            new ExternalDelegation("compose", "Writer", "Translator", "translate", ExternalCardHash, 0.40m, ExternalDelegationStatus.Requested),
+            Assert.Single(state.ExternalDelegations!));
+        Assert.Equal(0.40m, state.MoneyCommitted());
+
+        var again = await ExternalPipeline(reopened).SubmitAsync(ExternalCommand(execution, "again", state.Revision, CommandTypes.DelegateExternal, ExternalWriter,
+            new DelegateExternalPayload("compose", "Translator", ExternalCardHash)));
+        Assert.False(again.Accepted);
+        Assert.Equal("external-delegation-open", again.Rule);
+    }
+
+    [Fact]
+    public async Task OpeningADatabaseFromBeforeTheExternalDelegationTableAddsIt()
+    {
+        using (var store = new PostgresExecutionStore(ConnectionString))
+        {
+            Assert.True((await ExternalPipeline(store).SubmitAsync(ExternalCommand(new ExecutionId("exec-before-0026"), "start", null, CommandTypes.StartExecution,
+                Operator, new StartExecutionPayload("summarize")))).Accepted);
+        }
+
+        await using (var dataSource = Npgsql.NpgsqlDataSource.Create(ConnectionString))
+        await using (var drop = dataSource.CreateCommand("drop table kernel.external_delegation"))
+        {
+            await drop.ExecuteNonQueryAsync();
+        }
+
+        using var upgraded = await PostgresExecutionStore.OpenAsync(ConnectionString);
+
+        Assert.Empty((await upgraded.FindExecutionAsync(new ExecutionId("exec-before-0026")))!.ExternalDelegations ?? []);
+        var handed = await HandedToExternalAgent(upgraded, new ExecutionId("exec-after-0026"));
+        Assert.True(handed.Accepted, handed.Message);
+    }
+
+    private static readonly Principal ExternalWriter = new(new PrincipalId("Writer"), CommandOrigin.Agent);
+    private static readonly string ExternalCardHash = "sha256:" + new string('c', 64);
+
+    /// <summary>Starts an execution, opens "compose" for Writer, and hands it to the declared agent Translator (ADR-0055).</summary>
+    private static async Task<AdmissionResult> HandedToExternalAgent(PostgresExecutionStore store, ExecutionId execution)
+    {
+        var pipeline = ExternalPipeline(store);
+        var started = await pipeline.SubmitAsync(ExternalCommand(execution, "start", null, CommandTypes.StartExecution, Operator, new StartExecutionPayload("summarize")));
+        Assert.True(started.Accepted, started.Message);
+        var opened = await pipeline.SubmitAsync(ExternalCommand(execution, "begin", started.State!.Revision, CommandTypes.BeginStep, Operator,
+            new BeginStepPayload("compose", 1, null, ExternalWriter.Id.Value)));
+        Assert.True(opened.Accepted, opened.Message);
+        return await pipeline.SubmitAsync(ExternalCommand(execution, "hand", opened.State!.Revision, CommandTypes.DelegateExternal, ExternalWriter,
+            new DelegateExternalPayload("compose", "Translator", ExternalCardHash)));
+    }
+
+    private static AdmissionPipeline ExternalPipeline(PostgresExecutionStore store) => new(store, new AdmissionCatalog(
+        [Operator.Id, ExternalWriter.Id],
+        [
+            new Grant(Acme, Operator.Id, AdmissionActions.StartExecution),
+            new Grant(Acme, Operator.Id, AdmissionActions.RecordStep),
+            new Grant(Acme, ExternalWriter.Id, AdmissionActions.Delegate),
+        ],
+        [new AutonomyConstraint(ExternalWriter.Id, AdmissionActions.Delegate, AutonomyVerdict.Allow, 1)],
+        money: [new MoneyBudgetRule(1.00m)],
+        externalAgents: [new DeclaredExternalAgent("Translator", "translate", 0.40m, ExternalCardHash)]));
+
+    private static CommandEnvelope ExternalCommand(ExecutionId execution, string key, long? revision, string type, Principal issuer, CommandPayload payload) => new(
+        new CommandId($"cmd-{execution.Value}-{key}"),
+        $"{execution.Value}:{key}",
+        type,
+        1,
+        new SubjectRef(SubjectKinds.Execution, execution.Value),
+        revision,
+        issuer,
+        Acme,
+        execution,
+        new CorrelationId("corr-1"),
+        null,
+        payload);
+
     private static CommandEnvelope Start(
         ExecutionId execution, TenantId? tenant = null, string key = "start:once", string input = "", PackageRef? package = null) => new(
         new CommandId("cmd-start"),

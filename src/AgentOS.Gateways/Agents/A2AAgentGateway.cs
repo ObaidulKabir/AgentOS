@@ -1,0 +1,147 @@
+using System.Net.Http.Headers;
+using System.Security.Cryptography;
+using System.Text;
+using System.Text.Json;
+using System.Text.Json.Nodes;
+
+namespace AgentOS.Gateways.Agents;
+
+/// <summary>
+/// The agent gateway's first implementation: A2A 1.0 over its JSON-RPC binding (ADR-0055, point 4). It reads an Agent Card,
+/// takes the first JSON-RPC interface the card declares, and sends <c>SendMessage</c> there. Only the card's own host is called,
+/// over https, or http on this machine.
+/// </summary>
+public sealed class A2AAgentGateway(HttpClient http) : IAgentGateway
+{
+    public const string ProtocolVersion = "1.0";
+    public const string VersionHeader = "A2A-Version";
+    private const string JsonRpcBinding = "JSONRPC";
+    private const int MaxCardBytes = 256 * 1024;
+    private const int MaxReplyBytes = 1024 * 1024;
+
+    public async Task<AgentCard> ReadCardAsync(Uri cardUrl, CancellationToken cancellationToken = default)
+    {
+        ArgumentNullException.ThrowIfNull(cardUrl);
+        if (!ExternalAgentsFile.IsAllowedAddress(cardUrl))
+            throw new AgentGatewayException($"{cardUrl}: an Agent Card is read over https, or http on this machine only");
+
+        using var response = await http.GetAsync(cardUrl, HttpCompletionOption.ResponseHeadersRead, cancellationToken).ConfigureAwait(false);
+        if (!response.IsSuccessStatusCode)
+            throw new AgentGatewayException($"{cardUrl}: the Agent Card was not returned ({(int)response.StatusCode})");
+
+        var bytes = await ReadLimitedAsync(response.Content, MaxCardBytes, cardUrl, cancellationToken).ConfigureAwait(false);
+        JsonNode? card;
+        try
+        {
+            card = JsonNode.Parse(bytes);
+        }
+        catch (JsonException)
+        {
+            throw new AgentGatewayException($"{cardUrl}: the Agent Card is not JSON");
+        }
+
+        var endpoint = (card?["supportedInterfaces"] as JsonArray)?
+            .OfType<JsonObject>()
+            .FirstOrDefault(entry => string.Equals((string?)entry["protocolBinding"], JsonRpcBinding, StringComparison.OrdinalIgnoreCase))?["url"]
+            ?.GetValue<string>();
+        if (endpoint is null || !Uri.TryCreate(endpoint, UriKind.Absolute, out var endpointUrl))
+            throw new AgentGatewayException($"{cardUrl}: the Agent Card declares no JSON-RPC interface");
+        if (!ExternalAgentsFile.IsAllowedAddress(endpointUrl) || !SameHost(cardUrl, endpointUrl))
+            throw new AgentGatewayException($"{cardUrl}: the card's endpoint {endpointUrl} is not on the card's own host over https");
+
+        var skills = (card?["skills"] as JsonArray)?
+            .OfType<JsonObject>()
+            .Select(skill => (string?)skill["id"])
+            .OfType<string>()
+            .ToArray() ?? [];
+        return new AgentCard(cardUrl, "sha256:" + Convert.ToHexStringLower(SHA256.HashData(bytes)), endpointUrl, skills);
+    }
+
+    public async Task<AgentSendResult> SendMessageAsync(AgentCard card, AgentMessage message, string? bearerKey, CancellationToken cancellationToken = default)
+    {
+        ArgumentNullException.ThrowIfNull(card);
+        ArgumentNullException.ThrowIfNull(message);
+        using var request = new HttpRequestMessage(HttpMethod.Post, card.Endpoint)
+        {
+            Content = new StringContent(RequestBody(message).ToJsonString(), Encoding.UTF8, "application/json"),
+        };
+        request.Headers.Add(VersionHeader, ProtocolVersion);
+        if (!string.IsNullOrEmpty(bearerKey))
+            request.Headers.Authorization = new AuthenticationHeaderValue("Bearer", bearerKey);
+
+        using var response = await http.SendAsync(request, HttpCompletionOption.ResponseHeadersRead, cancellationToken).ConfigureAwait(false);
+        if (!response.IsSuccessStatusCode)
+            throw new AgentGatewayException($"{card.Endpoint}: SendMessage was refused ({(int)response.StatusCode})");
+
+        var bytes = await ReadLimitedAsync(response.Content, MaxReplyBytes, card.Endpoint, cancellationToken).ConfigureAwait(false);
+        JsonNode? reply;
+        try
+        {
+            reply = JsonNode.Parse(bytes);
+        }
+        catch (JsonException)
+        {
+            throw new AgentGatewayException($"{card.Endpoint}: the answer to SendMessage is not JSON");
+        }
+
+        if (reply?["error"] is JsonObject error)
+            throw new AgentGatewayException($"{card.Endpoint}: SendMessage failed: {(string?)error["message"] ?? "no message"} ({error["code"]?.ToJsonString() ?? "no code"})");
+
+        var result = reply?["result"];
+        if (result?["task"] is JsonObject task)
+            return new AgentSendResult((string?)task["id"], (string?)task["status"]?["state"], null);
+        if (result?["message"] is JsonObject direct)
+        {
+            var text = string.Join("\n", (direct["parts"] as JsonArray)?.OfType<JsonObject>().Select(part => (string?)part["text"]).OfType<string>() ?? []);
+            return new AgentSendResult(null, null, text);
+        }
+
+        throw new AgentGatewayException($"{card.Endpoint}: the answer to SendMessage holds neither a task nor a message");
+    }
+
+    /// <summary>
+    /// The JSON-RPC request for one delegated work item (ADR-0055, point 5). Its only content is the goal, then each declared input
+    /// by name: no working memory, conversation or key.
+    /// </summary>
+    public static JsonObject RequestBody(AgentMessage message)
+    {
+        var parts = new JsonArray { new JsonObject { ["text"] = message.Goal } };
+        foreach (var input in message.Inputs)
+            parts.Add(new JsonObject { ["text"] = $"{input.Name}: {input.Value}" });
+
+        return new JsonObject
+        {
+            ["jsonrpc"] = "2.0",
+            ["id"] = message.MessageId,
+            ["method"] = "SendMessage",
+            ["params"] = new JsonObject
+            {
+                ["message"] = new JsonObject
+                {
+                    ["messageId"] = message.MessageId,
+                    ["role"] = "ROLE_USER",
+                    ["parts"] = parts,
+                },
+            },
+        };
+    }
+
+    private static bool SameHost(Uri a, Uri b) =>
+        string.Equals(a.IdnHost, b.IdnHost, StringComparison.OrdinalIgnoreCase) && a.Port == b.Port;
+
+    private static async Task<byte[]> ReadLimitedAsync(HttpContent content, int limit, Uri from, CancellationToken cancellationToken)
+    {
+        await using var stream = await content.ReadAsStreamAsync(cancellationToken).ConfigureAwait(false);
+        using var buffer = new MemoryStream();
+        var chunk = new byte[16 * 1024];
+        int read;
+        while ((read = await stream.ReadAsync(chunk, cancellationToken).ConfigureAwait(false)) > 0)
+        {
+            if (buffer.Length + read > limit)
+                throw new AgentGatewayException($"{from}: the answer is larger than {limit} bytes");
+            buffer.Write(chunk, 0, read);
+        }
+
+        return buffer.ToArray();
+    }
+}
