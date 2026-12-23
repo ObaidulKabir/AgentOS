@@ -441,7 +441,7 @@ Agents without a `behavior` extension use the OS loop: build the step's context 
 | T1 — sandboxed process / container | Separate process or container, no ambient network, filesystem limited to a scratch volume, resource limits | Application extensions (`behavior`, evaluators, custom capabilities) |
 | T2 — micro-VM | Hardware-virtualized sandbox | Untrusted code execution tools (e.g. "run this generated code"), and any tier required by tenant policy |
 
-[ADR-0058](decisions/0058-isolated-commands-and-workspace-files.md) proposes running model-requested commands in a hardened T1 container by default, behind one sandbox port that can also hold T2 backends; that change to the table above awaits the same security review.
+[ADR-0058](decisions/0058-isolated-commands-and-workspace-files.md) proposes running model-requested commands in a hardened T1 container by default, behind one sandbox port that can also hold T2 backends; its security review (accepted 2026-12-24) requires gVisor for that container on servers and wherever tenants share a deployment.
 
 The tier is computed from the declared effects and permissions of the code (AOL §9.3) and the tenant/environment policy, and the most restrictive applicable tier wins. No tier gives code direct network access: everything external goes through the supervisor and the gateways.
 
