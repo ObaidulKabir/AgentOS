@@ -28,6 +28,7 @@ public sealed class ExecutionWorker : BackgroundService
 
     private readonly Channel<ExecutionRun> _queue = Channel.CreateUnbounded<ExecutionRun>(new UnboundedChannelOptions { SingleReader = true });
     private readonly ConcurrentDictionary<ExecutionId, byte> _claimed = new();
+    private readonly ConcurrentDictionary<ExecutionId, ExecutionRun> _runs = new();
     private readonly ConcurrentDictionary<Task, byte> _active = new();
     private readonly SemaphoreSlim _slots = new(MaxConcurrentExecutions);
     private readonly HostedApplication _application;
@@ -45,6 +46,7 @@ public sealed class ExecutionWorker : BackgroundService
     public bool TryRun(ExecutionRun run)
     {
         ArgumentNullException.ThrowIfNull(run);
+        _runs[run.ExecutionId] = run;
         if (!_claimed.TryAdd(run.ExecutionId, 0))
         {
             return false;
@@ -58,6 +60,10 @@ public sealed class ExecutionWorker : BackgroundService
         _claimed.TryRemove(run.ExecutionId, out _);
         return false;
     }
+
+    /// <summary>Resumes an execution that previously ran on this host (for example after a person answers a question).</summary>
+    public bool TryResume(ExecutionId executionId) =>
+        _runs.TryGetValue(executionId, out var run) && TryRun(run);
 
     protected override async Task ExecuteAsync(CancellationToken stoppingToken)
     {
