@@ -13,10 +13,10 @@ on:
       - "v[0-9]+.[0-9]+.[0-9]+*"
   workflow_dispatch:
     inputs:
-      tag:
-        description: "Tag to build and verify (dry-run; skips publishing when dispatched manually)"
+      version:
+        description: "Version to build and verify (dry run; uploads workflow artifacts only and never publishes)"
         required: true
-        default: "v0.1.0-rc.1"
+        default: "0.1.0-dryrun"
 
 permissions:
   contents: read
@@ -44,7 +44,8 @@ jobs:
         run: |
           set -euo pipefail
           if [[ "${{ github.event_name }}" == "workflow_dispatch" ]]; then
-            TAG="${{ inputs.tag }}"
+            RAW="${{ inputs.version }}"
+            TAG="v${RAW#v}"
             SHOULD_PUBLISH="false"
           else
             TAG="${GITHUB_REF_NAME}"
@@ -235,7 +236,7 @@ jobs:
           if-no-files-found: error
 
   build-image:
-    name: Build server container image (staging)
+    name: Build server container image
     needs: prepare
     runs-on: ubuntu-latest
     permissions:
@@ -249,9 +250,11 @@ jobs:
       - uses: actions/checkout@v4
 
       - uses: docker/setup-qemu-action@v3
+        if: needs.prepare.outputs.should_publish == 'true'
       - uses: docker/setup-buildx-action@v3
 
-      - name: Log in to GitHub Container Registry
+      - name: Log in to GitHub Container Registry (tag releases only)
+        if: needs.prepare.outputs.should_publish == 'true'
         uses: docker/login-action@v3
         with:
           registry: ghcr.io
@@ -261,8 +264,9 @@ jobs:
       - name: Install Syft for image SBOM generation
         uses: anchore/sbom-action/download-syft@v0
 
-      - name: Build and push multi-arch staging image
+      - name: Build and push multi-arch staging image (tag releases only)
         id: build
+        if: needs.prepare.outputs.should_publish == 'true'
         uses: docker/build-push-action@v6
         with:
           context: .
@@ -277,8 +281,30 @@ jobs:
             org.opencontainers.image.version=${{ needs.prepare.outputs.version }}
             org.opencontainers.image.licenses=Apache-2.0
 
-      - name: Record image digest, checksum, and CycloneDX SBOM
+      - name: Prepare image output directory (dry run)
+        if: needs.prepare.outputs.should_publish != 'true'
+        run: mkdir -p dist/image
+
+      - name: Build server image archive locally without pushing (dry run)
+        if: needs.prepare.outputs.should_publish != 'true'
+        uses: docker/build-push-action@v6
+        with:
+          context: .
+          file: Dockerfile
+          platforms: linux/amd64
+          push: false
+          tags: agentos-api:local
+          outputs: type=docker,dest=dist/image/agentos-api-${{ needs.prepare.outputs.version }}.tar
+          labels: |
+            org.opencontainers.image.title=Agent OS Server
+            org.opencontainers.image.source=${{ github.server_url }}/${{ github.repository }}
+            org.opencontainers.image.revision=${{ needs.prepare.outputs.commit_sha }}
+            org.opencontainers.image.version=${{ needs.prepare.outputs.version }}
+            org.opencontainers.image.licenses=Apache-2.0
+
+      - name: Record image digest, checksum, and CycloneDX SBOM (tag releases)
         id: staging
+        if: needs.prepare.outputs.should_publish == 'true'
         run: |
           set -euo pipefail
           mkdir -p dist/image
@@ -287,7 +313,17 @@ jobs:
           echo "${{ steps.build.outputs.digest }}  ${{ needs.prepare.outputs.image_name }}:${{ needs.prepare.outputs.version }}" > "dist/image/agentos-api-${{ needs.prepare.outputs.version }}-image.sha256"
           syft "registry:${IMAGE_REF}" -o "cyclonedx-json=dist/image/agentos-api-${{ needs.prepare.outputs.version }}-image.cdx.json"
 
-      - name: Upload image metadata artifact
+      - name: Record image archive SHA-256 checksum and CycloneDX SBOM (dry run)
+        if: needs.prepare.outputs.should_publish != 'true'
+        working-directory: dist/image
+        run: |
+          set -euo pipefail
+          TAR="agentos-api-${{ needs.prepare.outputs.version }}.tar"
+          test -f "$TAR"
+          sha256sum "$TAR" > "${TAR}.sha256"
+          syft "docker-archive:${TAR}" -o "cyclonedx-json=agentos-api-${{ needs.prepare.outputs.version }}-image.cdx.json"
+
+      - name: Upload image artifact
         uses: actions/upload-artifact@v4
         with:
           name: server-image-meta
@@ -362,8 +398,64 @@ jobs:
           sudo apt-get update -qq && sudo apt-get install -y -qq strace >/dev/null
           bash scripts/release/verify-no-outbound.sh /tmp/aos-bin/aos infra/smoke/summarize.aol infra/smoke/pinned.txt
 
+  verify-binary-windows:
+    name: Verify self-contained aos on clean Windows runner
+    needs: [prepare, build-binaries]
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/download-artifact@v4
+        with:
+          name: binary-win-x64
+          path: dist/win-x64
+
+      - name: Verify checksum, version, and recorded sample on Windows
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = "Stop"
+          $version = "${{ needs.prepare.outputs.version }}"
+          $archive = "aos-$version-win-x64.zip"
+          $expected = ((Get-Content "dist/win-x64/$archive.sha256").Trim() -split '\s+')[0].ToLowerInvariant()
+          $actual = (Get-FileHash -Algorithm SHA256 "dist/win-x64/$archive").Hash.ToLowerInvariant()
+          if ($actual -ne $expected) { throw "SHA-256 mismatch: expected $expected, got $actual" }
+          Expand-Archive -Path "dist/win-x64/$archive" -DestinationPath "$env:RUNNER_TEMP/aos-win" -Force
+          $actualVer = (& "$env:RUNNER_TEMP/aos-win/aos.exe" --version).Trim()
+          Write-Output "Windows binary version: $actualVer"
+          if (-not $actualVer.StartsWith($version)) { throw "Expected version $version, got $actualVer" }
+          $out = (& "$env:RUNNER_TEMP/aos-win/aos.exe" run --local infra/smoke/summarize.aol --offering pinned-1 --input "hello world" --recording infra/smoke/pinned.txt) -join "`n"
+          Write-Output $out
+          if ($out -notmatch "Execution\.Completed") { throw "Expected Execution.Completed on Windows runner" }
+
+  verify-binary-macos:
+    name: Verify self-contained aos on clean macOS runner
+    needs: [prepare, build-binaries]
+    runs-on: macos-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/download-artifact@v4
+        with:
+          name: binary-osx-arm64
+          path: dist/osx-arm64
+
+      - name: Verify checksum, version, and recorded sample on macOS
+        run: |
+          set -euo pipefail
+          VERSION="${{ needs.prepare.outputs.version }}"
+          ARCHIVE="aos-${VERSION}-osx-arm64.tar.gz"
+          (cd dist/osx-arm64 && shasum -a 256 -c "${ARCHIVE}.sha256")
+          mkdir -p /tmp/aos-mac
+          tar -xzf "dist/osx-arm64/${ARCHIVE}" -C /tmp/aos-mac
+          ACTUAL_VER="$(/tmp/aos-mac/aos --version)"
+          echo "macOS binary version: $ACTUAL_VER"
+          [[ "$ACTUAL_VER" == "$VERSION"* ]]
+          OUT="$(/tmp/aos-mac/aos run --local infra/smoke/summarize.aol --offering pinned-1 --input "hello world" --recording infra/smoke/pinned.txt)"
+          echo "$OUT"
+          grep -q "Execution.Completed" <<<"$OUT"
+
   verify-image:
-    name: Verify server image offline on clean runner
+    name: Verify server image with Compose and offline check on clean runner
     needs: [prepare, build-image]
     runs-on: ubuntu-latest
     permissions:
@@ -372,18 +464,45 @@ jobs:
     steps:
       - uses: actions/checkout@v4
 
-      - name: Log in to GitHub Container Registry
+      - name: Log in to GitHub Container Registry (tag releases only)
+        if: needs.prepare.outputs.should_publish == 'true'
         uses: docker/login-action@v3
         with:
           registry: ghcr.io
           username: ${{ github.actor }}
           password: ${{ secrets.GITHUB_TOKEN }}
 
-      - name: Pull staging image and run offline migration + smoke verification
+      - name: Download image archive artifact (dry run)
+        if: needs.prepare.outputs.should_publish != 'true'
+        uses: actions/download-artifact@v4
+        with:
+          name: server-image-meta
+          path: dist/image
+
+      - name: Pull or load image and verify with Compose (/health/ready) and offline check
         run: |
           set -euo pipefail
-          docker pull "${{ needs.build-image.outputs.staging_ref }}"
-          bash scripts/release/verify-image-offline.sh "${{ needs.build-image.outputs.staging_ref }}"
+          if [[ "${{ needs.prepare.outputs.should_publish }}" == "true" ]]; then
+            IMAGE_REF="${{ needs.build-image.outputs.staging_ref }}"
+            docker pull "$IMAGE_REF"
+            docker tag "$IMAGE_REF" agentos-api:local
+          else
+            TAR="agentos-api-${{ needs.prepare.outputs.version }}.tar"
+            (cd dist/image && sha256sum -c "${TAR}.sha256")
+            docker load -i "dist/image/${TAR}"
+            IMAGE_REF="agentos-api:local"
+          fi
+
+          # 1. Start with Compose, verify /health/ready and recorded sample completion
+          export POSTGRES_PASSWORD=release-verify
+          docker compose -f infra/compose.yaml -f infra/compose.smoke.yaml up -d api
+          trap 'docker compose -f infra/compose.yaml -f infra/compose.smoke.yaml down -v || true' EXIT
+          docker compose -f infra/compose.yaml -f infra/compose.smoke.yaml run --rm smoke
+          docker compose -f infra/compose.yaml -f infra/compose.smoke.yaml down -v
+          trap - EXIT
+
+          # 2. Verify non-root UID, idempotent migrate, and internal-only offline run
+          bash scripts/release/verify-image-offline.sh "$IMAGE_REF"
 
   publish:
     name: Sign and publish verified release
@@ -394,8 +513,10 @@ jobs:
       - build-image
       - verify-tool
       - verify-binary-and-no-outbound
+      - verify-binary-windows
+      - verify-binary-macos
       - verify-image
-    if: needs.prepare.outputs.should_publish == 'true'
+    if: github.event_name == 'push' && startsWith(github.ref, 'refs/tags/v') && needs.prepare.outputs.should_publish == 'true'
     runs-on: ubuntu-latest
     permissions:
       contents: write
