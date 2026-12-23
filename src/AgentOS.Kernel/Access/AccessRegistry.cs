@@ -233,7 +233,10 @@ public sealed class AccessRegistry : IDisposable, IAsyncDisposable
         Records.Roles.Any(binding => binding.Tenant == tenant && binding.Application == application && binding.Role == role && binding.Principals.Contains(principal));
 
     public IReadOnlySet<string> BoundRoles(TenantId tenant, string application) =>
-        Records.Roles.Where(role => role.Tenant == tenant && role.Application == application).Select(role => role.Role).ToHashSet(StringComparer.Ordinal);
+        Records.Roles
+            .Where(role => role.Tenant == tenant && role.Application == application && (role.Principals.Count > 0 || role.Groups.Count > 0))
+            .Select(role => role.Role)
+            .ToHashSet(StringComparer.Ordinal);
 
     /// <summary>Reloads the full registry snapshot from the store so changes or revocations made on another host take effect.</summary>
     public async Task RefreshAsync(CancellationToken cancellationToken = default)

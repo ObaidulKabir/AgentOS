@@ -49,7 +49,7 @@ public static class ExecutionApi
         IExecutionStore store, AdmissionPipeline pipeline, ApiAccess access, string[]? args = null, string? listenUrl = null,
         HostedApplication? application = null, IReadOnlyCollection<IPAddress>? trustedProxies = null,
         Func<CancellationToken, Task<bool>>? readinessCheck = null, ExternalDelegationFollower? externalDelegations = null,
-        Func<TenantId, string, string, PrincipalId, bool>? holdsRole = null, IModelOutputRelay? outputRelay = null)
+        IModelOutputRelay? outputRelay = null, Func<TenantId, string, string, PrincipalId, bool>? holdsRole = null)
     {
         ArgumentNullException.ThrowIfNull(store);
         ArgumentNullException.ThrowIfNull(pipeline);
@@ -86,8 +86,8 @@ public static class ExecutionApi
                 services.GetRequiredService<HostedApplication>(),
                 services.GetRequiredService<AdmissionPipeline>(),
                 services.GetRequiredService<ILogger<ExecutionWorker>>(),
-                questions: services.GetService<IQuestionResumeStore>(),
-                output: relay));
+                relay,
+                store as IQuestionResumeStore));
             builder.Services.AddHostedService(services => services.GetRequiredService<ExecutionWorker>());
             if (store is ITimerStore timers)
             {

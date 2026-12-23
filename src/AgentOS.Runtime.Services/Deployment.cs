@@ -98,7 +98,14 @@ public sealed record Deployment(
             return new DeploymentCompilation(diagnostics, null, "module has no achievement work item");
         }
 
-        return new DeploymentCompilation(diagnostics, FromModule(compiled, plan, tenant, host, callers, quality, boundRoles), null);
+        try
+        {
+            return new DeploymentCompilation(diagnostics, FromModule(compiled, plan, tenant, host, callers, quality, boundRoles), null);
+        }
+        catch (DeploymentRefusedException ex)
+        {
+            return new DeploymentCompilation(diagnostics, null, ex.Message);
+        }
     }
 
     public static Deployment FromModule(
@@ -132,6 +139,7 @@ public sealed record Deployment(
         }
 
         var warnings = new List<string>();
+        var approvalRules = new List<(string Rule, string Role)>();
         var autonomy = new List<AutonomyConstraint>();
         foreach (var name in plan.Select(item => item.Assignee).Distinct())
         {
@@ -150,6 +158,11 @@ public sealed record Deployment(
                     out var verdict, out var key, out var bound, out var role, out var askTimeout, out var approvalTimeout))
                 {
                     autonomy.Add(new AutonomyConstraint(agent, key, verdict, bound, role, askTimeout, approvalTimeout));
+                    if (verdict == AutonomyVerdict.RequireApproval)
+                    {
+                        var spoken = $"autonomy rule 'require approval {rule.Action}{(rule.WhereSource is null ? "" : " where " + rule.WhereSource)}' of agent '{name}'";
+                        approvalRules.Add((spoken, role ?? "approver"));
+                    }
                 }
             }
         }
@@ -168,6 +181,24 @@ public sealed record Deployment(
                 out var verdict, out var key, out _, out var role, out _, out var approvalTimeout))
             {
                 policies.Add(new PolicyConstraint(key, verdict, role, approvalTimeout));
+                if (verdict == AutonomyVerdict.RequireApproval)
+                {
+                    var spoken = $"policy rule 'require approval {rule.Action}{(rule.WhereSource is null ? "" : " where " + rule.WhereSource)}' of application '{application.Name}'";
+                    approvalRules.Add((spoken, role ?? "approver"));
+                }
+            }
+        }
+
+        // ADR-0056 decision 7 (AC-6): a 'require approval' rule whose role is bound to no one fails deployment, naming both the rule and the role.
+        if (rolesBoundHere is not null)
+        {
+            var unbound = approvalRules
+                .Where(entry => !rolesBoundHere.Contains(entry.Role))
+                .Select(entry => $"{entry.Rule} names role '{entry.Role}', which is bound to no one in this deployment")
+                .ToArray();
+            if (unbound.Length > 0)
+            {
+                throw new DeploymentRefusedException(string.Join("; ", unbound));
             }
         }
 
@@ -469,6 +500,9 @@ public sealed record Deployment(
         _ => "allow",
     };
 }
+
+/// <summary>Raised when a module cannot be deployed in this environment (for example an unbound approval role, ADR-0056 decision 7).</summary>
+public sealed class DeploymentRefusedException(string message) : InvalidOperationException(message);
 
 /// <summary><see cref="Deployment"/> is null when <see cref="Error"/> says why; <see cref="Diagnostics"/> may hold warnings either way.</summary>
 public sealed record DeploymentCompilation(DiagnosticBag Diagnostics, Deployment? Deployment, string? Error);

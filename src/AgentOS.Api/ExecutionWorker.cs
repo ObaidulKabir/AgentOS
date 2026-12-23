@@ -42,7 +42,7 @@ public sealed class ExecutionWorker : BackgroundService
 
     public ExecutionWorker(
         HostedApplication application, AdmissionPipeline pipeline, ILogger<ExecutionWorker> logger,
-        IQuestionResumeStore? questions = null, IModelOutputRelay? output = null)
+        IModelOutputRelay? output = null, IQuestionResumeStore? questions = null)
     {
         _application = application ?? throw new ArgumentNullException(nameof(application));
         _runner = new LocalWorkRunner(pipeline ?? throw new ArgumentNullException(nameof(pipeline)), application.Gateway, output: output);
