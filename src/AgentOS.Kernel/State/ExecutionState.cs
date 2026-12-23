@@ -151,6 +151,17 @@ public sealed record ExternalDelegation(
     public bool IsOpen => Status is not (ExternalDelegationStatus.Completed or ExternalDelegationStatus.Failed);
 }
 
+/// <summary>
+/// A question an agent asked a person from one tool call (ADR-0056, decision 9). <see cref="Role"/> is the role that may answer,
+/// from the agent's <c>allow ask by role</c> rule. <see cref="Answer"/> and <see cref="Answerer"/> are set once, by the first answer.
+/// </summary>
+public sealed record Question(
+    string Id, string WorkItemName, string CallKey, string Asker, string Text, IReadOnlyList<string> Choices, string Role,
+    string? Answer = null, string? Answerer = null)
+{
+    public bool IsAnswered => Answer is not null;
+}
+
 public enum TimerStatus
 {
     Set,
@@ -187,8 +198,16 @@ public sealed record ExecutionState(
     IReadOnlyList<DurableTimer>? Timers = null,
     IReadOnlyList<DelegationLink>? Delegations = null,
     PackageRef? Package = null,
-    IReadOnlyList<ExternalDelegation>? ExternalDelegations = null)
+    IReadOnlyList<ExternalDelegation>? ExternalDelegations = null,
+    IReadOnlyList<Question>? Questions = null)
 {
+    /// <summary>The question with this id, or null (ADR-0056).</summary>
+    public Question? QuestionNamed(string id) => (Questions ?? []).FirstOrDefault(question => question.Id == id);
+
+    /// <summary>The question a work item's tool call asked, or null.</summary>
+    public Question? QuestionOf(string workItemName, string callKey) =>
+        (Questions ?? []).FirstOrDefault(question => question.WorkItemName == workItemName && question.CallKey == callKey);
+
     /// <summary>The open external delegation of a work item, or null (ADR-0055).</summary>
     public ExternalDelegation? OpenExternalDelegationOf(string workItemName) =>
         (ExternalDelegations ?? []).FirstOrDefault(delegation => delegation.WorkItemName == workItemName && delegation.IsOpen);

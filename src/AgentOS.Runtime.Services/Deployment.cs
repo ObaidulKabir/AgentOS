@@ -127,6 +127,8 @@ public sealed record Deployment(
             grants.Add(new Grant(tenant, caller, AdmissionActions.StartExecution));
             grants.Add(new Grant(tenant, caller, AdmissionActions.CancelExecution));
             grants.Add(new Grant(tenant, caller, AdmissionActions.ReadExecution));
+            // Answering still needs the question's role, which the access registry binds (ADR-0056, decision 10).
+            grants.Add(new Grant(tenant, caller, AdmissionActions.Answer));
         }
 
         var warnings = new List<string>();
@@ -140,12 +142,13 @@ public sealed record Deployment(
             grants.Add(new Grant(tenant, agent, AdmissionActions.Message));
             grants.Add(new Grant(tenant, agent, AdmissionActions.CapabilityInvoke));
             grants.Add(new Grant(tenant, agent, AdmissionActions.WorkSplit));
+            grants.Add(new Grant(tenant, agent, AdmissionActions.Ask));
             var definition = compiled.Nodes.OfType<AgentDefinitionCsm>().FirstOrDefault(a => a.Name == name);
             foreach (var rule in definition?.EffectiveAutonomy ?? [])
             {
-                if (TryGovernedRule(rule.Verdict, rule.Action, rule.WhereSource, quoted => $"autonomy rule {quoted} of agent '{name}'", warnings, out var verdict, out var key, out var bound))
+                if (TryGovernedRule(rule.Verdict, rule.Action, rule.WhereSource, quoted => $"autonomy rule {quoted} of agent '{name}'", warnings, out var verdict, out var key, out var bound, out var role))
                 {
-                    autonomy.Add(new AutonomyConstraint(agent, key, verdict, bound));
+                    autonomy.Add(new AutonomyConstraint(agent, key, verdict, bound, role));
                 }
             }
         }
@@ -160,7 +163,7 @@ public sealed record Deployment(
         var policies = new List<PolicyConstraint>();
         foreach (var rule in application.Policies.SelectMany(policy => policy.Rules))
         {
-            if (TryGovernedRule(rule.Verdict, rule.Action, rule.WhereSource, quoted => $"policy rule {quoted} of application '{application.Name}'", warnings, out var verdict, out var key, out _))
+            if (TryGovernedRule(rule.Verdict, rule.Action, rule.WhereSource, quoted => $"policy rule {quoted} of application '{application.Name}'", warnings, out var verdict, out var key, out _, out _))
             {
                 policies.Add(new PolicyConstraint(key, verdict));
             }
@@ -293,7 +296,8 @@ public sealed record Deployment(
                 .ToDictionary(entry => entry.Key.Profile, entry => entry.Value, StringComparer.Ordinal), item.AgentUses, Gates.GetValueOrDefault(item.WorkItemName),
             Catalog.SplitDepthFor(new PrincipalId(item.Assignee)) > 0,
             chains,
-            OutputLimitsOf(offerings))).ToArray();
+            OutputLimitsOf(offerings),
+            Catalog.AskRoleFor(new PrincipalId(item.Assignee)) is not null)).ToArray();
     }
 
     /// <summary>Maximum output tokens by offering id, from the offerings catalog.</summary>
@@ -392,10 +396,12 @@ public sealed record Deployment(
     /// think it is checked. <paramref name="describe"/> names the quoted rule and its owner.
     /// </summary>
     private static bool TryGovernedRule(
-        string verdictName, string action, string? where, Func<string, string> describe, List<string> warnings, out AutonomyVerdict verdict, out string key, out int? bound)
+        string verdictName, string action, string? where, Func<string, string> describe, List<string> warnings, out AutonomyVerdict verdict, out string key, out int? bound,
+        out string? role)
     {
         key = "";
         bound = null;
+        role = null;
         if (!Enum.TryParse(verdictName, out verdict))
         {
             return false;
@@ -425,18 +431,26 @@ public sealed record Deployment(
             return false;
         }
 
+        // An ask allow must name who answers: without a role it would ask no one, so it is reported, not dropped (ADR-0056).
+        if (resolved.Key == AdmissionActions.Ask && verdict == AutonomyVerdict.Allow && resolved.Role is null)
+        {
+            warnings.Add($"{rule} is not installed: a question needs a role to answer it, written 'allow ask by role <role>'");
+            return false;
+        }
+
         // A qualified allow is narrower than its bare key, so installing it as the key would widen it (ADR-0005).
         var qualified = where is not null || action.Split(' ', StringSplitOptions.RemoveEmptyEntries).Length > 1;
         // A recipient-keyed allow is exact unless it also names a condition, which the key cannot express. A bounded allow
         // carries its narrowing in the bound, so it installs with it.
         if (verdict == AutonomyVerdict.Allow && qualified
-            && (where is not null || (resolved.Bound is null && !resolved.Key!.Contains(':', StringComparison.Ordinal))))
+            && (where is not null || (resolved.Bound is null && resolved.Role is null && !resolved.Key!.Contains(':', StringComparison.Ordinal))))
         {
             return false;
         }
 
         key = resolved.Key!;
         bound = resolved.Bound;
+        role = resolved.Role;
         return true;
     }
 

@@ -25,7 +25,8 @@ public sealed record WorkStep(
     string? Space = null,
     bool MaySplit = false,
     IReadOnlyList<string>? FallbackOfferings = null,
-    IReadOnlyDictionary<string, long>? OutputLimits = null);
+    IReadOnlyDictionary<string, long>? OutputLimits = null,
+    bool MayAsk = false);
 
 /// <summary>
 /// The command that opens the execution. Every run re-sends it with the same key, which the
@@ -58,7 +59,8 @@ public sealed record LocalRunResult(
     bool ModelCallGaveUp = false,
     bool Infeasible = false,
     bool IntegrityFailed = false,
-    bool SplitPending = false);
+    bool SplitPending = false,
+    bool QuestionPending = false);
 
 /// <summary>
 /// The T0 reasoning loop for one work item. It admits a step, journals the model call before

@@ -48,6 +48,8 @@ public static class CommandTypes
     public const string DelegateExternal = "DelegateExternal";
     public const string RecordExternalDelegation = "RecordExternalDelegation";
     public const string RecordToolAnswer = "RecordToolAnswer";
+    public const string AskQuestion = "AskQuestion";
+    public const string AnswerQuestion = "AnswerQuestion";
     public const string SetTimer = "SetTimer";
     public const string CancelTimer = "CancelTimer";
     public const string FireTimer = "FireTimer";
@@ -83,6 +85,8 @@ public static class EventTypes
     public const string ExternalDelegationUpdated = "ExternalDelegation.Updated";
     public const string DelegationAccepted = "Delegation.Accepted";
     public const string ToolAnswerRecorded = "Tool.AnswerRecorded";
+    public const string QuestionAsked = "Question.Asked";
+    public const string QuestionAnswered = "Question.Answered";
     public const string TimerSet = "Timer.Set";
     public const string TimerCancelled = "Timer.Cancelled";
     public const string TimerFired = "Timer.Fired";
@@ -239,6 +243,15 @@ public sealed record AcceptDelegationPayload(string WorkItemName) : CommandPaylo
 /// issues it, so the answer is journaled with the turn like any tool answer, without a capability invocation.
 /// </summary>
 public sealed record RecordToolAnswerPayload(string WorkItemName, string Tool, string CallKey, int Status, string Body) : CommandPayload;
+
+/// <summary>
+/// An agent asks a person a question from its tool call <see cref="CallKey"/> (ADR-0056, decisions 8 and 9). It is admitted under
+/// <c>human.ask</c>. The role that may answer comes from the agent's rule, never from the payload, so a model cannot choose who answers.
+/// </summary>
+public sealed record AskQuestionPayload(string WorkItemName, string CallKey, string Question, IReadOnlyList<string>? Choices = null) : CommandPayload;
+
+/// <summary>A person answers an open question (ADR-0056, decision 10). It is admitted under <c>human.answer</c>; only the first answer counts.</summary>
+public sealed record AnswerQuestionPayload(string QuestionId, string Answer) : CommandPayload;
 
 /// <summary>Opens the one step for a work item. A later begin of the same item is rejected; recovery continues this step.</summary>
 /// <summary>Begins a step. <see cref="Inputs"/> are the versions the step pins for its whole run (ADR-0041 decision 4).</summary>

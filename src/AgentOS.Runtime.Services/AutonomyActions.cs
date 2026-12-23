@@ -25,7 +25,8 @@ public enum VerbEnforcement
 /// </summary>
 /// <param name="Limit">Why a rule is not enforced, when it is not.</param>
 /// <param name="Bound">A numeric bound the rule carries, such as the depth of <c>split depth &lt;= 1</c> (ADR-0043).</param>
-public sealed record AutonomyAction(string Verb, string? Key, VerbEnforcement Enforcement, string? Limit = null, int? Bound = null);
+/// <param name="Role">The role an <c>ask by role &lt;role&gt;</c> rule names: who may answer (ADR-0056).</param>
+public sealed record AutonomyAction(string Verb, string? Key, VerbEnforcement Enforcement, string? Limit = null, int? Bound = null, string? Role = null);
 
 /// <summary>
 /// The ADR-0037 table: the admission action key each AOL autonomy and policy verb is checked
@@ -51,6 +52,7 @@ public static class AutonomyActions
         ["message"] = ("coordination.message", VerbEnforcement.NotYet),
         ["split"] = (AdmissionActions.WorkSplit, VerbEnforcement.Admission),
         ["allocate"] = ("resource.allocate", VerbEnforcement.Admission),
+        ["ask"] = (AdmissionActions.Ask, VerbEnforcement.Admission),
     };
 
     /// <summary>
@@ -92,6 +94,14 @@ public static class AutonomyActions
                 && int.TryParse(words[3], NumberStyles.None, CultureInfo.InvariantCulture, out var delegateDepth)
                 ? new AutonomyAction(verb, AdmissionActions.Delegate, VerbEnforcement.Admission, null, delegateDepth)
                 : new AutonomyAction(verb, AdmissionActions.Delegate, VerbEnforcement.NotYet, "a delegate rule reads 'delegate depth <= N'");
+        }
+
+        // An ask rule reads 'ask by role <role>' (ADR-0056, decision 8); the role is who may answer. A bare 'ask' names none.
+        if (verb == "ask" && words.Length > 1)
+        {
+            return words is [_, "by", "role", var role]
+                ? new AutonomyAction(verb, AdmissionActions.Ask, VerbEnforcement.Admission, Role: role)
+                : new AutonomyAction(verb, AdmissionActions.Ask, VerbEnforcement.NotYet, "an ask rule reads 'ask by role <role>'");
         }
 
         if (verb == "call" && words.Length > 1)

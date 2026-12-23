@@ -523,7 +523,8 @@ public sealed class LocalWorkRunner
             spaceName,
             item.MaySplit,
             item.FallbackChains?.GetValueOrDefault(offering),
-            item.OutputLimits);
+            item.OutputLimits,
+            item.MayAsk);
         var ran = await RunWithSplitsAsync(tenant, issuer, executionId, correlationId, workStep, opening, cancellationToken).ConfigureAwait(false);
         return await ReactAsync(tenant, issuer, executionId, correlationId, ran, dispatcher, cancellationToken).ConfigureAwait(false);
     }
@@ -646,6 +647,7 @@ public sealed class LocalWorkRunner
             Inputs: sources,
             Space: null,
             MaySplit: parent.MaySplit,
+            MayAsk: parent.MayAsk,
             OutputLimits: parent.OutputLimits);
     }
 
@@ -764,7 +766,8 @@ public sealed record PlannedWork(
     GateDefinition? Gate = null,
     bool MaySplit = false,
     IReadOnlyDictionary<string, IReadOnlyList<string>>? FallbackChains = null,
-    IReadOnlyDictionary<string, long>? OutputLimits = null);
+    IReadOnlyDictionary<string, long>? OutputLimits = null,
+    bool MayAsk = false);
 
 /// <summary>Choose each work item's offering from <paramref name="Catalog"/> instead of pinning one.</summary>
 public sealed record ModelSelection(AgentOS.Resources.OfferingCatalog Catalog, ModelNeeds Needs);

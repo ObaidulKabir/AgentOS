@@ -208,6 +208,26 @@ public sealed record RecordExternalDelegationCommit(
     int Index,
     ExternalDelegation Delegation) : CommitRequest(Tenant, ExecutionId, Idempotency, Event);
 
+/// <summary>Records a question an agent asked (ADR-0056, decision 9). Its id is unique in the execution.</summary>
+public sealed record AskQuestionCommit(
+    TenantId Tenant,
+    ExecutionId ExecutionId,
+    IdempotencyRecord Idempotency,
+    PendingEvent Event,
+    long ExpectedRevision,
+    Question Question) : CommitRequest(Tenant, ExecutionId, Idempotency, Event);
+
+/// <summary>Records the first answer to an open question (ADR-0056, decision 10). A question already answered conflicts.</summary>
+public sealed record AnswerQuestionCommit(
+    TenantId Tenant,
+    ExecutionId ExecutionId,
+    IdempotencyRecord Idempotency,
+    PendingEvent Event,
+    long ExpectedRevision,
+    string QuestionId,
+    string Answer,
+    string Answerer) : CommitRequest(Tenant, ExecutionId, Idempotency, Event);
+
 /// <summary>Records an acceptance (ADR-0051, rule 5): the proposed link takes effect and the open step passes to the delegatee.</summary>
 public sealed record AcceptDelegationCommit(
     TenantId Tenant,
