@@ -124,7 +124,8 @@ jobs:
       contents: read
       id-token: write
     strategy:
-      fail-fast: true
+      # Preserve artifacts from healthy targets when a hosted runner cannot start.
+      fail-fast: false
       matrix:
         include:
           - rid: win-x64
@@ -135,12 +136,14 @@ jobs:
             os: windows-latest
             ext: .zip
             exe: aos.exe
+          # .NET can publish both RIDs on Intel macOS. Reserve an Apple Silicon runner
+          # for the clean-machine check that actually runs the osx-arm64 binary.
           - rid: osx-arm64
-            os: macos-latest
+            os: macos-15-intel
             ext: .tar.gz
             exe: aos
           - rid: osx-x64
-            os: macos-latest
+            os: macos-15-intel
             ext: .tar.gz
             exe: aos
           - rid: linux-x64
@@ -430,7 +433,7 @@ jobs:
   verify-binary-macos:
     name: Verify self-contained aos on clean macOS runner
     needs: [prepare, build-binaries]
-    runs-on: macos-latest
+    runs-on: macos-15
     steps:
       - uses: actions/checkout@v4
 
