@@ -78,14 +78,53 @@ public sealed partial class StandardLoop
     private readonly IInferenceGateway _gateway;
     private readonly int _maxFailedAttempts;
     private readonly ToolCatalog? _tools;
+    private readonly IModelOutputRelay? _output;
+    private readonly TimeProvider _clock;
 
-    public StandardLoop(AdmissionPipeline pipeline, IInferenceGateway gateway, int maxFailedAttempts = DefaultMaxFailedAttempts, ToolCatalog? tools = null)
+    /// <param name="output">Where an agent's model text goes as it is written, for readers (ADR-0057). Without one, calls do not stream.</param>
+    /// <param name="clock">The clock that paces batches of model text; the system clock by default.</param>
+    public StandardLoop(
+        AdmissionPipeline pipeline, IInferenceGateway gateway, int maxFailedAttempts = DefaultMaxFailedAttempts, ToolCatalog? tools = null,
+        IModelOutputRelay? output = null, TimeProvider? clock = null)
     {
         _sender = new CommandSender(pipeline ?? throw new ArgumentNullException(nameof(pipeline)));
         _gateway = gateway ?? throw new ArgumentNullException(nameof(gateway));
         ArgumentOutOfRangeException.ThrowIfLessThan(maxFailedAttempts, 1);
         _maxFailedAttempts = maxFailedAttempts;
         _tools = tools;
+        _output = output;
+        _clock = clock ?? TimeProvider.System;
+    }
+
+    /// <summary>
+    /// One plain model call of an agent. With a relay, its text goes to readers in batches as it is written, and a broken attempt is
+    /// reset; the response returned is the complete one, journaled exactly as without streaming (ADR-0057, decisions 1 and 6).
+    /// </summary>
+    private async Task<InferenceResponse> CallGatewayAsync(ModelCallRef call, InferenceRequest request, CancellationToken cancellationToken)
+    {
+        if (_output is null)
+        {
+            return await _gateway.CompleteAsync(request, cancellationToken).ConfigureAwait(false);
+        }
+
+        using var batcher = new ModelOutputBatcher(_output, call, _clock);
+        var response = await _gateway.StreamAsync(request, batcher.Add, cancellationToken).ConfigureAwait(false);
+        batcher.Finish();
+        return response;
+    }
+
+    /// <summary>One tool turn of an agent, streamed to readers like <see cref="CallGatewayAsync"/>. Only text content streams.</summary>
+    private async Task<TurnResponse> CallTurnGatewayAsync(ModelCallRef call, TurnRequest request, CancellationToken cancellationToken)
+    {
+        if (_output is null)
+        {
+            return await _gateway.CompleteTurnAsync(request, cancellationToken).ConfigureAwait(false);
+        }
+
+        using var batcher = new ModelOutputBatcher(_output, call, _clock);
+        var response = await _gateway.StreamTurnAsync(request, batcher.Add, cancellationToken).ConfigureAwait(false);
+        batcher.Finish();
+        return response;
     }
 
     /// <summary>Test seam. Runs after the response is journaled and before the artifact is published.</summary>
@@ -290,8 +329,9 @@ public sealed partial class StandardLoop
             InferenceResponse inference;
             try
             {
-                inference = await _gateway.CompleteAsync(new InferenceRequest(
-                    journal.OfferingId, step.WorkItemName, step.Instruction, InputOf(step, state), journal.IdempotencyKey),
+                inference = await CallGatewayAsync(
+                    new ModelCallRef(executionId, step.WorkItemName, journal.IdempotencyKey, journal.FailedAttempts + 1),
+                    new InferenceRequest(journal.OfferingId, step.WorkItemName, step.Instruction, InputOf(step, state), journal.IdempotencyKey),
                     cancellationToken).ConfigureAwait(false);
             }
             catch (InferenceException ex)

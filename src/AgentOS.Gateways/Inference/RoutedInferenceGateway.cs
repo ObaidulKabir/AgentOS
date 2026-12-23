@@ -75,6 +75,19 @@ public sealed class RoutedInferenceGateway : IInferenceGateway
         return For(request.OfferingId).CompleteTurnAsync(request, cancellationToken);
     }
 
+    /// <summary>Streams through the adapter that owns the offering, so an adapter that streams is not reduced to the default.</summary>
+    public Task<InferenceResponse> StreamAsync(InferenceRequest request, Action<string> onText, CancellationToken cancellationToken = default)
+    {
+        ArgumentNullException.ThrowIfNull(request);
+        return For(request.OfferingId).StreamAsync(request, onText, cancellationToken);
+    }
+
+    public Task<TurnResponse> StreamTurnAsync(TurnRequest request, Action<string> onText, CancellationToken cancellationToken = default)
+    {
+        ArgumentNullException.ThrowIfNull(request);
+        return For(request.OfferingId).StreamTurnAsync(request, onText, cancellationToken);
+    }
+
     private IInferenceGateway For(string offeringId) =>
         _byOffering.TryGetValue(offeringId, out var gateway)
             ? gateway

@@ -23,9 +23,13 @@ public sealed class LocalWorkRunner
 
     /// <param name="maxFailedAttempts">Failed attempts a model call gets, counted across runs, before the execution fails.</param>
     /// <param name="tools">The tools this run can call. A step offers the model only the ones its agent uses (AOL <c>uses</c>).</param>
-    public LocalWorkRunner(AdmissionPipeline pipeline, IInferenceGateway gateway, int maxFailedAttempts = StandardLoop.DefaultMaxFailedAttempts, ToolCatalog? tools = null)
+    /// <param name="output">Where agents' model text goes as it is written, for readers (ADR-0057). Without one, calls do not stream.</param>
+    /// <param name="clock">The clock that paces batches of model text.</param>
+    public LocalWorkRunner(
+        AdmissionPipeline pipeline, IInferenceGateway gateway, int maxFailedAttempts = StandardLoop.DefaultMaxFailedAttempts, ToolCatalog? tools = null,
+        IModelOutputRelay? output = null, TimeProvider? clock = null)
     {
-        _loop = new StandardLoop(pipeline, gateway, maxFailedAttempts, tools);
+        _loop = new StandardLoop(pipeline, gateway, maxFailedAttempts, tools, output, clock);
         _tools = tools;
         _sender = new CommandSender(pipeline);
         _pipeline = pipeline;

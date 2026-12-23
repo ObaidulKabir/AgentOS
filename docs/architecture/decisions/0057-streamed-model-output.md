@@ -2,7 +2,7 @@
 
 | Field | Value |
 |---|---|
-| Status | Proposed (2026-12-24). The owner chose the live side channel and the opt-in on the existing event stream on 2026-12-24; a person accepts it in DevWeave. Not built |
+| Status | Accepted (2026-12-24, DevWeave `AOS-ADR-0057-STREAMED-OUTPUT`). First slice built (`AOS-W-STREAM-RELAY-AND-LOOP`): see *First slice* below. The event-stream opt-in and real provider streaming are not built yet |
 | Date | 2026-12-24 |
 | Affects | Runtime §9 (inference gateway); the Event API (`/v1/executions/{id}/events/stream`); the .NET client SDK; `aos` |
 | Builds on | [ADR-0003](0003-execution-consistency-and-single-owner.md) (revision is the event sequence), [ADR-0013](0013-typed-instructions-and-untrusted-data.md) (model output is untrusted data), [ADR-0014](0014-durable-steps-journal-and-reconciliation.md) (a model call is journaled once), [ADR-0016](0016-event-delivery-guarantees.md) (event delivery and replay), [ADR-0039](0039-tool-gateway-and-capability-invocation.md) (tool turns), [ADR-0048](0048-transport-fallback-chain.md) (failed calls and fallback), [ADR-0049](0049-anthropic-messages-adapter.md) (Anthropic adapter) |
@@ -67,6 +67,16 @@ The journal must not change for this. A model call is journaled once, complete (
 
 1. **Side channel or journal.** The owner chose the side channel (decision 1) on 2026-12-24.
 2. **Same connection or a separate endpoint.** The owner chose the opt-in on the existing event stream (decision 7) on 2026-12-24.
+
+## First slice
+
+Built under DevWeave `AOS-W-STREAM-RELAY-AND-LOOP`:
+
+- `IInferenceGateway` has `StreamAsync` and `StreamTurnAsync`. Their default calls `CompleteAsync` or `CompleteTurnAsync` and reports the whole text once, so every existing adapter still works (AC-4). `RoutedInferenceGateway` passes streaming through to the adapter that owns the offering. No adapter streams for real yet; that is `AOS-W-STREAM-PROVIDER-ADAPTERS`.
+- The port is `IModelOutputRelay` in `AgentOS.Agent` (`ModelOutputRelay.cs`). It carries `ModelOutputPart` (with the offset in the call's text), `ModelOutputReset` and `ModelOutputEnded`, each naming the execution, the work item, the call's journal key and the attempt. `InHostModelOutputRelay` keeps the text so far of each open attempt (up to 1,000,000 characters), so a reader who joins mid-answer first gets it at offset 0. Each reader has a queue of 1,024 outputs that drops the oldest; publishing never blocks.
+- `ModelOutputBatcher` sends text every 100 ms, or once 2,000 characters are waiting, and at the end. Dropped without finishing, it sends a reset. A relay that throws is ignored.
+- `StandardLoop` and `LocalWorkRunner` take an optional relay and clock. With a relay, an agent's plain calls and tool turns stream; gate judges do not. Without one, nothing changes. The journal and events are the same as without streaming (AC-1 and AC-2 are tested in `StreamingRunTests`).
+- Not yet: `?output=true` on the event stream, the SDK and `aos` (`AOS-W-STREAM-EVENT-API`, which also checks AC-3), and a relay between hosts.
 
 ## Acceptance criteria for the build
 
