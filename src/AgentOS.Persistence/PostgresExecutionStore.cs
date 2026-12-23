@@ -156,6 +156,9 @@ public sealed class PostgresExecutionStore : IExecutionStore, ITimerStore, IExte
         if (await ScalarAsync(connection, progressColumn, cancellationToken).ConfigureAwait(false) is null)
             await ApplyAsync("0027_external_delegation_progress.sql").ConfigureAwait(false);
 
+        if (await ScalarAsync(connection, "select to_regclass('kernel.question')::text", cancellationToken).ConfigureAwait(false) is not string)
+            await ApplyAsync("0028_questions.sql").ConfigureAwait(false);
+
         const string failureColumn =
             "select 1 from information_schema.columns where table_schema = 'kernel' and table_name = 'model_call' and column_name = 'failed_attempts'";
         if (await ScalarAsync(connection, failureColumn, cancellationToken).ConfigureAwait(false) is null)
@@ -525,6 +528,38 @@ public sealed class PostgresExecutionStore : IExecutionStore, ITimerStore, IExte
                 await AdvanceAsync(connection, tx, recordedExternal, following.Phase, following.Revision + 1, ct).ConfigureAwait(false);
                 return await CommittedAsync(connection, tx, recordedExternal, ct).ConfigureAwait(false);
 
+            case AskQuestionCommit asked:
+                var asking = await LockExecutionAsync(connection, tx, asked.ExecutionId, ct).ConfigureAwait(false);
+                var question = asked.Question;
+                if (asking is null || asking.Tenant != asked.Tenant || asking.Revision != asked.ExpectedRevision
+                    || asking.Phase != ExecutionPhase.Running || asking.QuestionNamed(question.Id) is not null
+                    || asking.QuestionOf(question.WorkItemName, question.CallKey) is not null)
+                    return new CommitOutcome(CommitOutcomeKind.Conflict, null, null);
+
+                await ExecuteAsync(connection, tx, ct,
+                    """
+                    insert into kernel.question
+                        (execution_id, question_id, asked_revision, work_item_name, call_key, asker, question_text, choices, answer_role)
+                    values ($1, $2, $3, $4, $5, $6, $7, $8, $9)
+                    """,
+                    asked.ExecutionId.Value, question.Id, asking.Revision + 1, question.WorkItemName, question.CallKey,
+                    question.Asker, question.Text, question.Choices.ToArray(), question.Role).ConfigureAwait(false);
+                await AdvanceAsync(connection, tx, asked, asking.Phase, asking.Revision + 1, ct).ConfigureAwait(false);
+                return await CommittedAsync(connection, tx, asked, ct).ConfigureAwait(false);
+
+            case AnswerQuestionCommit answered:
+                var questioning = await LockExecutionAsync(connection, tx, answered.ExecutionId, ct).ConfigureAwait(false);
+                if (questioning is null || questioning.Tenant != answered.Tenant || questioning.Revision != answered.ExpectedRevision
+                    || questioning.Phase != ExecutionPhase.Running
+                    || questioning.QuestionNamed(answered.QuestionId) is not { IsAnswered: false })
+                    return new CommitOutcome(CommitOutcomeKind.Conflict, null, null);
+
+                await ExecuteAsync(connection, tx, ct,
+                    "update kernel.question set answer = $1, answerer = $2 where execution_id = $3 and question_id = $4",
+                    answered.Answer, answered.Answerer, answered.ExecutionId.Value, answered.QuestionId).ConfigureAwait(false);
+                await AdvanceAsync(connection, tx, answered, questioning.Phase, questioning.Revision + 1, ct).ConfigureAwait(false);
+                return await CommittedAsync(connection, tx, answered, ct).ConfigureAwait(false);
+
             case AcceptDelegationCommit acceptCommit:
                 var accepting = await LockExecutionAsync(connection, tx, acceptCommit.ExecutionId, ct).ConfigureAwait(false);
                 if (accepting is null || accepting.Tenant != acceptCommit.Tenant || accepting.Revision != acceptCommit.ExpectedRevision
@@ -848,8 +883,32 @@ public sealed class PostgresExecutionStore : IExecutionStore, ITimerStore, IExte
         var timers = await LoadTimersAsync(connection, tx, id, ct).ConfigureAwait(false);
         var delegations = await LoadDelegationsAsync(connection, tx, id, ct).ConfigureAwait(false);
         var externalDelegations = await LoadExternalDelegationsAsync(connection, tx, id, ct).ConfigureAwait(false);
+        var questions = await LoadQuestionsAsync(connection, tx, id, ct).ConfigureAwait(false);
         return new ExecutionState(id, tenant, application, phase, revision, artifacts, calls, steps, input, thresholdReached, profiles, allocations, capabilityCalls, spaces, interactions, verdicts, splitItems, gateVerdicts, timers, delegations, package,
-            externalDelegations);
+            externalDelegations, questions);
+    }
+
+    private static async Task<Question[]> LoadQuestionsAsync(NpgsqlConnection connection, NpgsqlTransaction? tx, ExecutionId id, CancellationToken ct)
+    {
+        await using var command = new NpgsqlCommand(
+            """
+            select question_id, work_item_name, call_key, asker, question_text, choices, answer_role, answer, answerer
+            from kernel.question where execution_id = $1 order by asked_revision
+            """,
+            connection, tx);
+        command.Parameters.AddWithValue(id.Value);
+        await using var reader = await command.ExecuteReaderAsync(ct).ConfigureAwait(false);
+        var questions = new List<Question>();
+        while (await reader.ReadAsync(ct).ConfigureAwait(false))
+        {
+            questions.Add(new Question(
+                reader.GetString(0), reader.GetString(1), reader.GetString(2), reader.GetString(3), reader.GetString(4),
+                reader.GetFieldValue<string[]>(5), reader.GetString(6),
+                reader.IsDBNull(7) ? null : reader.GetString(7),
+                reader.IsDBNull(8) ? null : reader.GetString(8)));
+        }
+
+        return questions.ToArray();
     }
 
     private static async Task<DelegationLink[]> LoadDelegationsAsync(NpgsqlConnection connection, NpgsqlTransaction? tx, ExecutionId id, CancellationToken ct)

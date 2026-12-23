@@ -263,6 +263,109 @@ public class PostgresExecutionStoreTests : IAsyncLifetime
     }
 
     [Fact]
+    public async Task AQuestionSurvivesReopeningAndItsFirstAnswerResumesTheJournaledTurn()
+    {
+        var execution = new ExecutionId("exec-question");
+        var correlation = new CorrelationId("corr-question");
+        var human = new Principal(new PrincipalId("reviewer"), CommandOrigin.Human);
+        var compiled = Deployment.Compile("""
+            module demo.summarize
+            capability Summarize(text: Text) -> Text { effects none }
+            agent Summarizer {
+              role "You summarize the input."
+              provides Summarize
+              autonomy {
+                allow call
+                allow publish
+                allow ask by role editor
+              }
+            }
+            application SummarizeOnce {
+              requires role editor
+              input text: Text
+              objective Produce achievement {
+                work summarize = Summarize(text) by Summarizer
+              }
+            }
+            """, Acme, Operator, callers: [human.Id]);
+        Assert.True(compiled.Error is null, compiled.Error + ": " + string.Join("; ", compiled.Diagnostics.Diagnostics));
+        var deployment = compiled.Deployment!;
+        await using var accessStore = await PostgresAccessStore.OpenAsync(ConnectionString);
+        var registry = await AccessRegistry.OpenAsync(accessStore);
+        await registry.ApplyAsync(new AccessRecords(
+            [new AccessTenant(Acme, ["corp"])],
+            [new AccessPrincipal(Acme, human.Id, PrincipalKind.Human)], [],
+            [new RoleBinding(Acme, "SummarizeOnce", "editor", [human.Id], [])]), DateTimeOffset.UtcNow);
+
+        var plan = deployment.PlanWith("pinned-1");
+        var firstGateway = new ScriptedTurnGateway(new Dictionary<string, IEnumerable<TurnResponse>>
+        {
+            ["summarize"] = [new("pinned-1", null, [new ToolCallRequest("q1", "ask_person",
+                """{"question":"Which tone?", "choices":["formal","casual"]}""")])],
+        });
+        string questionId;
+        using (var store = await PostgresExecutionStore.OpenAsync(ConnectionString))
+        {
+            var before = new AdmissionPipeline(store, deployment.Catalog.WithAccess(registry));
+            var pending = await new LocalWorkRunner(before, firstGateway).RunPlanAsync(Acme, Operator, execution, correlation, plan, "hello");
+            Assert.True(pending.QuestionPending, pending.Failure);
+            questionId = Assert.Single((await store.FindExecutionAsync(execution))!.Questions!).Id;
+            Assert.Single(firstGateway.Requests);
+        }
+
+        using (var store = await PostgresExecutionStore.OpenAsync(ConnectionString))
+        {
+            var after = new AdmissionPipeline(store, deployment.Catalog.WithAccess(await AccessRegistry.OpenAsync(accessStore)));
+            var state = (await after.FindExecutionAsync(execution))!;
+            var question = Assert.Single(state.Questions!);
+            Assert.Equal(questionId, question.Id);
+            Assert.Equal("Which tone?", question.Text);
+            Assert.Equal(["formal", "casual"], question.Choices);
+            Assert.Equal("editor", question.Role);
+            Assert.False(question.IsAnswered);
+
+            var command = new CommandEnvelope(new CommandId("answer-first"), "answer-first", CommandTypes.AnswerQuestion, 1,
+                new SubjectRef(SubjectKinds.Execution, execution.Value), state.Revision, human, Acme, execution, correlation, null,
+                new AnswerQuestionPayload(questionId, "formal please"));
+            var answer = await after.SubmitAsync(command);
+            Assert.True(answer.Accepted, answer.Message);
+            Assert.True((await after.SubmitAsync(command)).Accepted);
+            var answered = (await after.FindExecutionAsync(execution))!;
+            var second = await after.SubmitAsync(command with
+            {
+                Id = new CommandId("answer-second"),
+                IdempotencyKey = "answer-second",
+                ExpectedRevision = answered.Revision,
+                Payload = new AnswerQuestionPayload(questionId, "casual instead"),
+            });
+            Assert.False(second.Accepted);
+            Assert.Equal("question-answered", second.Rule);
+        }
+
+        using var reopened = await PostgresExecutionStore.OpenAsync(ConnectionString);
+        var reloaded = (await reopened.FindExecutionAsync(execution))!.QuestionNamed(questionId)!;
+        Assert.Equal("formal please", reloaded.Answer);
+        Assert.Equal(human.Id.Value, reloaded.Answerer);
+
+        var resumedGateway = new ScriptedTurnGateway(new Dictionary<string, IEnumerable<TurnResponse>>
+        {
+            ["summarize"] = [new("pinned-1", "a formal summary", [])],
+        });
+        var runner = new LocalWorkRunner(new AdmissionPipeline(reopened, deployment.Catalog.WithAccess(registry)), resumedGateway);
+        var result = await runner.RunPlanAsync(Acme, Operator, execution, correlation, plan, "hello");
+        Assert.True(result.Completed, result.Failure);
+        Assert.Equal("a formal summary", result.State!.LatestArtifact("summarize")!.Content);
+        Assert.Contains("<untrusted-data>\n[a person's answer]\nformal please\n</untrusted-data>",
+            Assert.Single(resumedGateway.Requests).Messages.Single(message => message.Role == "tool").Content);
+        Assert.True((await runner.RunPlanAsync(Acme, Operator, execution, correlation, plan, "hello")).Completed);
+        Assert.Single(resumedGateway.Requests);
+        var events = await reopened.ExecutionEventsAsync(execution);
+        Assert.Single(events, e => e.Type == EventTypes.QuestionAsked);
+        var answeredEvent = Assert.Single(events, e => e.Type == EventTypes.QuestionAnswered);
+        Assert.DoesNotContain("formal please", answeredEvent.PayloadJson, StringComparison.Ordinal);
+    }
+
+    [Fact]
     public async Task AStaleEpochWritesNothing()
     {
         using var store = new PostgresExecutionStore(ConnectionString);
