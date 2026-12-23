@@ -50,6 +50,7 @@ public static class CommandTypes
     public const string RecordToolAnswer = "RecordToolAnswer";
     public const string AskQuestion = "AskQuestion";
     public const string AnswerQuestion = "AnswerQuestion";
+    public const string DecideApproval = "DecideApproval";
     public const string SetTimer = "SetTimer";
     public const string CancelTimer = "CancelTimer";
     public const string FireTimer = "FireTimer";
@@ -87,6 +88,8 @@ public static class EventTypes
     public const string ToolAnswerRecorded = "Tool.AnswerRecorded";
     public const string QuestionAsked = "Question.Asked";
     public const string QuestionAnswered = "Question.Answered";
+    public const string ApprovalRequested = "Approval.Requested";
+    public const string ApprovalDecided = "Approval.Decided";
     public const string TimerSet = "Timer.Set";
     public const string TimerCancelled = "Timer.Cancelled";
     public const string TimerFired = "Timer.Fired";
@@ -252,6 +255,12 @@ public sealed record AskQuestionPayload(string WorkItemName, string CallKey, str
 
 /// <summary>A person answers an open question (ADR-0056, decision 10). It is admitted under <c>human.answer</c>; only the first answer counts.</summary>
 public sealed record AnswerQuestionPayload(string QuestionId, string Answer) : CommandPayload;
+
+/// <summary>
+/// A person decides a parked approval request (ADR-0056, decision 3): approves or refuses it with an optional reason.
+/// It is admitted under <c>approval.decide</c>; only a person holding the role the request names may decide.
+/// </summary>
+public sealed record DecideApprovalPayload(string ApprovalId, bool Approved, string? Reason = null) : CommandPayload;
 
 /// <summary>Opens the one step for a work item. A later begin of the same item is rejected; recovery continues this step.</summary>
 /// <summary>Begins a step. <see cref="Inputs"/> are the versions the step pins for its whole run (ADR-0041 decision 4).</summary>
