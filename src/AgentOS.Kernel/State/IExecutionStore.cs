@@ -242,6 +242,28 @@ public sealed record AnswerQuestionCommit(
     string Answer,
     string Answerer) : CommitRequest(Tenant, ExecutionId, Idempotency, Event);
 
+/// <summary>Parks a command awaiting a person's approval (ADR-0056, decision 1). Nothing in the command takes effect.</summary>
+public sealed record ParkApprovalCommit(
+    TenantId Tenant,
+    ExecutionId ExecutionId,
+    IdempotencyRecord Idempotency,
+    PendingEvent Event,
+    long ExpectedRevision,
+    ApprovalRequest Approval) : CommitRequest(Tenant, ExecutionId, Idempotency, Event);
+
+/// <summary>Records the first decision on a pending approval (ADR-0056, decision 3). A second decision conflicts.</summary>
+public sealed record DecideApprovalCommit(
+    TenantId Tenant,
+    ExecutionId ExecutionId,
+    IdempotencyRecord Idempotency,
+    PendingEvent Event,
+    long ExpectedRevision,
+    string ApprovalId,
+    ApprovalStatus Status,
+    string Decider,
+    string? Reason,
+    bool Used) : CommitRequest(Tenant, ExecutionId, Idempotency, Event);
+
 /// <summary>Records an acceptance (ADR-0051, rule 5): the proposed link takes effect and the open step passes to the delegatee.</summary>
 public sealed record AcceptDelegationCommit(
     TenantId Tenant,

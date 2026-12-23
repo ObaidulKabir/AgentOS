@@ -156,9 +156,10 @@ public static class BuiltInTools
 /// One unconditional application policy rule. Rules from every policy are combined and the
 /// most restrictive wins: deny, then require-approval, then allow (Domain Model §11.5).
 /// An action with no policy rule is allowed. An allow that depends on a <c>where</c> expression
-/// is not installed, because that condition is not evaluated yet.
+/// is not installed, because that condition is not evaluated yet. <see cref="Role"/> names the
+/// role that may decide when <see cref="Verdict"/> is <see cref="AutonomyVerdict.RequireApproval"/> (ADR-0056).
 /// </summary>
-public sealed record PolicyConstraint(string ActionKey, AutonomyVerdict Verdict);
+public sealed record PolicyConstraint(string ActionKey, AutonomyVerdict Verdict, string? Role = null);
 
 /// <summary>
 /// One application limit on model calls. A null <see cref="HardLimit"/> means the source
@@ -240,6 +241,8 @@ public static class AdmissionActions
     public const string Ask = "human.ask";
     /// <summary>A person answering an agent's question (ADR-0056, decision 10).</summary>
     public const string Answer = "human.answer";
+    /// <summary>A person deciding a parked approval request (ADR-0056, decision 3).</summary>
+    public const string DecideApproval = "approval.decide";
 
     /// <summary>The autonomy action for messaging one recipient. Autonomy is checked per recipient (ADR-0042).</summary>
     public static string MessageTo(string recipient) => Message + ":" + recipient;
@@ -449,6 +452,14 @@ public sealed class AdmissionCatalog
 
         return PolicyDecision.Allow;
     }
+
+    /// <summary>The role named on the agent's <c>require approval</c> rule for <paramref name="actionKey"/>, or null if unnamed.</summary>
+    public string? AutonomyApprovalRoleFor(PrincipalId agent, string actionKey) =>
+        _autonomy.FirstOrDefault(rule => rule.Agent == agent && rule.ActionKey == actionKey && rule.Verdict == AutonomyVerdict.RequireApproval && !string.IsNullOrWhiteSpace(rule.Role))?.Role;
+
+    /// <summary>The role named on the policy's <c>require approval</c> rule for <paramref name="actionKey"/>, or null if unnamed.</summary>
+    public string? PolicyApprovalRoleFor(string actionKey) =>
+        _policies.FirstOrDefault(rule => rule.ActionKey == actionKey && rule.Verdict == AutonomyVerdict.RequireApproval && !string.IsNullOrWhiteSpace(rule.Role))?.Role;
 
     /// <summary>
     /// One new model call needs a free reservation. The smallest hard cap wins.

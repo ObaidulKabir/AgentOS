@@ -409,6 +409,43 @@ public sealed class InMemoryExecutionStore : IExecutionStore, ITimerStore, IExte
                     _idempotency[idemKey] = answerCommit.Idempotency;
                     return new CommitOutcome(CommitOutcomeKind.Committed, answerCommit.Idempotency, withAnswer);
 
+                case ParkApprovalCommit parkCommit:
+                    if (!_executions.TryGetValue(parkCommit.ExecutionId, out var parking)
+                        || parking.Tenant != parkCommit.Tenant
+                        || parking.Revision != parkCommit.ExpectedRevision
+                        || parking.Phase != ExecutionPhase.Running
+                        || parking.ApprovalNamed(parkCommit.Approval.Id) is not null)
+                    {
+                        return new CommitOutcome(CommitOutcomeKind.Conflict, null, null);
+                    }
+
+                    var withApproval = parking with { Approvals = (parking.Approvals ?? []).Append(parkCommit.Approval).ToArray(), Revision = parking.Revision + 1 };
+                    AppendExecution(withApproval, parkCommit.Event, withApproval.Revision);
+                    _executions[withApproval.Id] = withApproval;
+                    _idempotency[idemKey] = parkCommit.Idempotency;
+                    return new CommitOutcome(CommitOutcomeKind.Committed, parkCommit.Idempotency, withApproval);
+
+                case DecideApprovalCommit decideCommit:
+                    if (!_executions.TryGetValue(decideCommit.ExecutionId, out var deciding)
+                        || deciding.Tenant != decideCommit.Tenant
+                        || deciding.Revision != decideCommit.ExpectedRevision
+                        || deciding.Phase != ExecutionPhase.Running
+                        || deciding.ApprovalNamed(decideCommit.ApprovalId) is not { IsPending: true })
+                    {
+                        return new CommitOutcome(CommitOutcomeKind.Conflict, null, null);
+                    }
+
+                    var approvals = deciding.Approvals!
+                        .Select(approval => approval.Id == decideCommit.ApprovalId
+                            ? approval with { Status = decideCommit.Status, Decider = decideCommit.Decider, Reason = decideCommit.Reason, Used = decideCommit.Used }
+                            : approval)
+                        .ToArray();
+                    var withDecision = deciding with { Approvals = approvals, Revision = deciding.Revision + 1 };
+                    AppendExecution(withDecision, decideCommit.Event, withDecision.Revision);
+                    _executions[withDecision.Id] = withDecision;
+                    _idempotency[idemKey] = decideCommit.Idempotency;
+                    return new CommitOutcome(CommitOutcomeKind.Committed, decideCommit.Idempotency, withDecision);
+
                 case AcceptDelegationCommit acceptCommit:
                     if (!_executions.TryGetValue(acceptCommit.ExecutionId, out var accepting)
                         || accepting.Tenant != acceptCommit.Tenant
