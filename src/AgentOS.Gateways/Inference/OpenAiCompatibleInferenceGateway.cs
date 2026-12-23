@@ -1,4 +1,6 @@
+using System.Collections.Concurrent;
 using System.Net.Http.Headers;
+using System.Text;
 using System.Text.Json;
 using System.Text.Json.Nodes;
 
@@ -108,6 +110,8 @@ public sealed record TokenPrice(decimal InputUsdPerMillion, decimal OutputUsdPer
 /// message and the input the user message. Every failure other than the caller's own cancellation
 /// becomes an <see cref="InferenceException"/>, so a run that cannot reach the model stays
 /// resumable instead of crashing. Safe for concurrent calls.
+/// It streams with <c>stream: true</c> (ADR-0057): the chunks are put back together into the response a call without streaming gets,
+/// so the answer, its tool calls, its cost and its token counts are the same either way.
 /// </summary>
 public sealed class OpenAiCompatibleInferenceGateway : IInferenceGateway
 {
@@ -115,6 +119,7 @@ public sealed class OpenAiCompatibleInferenceGateway : IInferenceGateway
 
     private readonly Dictionary<string, ProviderConnection> _connections;
     private readonly HttpClient _http;
+    private readonly ConcurrentDictionary<string, bool> _noStreaming = new(StringComparer.Ordinal);
 
     /// <summary>
     /// An <see cref="HttpClient"/> for hosts. A long answer can take minutes, and HttpClient's
@@ -134,11 +139,56 @@ public sealed class OpenAiCompatibleInferenceGateway : IInferenceGateway
     {
         ArgumentNullException.ThrowIfNull(request);
         var connection = Connection(request.OfferingId);
-        var payload = Payload(connection, new JsonArray(
+        var body = await PostAsync(request.OfferingId, connection, CompletionPayload(connection, request), cancellationToken).ConfigureAwait(false);
+        return CompletionOf(request.OfferingId, body, connection);
+    }
+
+    /// <summary>
+    /// <see cref="CompleteAsync"/>, streamed: <paramref name="onText"/> gets the text as the provider writes it. An offering whose provider
+    /// refuses streaming is asked again without it, then no longer asked to stream; its text is then reported once.
+    /// </summary>
+    public async Task<InferenceResponse> StreamAsync(InferenceRequest request, Action<string> onText, CancellationToken cancellationToken = default)
+    {
+        ArgumentNullException.ThrowIfNull(request);
+        ArgumentNullException.ThrowIfNull(onText);
+        var connection = Connection(request.OfferingId);
+        var (body, streamed) = await StreamPostAsync(request.OfferingId, connection, CompletionPayload(connection, request), onText, cancellationToken).ConfigureAwait(false);
+        var response = body is null
+            ? await CompleteAsync(request, cancellationToken).ConfigureAwait(false)
+            : CompletionOf(request.OfferingId, body, connection);
+        if (!streamed)
+        {
+            onText(response.Content);
+        }
+
+        return response;
+    }
+
+    /// <summary><see cref="CompleteTurnAsync"/>, streamed. Only text content is reported; tool-call arguments are not (ADR-0057, decision 3).</summary>
+    public async Task<TurnResponse> StreamTurnAsync(TurnRequest request, Action<string> onText, CancellationToken cancellationToken = default)
+    {
+        ArgumentNullException.ThrowIfNull(request);
+        ArgumentNullException.ThrowIfNull(onText);
+        var connection = Connection(request.OfferingId);
+        var (body, streamed) = await StreamPostAsync(request.OfferingId, connection, TurnPayload(connection, request), onText, cancellationToken).ConfigureAwait(false);
+        var response = body is null
+            ? await CompleteTurnAsync(request, cancellationToken).ConfigureAwait(false)
+            : TurnOf(request.OfferingId, body, connection);
+        if (!streamed && response.Content is { Length: > 0 } content)
+        {
+            onText(content);
+        }
+
+        return response;
+    }
+
+    private static JsonObject CompletionPayload(ProviderConnection connection, InferenceRequest request) =>
+        Payload(connection, new JsonArray(
             new JsonObject { ["role"] = "system", ["content"] = request.Instruction },
             new JsonObject { ["role"] = "user", ["content"] = request.InputText }));
-        var body = await PostAsync(request.OfferingId, connection, payload, cancellationToken).ConfigureAwait(false);
 
+    private InferenceResponse CompletionOf(string offeringId, string body, ProviderConnection connection)
+    {
         string? content;
         try
         {
@@ -146,16 +196,16 @@ public sealed class OpenAiCompatibleInferenceGateway : IInferenceGateway
         }
         catch (JsonException)
         {
-            throw new InferenceException($"Offering '{request.OfferingId}' answered with something other than a chat completion.");
+            throw new InferenceException($"Offering '{offeringId}' answered with something other than a chat completion.");
         }
 
         if (string.IsNullOrWhiteSpace(content))
         {
-            throw new InferenceException($"Offering '{request.OfferingId}' returned no text{Detail(body, connection)}.");
+            throw new InferenceException($"Offering '{offeringId}' returned no text{Detail(body, connection)}.");
         }
 
         var usage = ReportedTokenUsage.Read(body, "prompt_tokens", "completion_tokens");
-        return new InferenceResponse(request.OfferingId, content, ReportedTokenUsage.Cost(usage.Input, usage.Output, connection.Price), usage.Input, usage.Output);
+        return new InferenceResponse(offeringId, content, ReportedTokenUsage.Cost(usage.Input, usage.Output, connection.Price), usage.Input, usage.Output);
     }
 
     /// <summary>
@@ -166,6 +216,12 @@ public sealed class OpenAiCompatibleInferenceGateway : IInferenceGateway
     {
         ArgumentNullException.ThrowIfNull(request);
         var connection = Connection(request.OfferingId);
+        var body = await PostAsync(request.OfferingId, connection, TurnPayload(connection, request), cancellationToken).ConfigureAwait(false);
+        return TurnOf(request.OfferingId, body, connection);
+    }
+
+    private static JsonObject TurnPayload(ProviderConnection connection, TurnRequest request)
+    {
         var payload = Payload(connection, new JsonArray(request.Messages.Select(ToJson).ToArray<JsonNode?>()));
         if (request.Tools.Count > 0)
         {
@@ -181,16 +237,19 @@ public sealed class OpenAiCompatibleInferenceGateway : IInferenceGateway
             }).ToArray());
         }
 
-        var body = await PostAsync(request.OfferingId, connection, payload, cancellationToken).ConfigureAwait(false);
+        return payload;
+    }
 
-        var (content, calls) = AnswerOf(request.OfferingId, body, connection);
+    private TurnResponse TurnOf(string offeringId, string body, ProviderConnection connection)
+    {
+        var (content, calls) = AnswerOf(offeringId, body, connection);
         if (content is null && calls.Count == 0)
         {
-            throw new InferenceException($"Offering '{request.OfferingId}' returned neither text nor a tool request{Detail(body, connection)}.");
+            throw new InferenceException($"Offering '{offeringId}' returned neither text nor a tool request{Detail(body, connection)}.");
         }
 
         var usage = ReportedTokenUsage.Read(body, "prompt_tokens", "completion_tokens");
-        return new TurnResponse(request.OfferingId, content, calls, ReportedTokenUsage.Cost(usage.Input, usage.Output, connection.Price), usage.Input, usage.Output);
+        return new TurnResponse(offeringId, content, calls, ReportedTokenUsage.Cost(usage.Input, usage.Output, connection.Price), usage.Input, usage.Output);
     }
 
     private ProviderConnection Connection(string offeringId) =>
@@ -270,6 +329,235 @@ public sealed class OpenAiCompatibleInferenceGateway : IInferenceGateway
         {
             throw new InferenceException($"Offering '{offeringId}' answered with something other than a chat completion.");
         }
+    }
+
+    /// <summary>
+    /// Sends one streamed chat completion request and puts the chunks back together into the body a call without streaming gets.
+    /// Body null: the provider refused streaming, so ask again without it. Streamed false: the provider answered with a plain body,
+    /// whose text was not reported. A stream that ends before the answer does is a transport failure, so retry and fallback are those
+    /// of any failed call (ADR-0048).
+    /// </summary>
+    private async Task<(string? Body, bool Streamed)> StreamPostAsync(
+        string offeringId, ProviderConnection connection, JsonObject payload, Action<string> onText, CancellationToken cancellationToken)
+    {
+        if (_noStreaming.ContainsKey(offeringId))
+        {
+            return (null, false);
+        }
+
+        payload["stream"] = true;
+        payload["stream_options"] = new JsonObject { ["include_usage"] = true };
+        using var message = new HttpRequestMessage(HttpMethod.Post, Endpoint(connection))
+        {
+            Content = new StringContent(payload.ToJsonString(), Encoding.UTF8, "application/json"),
+        };
+        message.Headers.Authorization = new AuthenticationHeaderValue("Bearer", connection.ApiKey);
+        message.Headers.Accept.Add(new MediaTypeWithQualityHeaderValue("text/event-stream"));
+
+        // With headers-first reading, HttpClient's timeout stops at the headers, so the whole call gets the same limit here.
+        using var limit = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
+        if (_http.Timeout != Timeout.InfiniteTimeSpan)
+        {
+            limit.CancelAfter(_http.Timeout);
+        }
+
+        try
+        {
+            using var response = await _http.SendAsync(message, HttpCompletionOption.ResponseHeadersRead, limit.Token).ConfigureAwait(false);
+            if (!response.IsSuccessStatusCode)
+            {
+                var error = await response.Content.ReadAsStringAsync(limit.Token).ConfigureAwait(false);
+                var code = (int)response.StatusCode;
+                if (ServerSentEvents.IsStreamingRefusal(code, error))
+                {
+                    _noStreaming[offeringId] = true;
+                    return (null, false);
+                }
+
+                throw new InferenceException(
+                    $"Offering '{offeringId}' failed: the provider answered {code}{Detail(error, connection)}.",
+                    isTransportFailure: code >= 500);
+            }
+
+            string body;
+            var streamed = ServerSentEvents.IsEventStream(response);
+            if (streamed)
+            {
+                await using var stream = await response.Content.ReadAsStreamAsync(limit.Token).ConfigureAwait(false);
+                body = await AssembleAsync(offeringId, connection, stream, onText, limit.Token).ConfigureAwait(false);
+            }
+            else
+            {
+                body = await response.Content.ReadAsStringAsync(limit.Token).ConfigureAwait(false);
+            }
+
+            if (IsCutOff(body))
+            {
+                throw AnswerLimit.Exceeded(offeringId, connection);
+            }
+
+            return (body, streamed);
+        }
+        catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
+        {
+            throw;
+        }
+        catch (OperationCanceledException)
+        {
+            throw new InferenceException($"Offering '{offeringId}' timed out.", isTransportFailure: true);
+        }
+        catch (HttpRequestException ex)
+        {
+            throw new InferenceException(
+                $"Offering '{offeringId}' could not be reached: {Redact(ex.Message, connection)}",
+                isTransportFailure: true);
+        }
+        catch (IOException)
+        {
+            throw new InferenceException($"Offering '{offeringId}' broke off its stream before the answer was complete.", isTransportFailure: true);
+        }
+        catch (JsonException)
+        {
+            throw new InferenceException($"Offering '{offeringId}' answered with something other than a chat completion.");
+        }
+    }
+
+    /// <summary>Reads the chunks of a streamed chat completion and returns them as one chat completion body.</summary>
+    private static async Task<string> AssembleAsync(
+        string offeringId, ProviderConnection connection, Stream stream, Action<string> onText, CancellationToken cancellationToken)
+    {
+        var text = new StringBuilder();
+        var calls = new SortedDictionary<int, StreamedToolCall>();
+        string? finish = null;
+        JsonNode? usage = null;
+        var done = false;
+        await foreach (var sent in ServerSentEvents.ReadAsync(stream, cancellationToken).ConfigureAwait(false))
+        {
+            if (sent.Data.Trim() == "[DONE]")
+            {
+                done = true;
+                break;
+            }
+
+            using var chunk = JsonDocument.Parse(sent.Data);
+            var root = chunk.RootElement;
+            if (root.ValueKind != JsonValueKind.Object)
+            {
+                throw new JsonException("A chunk is not an object.");
+            }
+
+            if (root.TryGetProperty("error", out _))
+            {
+                // A provider that fails mid-answer (OpenRouter's upstream errors) says so in a chunk.
+                throw new InferenceException($"Offering '{offeringId}' failed while streaming{Detail(sent.Data, connection)}.", isTransportFailure: true);
+            }
+
+            if (root.TryGetProperty("usage", out var reported) && reported.ValueKind == JsonValueKind.Object)
+            {
+                usage = JsonNode.Parse(reported.GetRawText());
+            }
+
+            if (!root.TryGetProperty("choices", out var choices) || choices.ValueKind != JsonValueKind.Array || choices.GetArrayLength() == 0)
+            {
+                continue;
+            }
+
+            var choice = choices[0];
+            if (choice.ValueKind != JsonValueKind.Object)
+            {
+                continue;
+            }
+
+            if (choice.TryGetProperty("delta", out var delta) && delta.ValueKind == JsonValueKind.Object)
+            {
+                if (delta.TryGetProperty("content", out var piece) && piece.ValueKind == JsonValueKind.String && piece.GetString() is { Length: > 0 } written)
+                {
+                    text.Append(written);
+                    onText(written);
+                }
+
+                if (delta.TryGetProperty("tool_calls", out var requested) && requested.ValueKind == JsonValueKind.Array)
+                {
+                    foreach (var part in requested.EnumerateArray())
+                    {
+                        if (part.ValueKind != JsonValueKind.Object)
+                        {
+                            continue;
+                        }
+
+                        var index = part.TryGetProperty("index", out var at) && at.ValueKind == JsonValueKind.Number && at.TryGetInt32(out var i) ? i : calls.Count;
+                        if (!calls.TryGetValue(index, out var call))
+                        {
+                            call = new StreamedToolCall();
+                            calls[index] = call;
+                        }
+
+                        if (part.TryGetProperty("id", out var id) && id.ValueKind == JsonValueKind.String && id.GetString() is { Length: > 0 } callId)
+                        {
+                            call.Id = callId;
+                        }
+
+                        if (part.TryGetProperty("function", out var function) && function.ValueKind == JsonValueKind.Object)
+                        {
+                            if (function.TryGetProperty("name", out var name) && name.ValueKind == JsonValueKind.String && name.GetString() is { Length: > 0 } callName)
+                            {
+                                call.Name = call.Name is null ? callName : call.Name + callName;
+                            }
+
+                            if (function.TryGetProperty("arguments", out var arguments) && arguments.ValueKind == JsonValueKind.String)
+                            {
+                                call.Arguments.Append(arguments.GetString());
+                            }
+                        }
+                    }
+                }
+            }
+
+            if (choice.TryGetProperty("finish_reason", out var reason) && reason.ValueKind == JsonValueKind.String)
+            {
+                finish = reason.GetString();
+            }
+        }
+
+        if (!done && finish is null)
+        {
+            throw new InferenceException($"Offering '{offeringId}' broke off its stream before the answer was complete.", isTransportFailure: true);
+        }
+
+        var message = new JsonObject { ["role"] = "assistant", ["content"] = text.Length > 0 ? text.ToString() : null };
+        if (calls.Count > 0)
+        {
+            message["tool_calls"] = new JsonArray(calls.Values.Select(call => (JsonNode?)new JsonObject
+            {
+                ["id"] = call.Id,
+                ["type"] = "function",
+                ["function"] = new JsonObject
+                {
+                    ["name"] = call.Name,
+                    ["arguments"] = call.Arguments.Length > 0 ? call.Arguments.ToString() : "{}",
+                },
+            }).ToArray());
+        }
+
+        var body = new JsonObject
+        {
+            ["choices"] = new JsonArray(new JsonObject { ["index"] = 0, ["message"] = message, ["finish_reason"] = finish }),
+        };
+        if (usage is not null)
+        {
+            body["usage"] = usage;
+        }
+
+        return body.ToJsonString();
+    }
+
+    private sealed class StreamedToolCall
+    {
+        public string? Id { get; set; }
+
+        public string? Name { get; set; }
+
+        public StringBuilder Arguments { get; } = new();
     }
 
     /// <summary>The model stopped because it ran out of output tokens, so the answer is only part of one.</summary>

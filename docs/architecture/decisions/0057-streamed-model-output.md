@@ -72,11 +72,22 @@ The journal must not change for this. A model call is journaled once, complete (
 
 Built under DevWeave `AOS-W-STREAM-RELAY-AND-LOOP`:
 
-- `IInferenceGateway` has `StreamAsync` and `StreamTurnAsync`. Their default calls `CompleteAsync` or `CompleteTurnAsync` and reports the whole text once, so every existing adapter still works (AC-4). `RoutedInferenceGateway` passes streaming through to the adapter that owns the offering. No adapter streams for real yet; that is `AOS-W-STREAM-PROVIDER-ADAPTERS`.
+- `IInferenceGateway` has `StreamAsync` and `StreamTurnAsync`. Their default calls `CompleteAsync` or `CompleteTurnAsync` and reports the whole text once, so every existing adapter still works (AC-4). `RoutedInferenceGateway` passes streaming through to the adapter that owns the offering. Real streaming in the adapters came next, in `AOS-W-STREAM-PROVIDER-ADAPTERS` (see *Provider streaming* below).
 - The port is `IModelOutputRelay` in `AgentOS.Agent` (`ModelOutputRelay.cs`). It carries `ModelOutputPart` (with the offset in the call's text), `ModelOutputReset` and `ModelOutputEnded`, each naming the execution, the work item, the call's journal key and the attempt. `InHostModelOutputRelay` keeps the text so far of each open attempt (up to 1,000,000 characters), so a reader who joins mid-answer first gets it at offset 0. Each reader has a queue of 1,024 outputs that drops the oldest; publishing never blocks.
 - `ModelOutputBatcher` sends text every 100 ms, or once 2,000 characters are waiting, and at the end. Dropped without finishing, it sends a reset. A relay that throws is ignored.
 - `StandardLoop` and `LocalWorkRunner` take an optional relay and clock. With a relay, an agent's plain calls and tool turns stream; gate judges do not. Without one, nothing changes. The journal and events are the same as without streaming (AC-1 and AC-2 are tested in `StreamingRunTests`).
 - Not yet: `?output=true` on the event stream, the SDK and `aos` (`AOS-W-STREAM-EVENT-API`, which also checks AC-3), and a relay between hosts.
+
+## Provider streaming
+
+Built under DevWeave `AOS-W-STREAM-PROVIDER-ADAPTERS`:
+
+- `OpenAiCompatibleInferenceGateway` and `AnthropicMessagesInferenceGateway` implement `StreamAsync` and `StreamTurnAsync` with `stream: true`. The OpenAI-compatible adapter also asks for usage on the last chunk (`stream_options.include_usage`). Both read the events with one small reader (`ServerSentEvents.cs`), which skips comment lines such as OpenRouter's while a model thinks.
+- Each adapter puts the stream back together into the body a call without streaming gets, and then reads it with the same code as before. The answer, tool calls (their arguments arriving in parts), cost and token counts are therefore the same either way, and an answer cut off at its output limit fails as before. Only text is reported to readers; tool-call arguments are not.
+- A stream that ends before its end marker, a dropped connection, an OpenRouter error chunk, or an Anthropic `overloaded_error` or `api_error` event is a transport failure, so retry and fallback are those of ADR-0048. Other Anthropic error events are not.
+- A 4xx that blames streaming (not 401, 403, 404, 408 or 429) makes the adapter ask again without streaming and stop asking that offering to stream. A provider that ignores `stream` and answers with a plain body still completes, and its text is reported once.
+- With headers-first reading, `HttpClient.Timeout` stops at the headers, so the adapters apply the same limit to the whole call.
+- Checked against recorded provider streams in `ProviderStreamingTests`; no paid calls.
 
 ## Acceptance criteria for the build
 
