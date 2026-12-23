@@ -101,6 +101,47 @@ public sealed class AgentOsClient
     }
 
     /// <summary>
+    /// Lists an execution's approval requests that the caller may decide (ADR-0056, decisions 13 and 14). Requests for a role
+    /// the caller does not hold are left out by the server, so the caller learns nothing about them.
+    /// </summary>
+    /// <param name="executionId">The execution to inspect.</param>
+    /// <param name="state">Optional filter: <c>pending</c> (default), <c>decided</c>, or <c>all</c>.</param>
+    public async Task<ApprovalList> ListApprovalsAsync(string executionId, string? state = null, CancellationToken cancellationToken = default)
+    {
+        var uri = ExecutionUri(executionId) + "/approvals"
+            + (string.IsNullOrWhiteSpace(state) ? "" : "?state=" + Uri.EscapeDataString(state));
+        using var response = await SendAsync(
+            () => new HttpRequestMessage(HttpMethod.Get, uri), HttpCompletionOption.ResponseContentRead, cancellationToken).ConfigureAwait(false);
+        await ThrowIfRefusedAsync(response, cancellationToken).ConfigureAwait(false);
+        return await ReadAsync<ApprovalList>(response, cancellationToken).ConfigureAwait(false);
+    }
+
+    /// <summary>
+    /// Approves or refuses a pending approval through admission as <c>DecideApproval</c> (ADR-0056, decisions 3 to 5 and 13).
+    /// Approving re-admits the parked command from the permission stage; it takes effect only if it still passes.
+    /// </summary>
+    /// <exception cref="CommandRejectedException">The decision was refused, for example because it was already decided or has expired.</exception>
+    /// <exception cref="AgentOsApiException">No approval with this id may be decided by the caller.</exception>
+    public async Task<DecideApprovalResult> DecideApprovalAsync(
+        string executionId, string approvalId, bool approved, string? reason = null, string? idempotencyKey = null,
+        CancellationToken cancellationToken = default)
+    {
+        ArgumentException.ThrowIfNullOrWhiteSpace(approvalId);
+        var uri = ExecutionUri(executionId) + "/approvals/" + Uri.EscapeDataString(approvalId) + "/decision";
+        var key = string.IsNullOrWhiteSpace(idempotencyKey) ? $"decide:{executionId}:{approvalId}:{Guid.NewGuid():n}" : idempotencyKey;
+        var payload = new { approved, reason, idempotencyKey = key };
+        using var response = await SendAsync(
+            () => new HttpRequestMessage(HttpMethod.Post, uri) { Content = JsonContent.Create(payload, options: Json) },
+            HttpCompletionOption.ResponseContentRead,
+            cancellationToken).ConfigureAwait(false);
+        await ThrowIfRefusedAsync(response, cancellationToken).ConfigureAwait(false);
+        var reply = await ReadAsync<Answer>(response, cancellationToken).ConfigureAwait(false);
+        var execution = reply.Execution ?? throw new CommandRejectedException(
+            response.StatusCode, "Deduplication", "idempotency-key", "conflict", "The idempotency key was already used for another command.");
+        return new DecideApprovalResult(execution, reply.Duplicate, reply.DecidingStage ?? "", reply.Rule ?? "", reply.Trace ?? []);
+    }
+
+    /// <summary>
     /// Answers an open question on an execution through admission as <c>AnswerQuestion</c> (ADR-0056, decisions 10 and 13).
     /// </summary>
     public async Task<AnswerQuestionResult> AnswerQuestionAsync(

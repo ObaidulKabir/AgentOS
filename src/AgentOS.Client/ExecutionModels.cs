@@ -105,6 +105,48 @@ public sealed record QuestionList(string ExecutionId, long Revision, IReadOnlyLi
 /// <summary>An admitted answer to a question. <see cref="Duplicate"/> means an earlier request with the same key already answered it.</summary>
 public sealed record AnswerQuestionResult(Execution Execution, bool Duplicate, string DecidingStage, string Rule, IReadOnlyList<AdmissionStageResult> Trace);
 
+/// <summary>
+/// A command parked until a person holding <see cref="Role"/> decides it (ADR-0056, decisions 1, 13 and 14). The server
+/// shows it only to callers who hold the role and whose access covers the execution.
+/// </summary>
+/// <param name="Id">The approval's id within its execution, such as <c>approval-1</c>.</param>
+/// <param name="WorkItemName">The step that issued the command, when the command names one.</param>
+/// <param name="Requester">The principal that issued the parked command.</param>
+/// <param name="CommandType">The parked command's type: the action asked for, such as <c>PublishArtifact</c>.</param>
+/// <param name="Target">What the command acts on, such as <c>execution:exec-1</c>.</param>
+/// <param name="Arguments">The command's arguments exactly as they will be admitted if approved.</param>
+/// <param name="Stage">The admission stage whose rule asked for approval: <c>Autonomy</c> or <c>Policy</c>.</param>
+/// <param name="Rule">The rule that asked for approval.</param>
+/// <param name="Role">The role whose holders may decide.</param>
+/// <param name="Status"><c>pending</c>, <c>approved</c>, <c>refused</c> or <c>expired</c>.</param>
+/// <param name="Deadline">When it expires with no decision; it is never approved by default.</param>
+/// <param name="Decider">Who decided it, once decided.</param>
+/// <param name="Reason">The decider's reason, if one was given.</param>
+public sealed record ExecutionApproval(
+    string Id,
+    string? WorkItemName,
+    string Requester,
+    string CommandType,
+    string Target,
+    JsonElement Arguments,
+    string Stage,
+    string Rule,
+    string Role,
+    string Status,
+    DateTimeOffset? Deadline = null,
+    string? Decider = null,
+    string? Reason = null)
+{
+    /// <summary>Whether it still waits for a decision.</summary>
+    public bool IsPending => Status == "pending";
+}
+
+/// <summary>The approvals of an execution that the calling principal may decide.</summary>
+public sealed record ApprovalList(string ExecutionId, long Revision, IReadOnlyList<ExecutionApproval> Approvals);
+
+/// <summary>An admitted decision on an approval. <see cref="Duplicate"/> means an earlier request with the same key already decided it.</summary>
+public sealed record DecideApprovalResult(Execution Execution, bool Duplicate, string DecidingStage, string Rule, IReadOnlyList<AdmissionStageResult> Trace);
+
 /// <summary>One live part of a model's answer as it is written (ADR-0057, decision 7). Preview only, never journaled.</summary>
 public sealed record ModelOutputPart(string WorkItemName, string CallKey, int Attempt, int Offset, string Text);
 

@@ -29,10 +29,21 @@ public sealed record StepExplanation(
     IReadOnlyList<CommandDecision> Commands,
     IReadOnlyList<GateResult> Gates,
     IReadOnlyList<ArtifactVersion> Published,
-    IReadOnlyList<QuestionSummary>? Questions = null);
+    IReadOnlyList<QuestionSummary>? Questions = null,
+    IReadOnlyList<ApprovalSummary>? Approvals = null);
 
 /// <summary>One question asked of a person during the step, and who answered it (ADR-0056, decision 15).</summary>
 public sealed record QuestionSummary(string Id, string Asker, string Role, bool Answered, string? Answerer);
+
+/// <summary>
+/// One approval the step's command waited for, who decided it, and whether the command then passed when it was checked again
+/// (ADR-0056, decision 15). The command's arguments are left out: only callers holding the role see them, through the approvals list.
+/// </summary>
+/// <param name="Status"><c>pending</c>, <c>approved</c>, <c>refused</c> or <c>expired</c>.</param>
+/// <param name="DecidedAt">The sequence of the <c>Approval.Decided</c> event; its time is on that event. Null until decided.</param>
+/// <param name="Readmitted">For an approved request, whether the command passed admission again; null otherwise, or until it was checked.</param>
+public sealed record ApprovalSummary(
+    string Id, string CommandType, string Stage, string Rule, string Role, string Status, string? Decider, long? DecidedAt, string? Reason, bool? Readmitted);
 
 public sealed record ArtifactVersion(string WorkItem, int Version, string ContentHash);
 
@@ -76,6 +87,8 @@ public sealed record EvidenceItem(string? Text, string? Kind, int? DraftStart, i
 /// </summary>
 public static partial class StepExplainer
 {
+    private static readonly JsonSerializerOptions PayloadJson = new(JsonSerializerDefaults.Web);
+
     private static readonly IReadOnlyDictionary<string, string> CommandOf = new Dictionary<string, string>(StringComparer.Ordinal)
     {
         [EventTypes.ArtifactPublished] = CommandTypes.PublishArtifact,
@@ -151,7 +164,45 @@ public static partial class StepExplainer
             state.Artifacts.Where(artifact => artifact.WorkItemName == workItem)
                 .Select(artifact => new ArtifactVersion(artifact.WorkItemName, artifact.Version, artifact.ContentHash)).ToArray(),
             (state.Questions ?? []).Where(question => question.WorkItemName == workItem)
-                .Select(question => new QuestionSummary(question.Id, question.Asker, question.Role, question.IsAnswered, question.Answerer)).ToArray());
+                .Select(question => new QuestionSummary(question.Id, question.Asker, question.Role, question.IsAnswered, question.Answerer)).ToArray(),
+            Approvals(state, events, workItem));
+    }
+
+    /// <summary>The approvals asked for by the step's commands, with their decision and the re-check after an approval (ADR-0056, decision 15).</summary>
+    private static ApprovalSummary[] Approvals(ExecutionState state, IReadOnlyList<EventEnvelope> events, string workItem)
+    {
+        var known = events.Where(item => item.Sequence <= state.Revision).ToArray();
+        return (state.Approvals ?? []).Where(approval => ApprovalWorkItem(approval) == workItem).Select(approval =>
+        {
+            long? decidedAt = null;
+            foreach (var item in known.Where(item => item.Type == EventTypes.ApprovalDecided))
+            {
+                using var payload = JsonDocument.Parse(item.PayloadJson);
+                if (Text(payload.RootElement, "approvalId") == approval.Id)
+                {
+                    decidedAt = item.Sequence;
+                    break;
+                }
+            }
+
+            // The kernel re-admits an approved command under the id 'approval-resumed-<approval id>'.
+            bool? readmitted = approval.Status != ApprovalStatus.Approved
+                ? null
+                : known.FirstOrDefault(item => item.CausationId == "approval-resumed-" + approval.Id) is { } resumed
+                    ? resumed.Type != EventTypes.CommandRejected
+                    : null;
+            return new ApprovalSummary(
+                approval.Id, approval.Command.Type, approval.Stage, approval.Rule, approval.Role, ExecutionApi.StatusName(approval.Status),
+                approval.Decider, decidedAt, approval.Reason, readmitted);
+        }).ToArray();
+    }
+
+    private static string? ApprovalWorkItem(ApprovalRequest approval)
+    {
+        var arguments = JsonSerializer.SerializeToElement(approval.Command.Payload, approval.Command.Payload.GetType(), PayloadJson);
+        return arguments.ValueKind == JsonValueKind.Object && arguments.TryGetProperty("workItemName", out var named) && named.ValueKind == JsonValueKind.String
+            ? named.GetString()
+            : null;
     }
 
     /// <summary>
@@ -171,6 +222,14 @@ public static partial class StepExplainer
 
     private static CommandDecision Decision(EventEnvelope item, long? sequence)
     {
+        if (item.Type == EventTypes.ApprovalRequested)
+        {
+            // A parked command is not applied: it waits at approval routing for a person (ADR-0056, decision 1).
+            using var parked = JsonDocument.Parse(item.PayloadJson);
+            return new CommandDecision(sequence, Text(parked.RootElement, "commandType") ?? item.Type, item.Actor.Id.Value, item.Actor.Origin.ToString(),
+                false, nameof(AdmissionStage.ApprovalRouting), Text(parked.RootElement, "rule") ?? "");
+        }
+
         if (item.Type != EventTypes.CommandRejected)
         {
             // An event is written only by a command that every stage let through (ADR-0003).
