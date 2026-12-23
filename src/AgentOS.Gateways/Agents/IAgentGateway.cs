@@ -15,11 +15,24 @@ public sealed record AgentMessage(string MessageId, string Goal, IReadOnlyList<D
 /// <summary>One declared input of a delegated work item, by name.</summary>
 public sealed record DeclaredInput(string Name, string Value);
 
+/// <summary>One part of an artifact returned by an external agent (ADR-0055).</summary>
+/// <param name="Kind">Part kind: <c>text</c> for text parts, or <c>file</c>, <c>raw</c>, <c>url</c>, <c>data</c>, or <c>unknown</c> for non-text parts.</param>
+/// <param name="MediaType">The media type the agent declared for the part, or null when omitted.</param>
+/// <param name="Text">The text content when <see cref="Kind"/> is <c>text</c>; null for non-text parts.</param>
+public sealed record AgentArtifactPart(string Kind, string? MediaType, string? Text);
+
+/// <summary>One artifact returned by a completed external task or direct reply (ADR-0055).</summary>
+public sealed record AgentArtifact(string? ArtifactId, string? Name, IReadOnlyList<AgentArtifactPart> Parts);
+
 /// <summary>
-/// What the external agent answered: its task and the task's state, or a direct reply with no task. States are A2A's
-/// (TASK_STATE_COMPLETED and so on); see <see cref="A2ATaskStates"/>.
+/// What the external agent answered: its task and the task's state, or a direct reply with no task, together with any
+/// artifacts returned. States are A2A's (TASK_STATE_COMPLETED and so on); see <see cref="A2ATaskStates"/>.
 /// </summary>
-public sealed record AgentSendResult(string? TaskId, string? State, string? ReplyText);
+public sealed record AgentSendResult(
+    string? TaskId,
+    string? State,
+    string? ReplyText,
+    IReadOnlyList<AgentArtifact>? Artifacts = null);
 
 /// <summary>
 /// An external agent could not be reached or answered with an error. The message never holds a key. <see cref="Definite"/> is

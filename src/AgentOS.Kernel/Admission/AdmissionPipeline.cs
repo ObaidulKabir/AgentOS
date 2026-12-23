@@ -618,16 +618,33 @@ public sealed class AdmissionPipeline
                 command.Tenant,
                 command.ExecutionId,
                 record,
-                EventFor(command, EventTypes.ArtifactPublished, JsonSerializer.Serialize(new
-                {
-                    workItemName = publish.WorkItemName,
-                    artifactType = publish.ArtifactType,
-                    offeringId = publish.OfferingId,
-                    content = publish.Content,
-                    version = publish.Version,
-                })),
+                EventFor(command, EventTypes.ArtifactPublished, publish.External is { } external
+                    ? JsonSerializer.Serialize(new
+                    {
+                        workItemName = publish.WorkItemName,
+                        artifactType = publish.ArtifactType,
+                        offeringId = publish.OfferingId,
+                        content = publish.Content,
+                        version = publish.Version,
+                        external = new
+                        {
+                            agent = external.Agent,
+                            taskId = external.TaskId,
+                            cardHash = external.CardHash,
+                            heldForPerson = external.HeldForPerson,
+                            holdReason = external.HoldReason,
+                        },
+                    })
+                    : JsonSerializer.Serialize(new
+                    {
+                        workItemName = publish.WorkItemName,
+                        artifactType = publish.ArtifactType,
+                        offeringId = publish.OfferingId,
+                        content = publish.Content,
+                        version = publish.Version,
+                    })),
                 command.ExpectedRevision ?? throw new InvalidOperationException("State stage requires a revision."),
-                new PublishedArtifact(publish.WorkItemName, publish.ArtifactType, publish.OfferingId, publish.Content, publish.Version)),
+                new PublishedArtifact(publish.WorkItemName, publish.ArtifactType, publish.OfferingId, publish.Content, publish.Version, External: publish.External)),
             CompleteExecutionPayload => new ApplyTransitionCommit(
                 command.Tenant,
                 command.ExecutionId,
@@ -1085,7 +1102,8 @@ public sealed class AdmissionPipeline
                 return CheckText(publish.WorkItemName, "work-item-name", "Work item name", MaxNameLength, out problem)
                     && CheckText(publish.ArtifactType, "artifact-type", "Artifact type", MaxNameLength, out problem)
                     && CheckText(publish.OfferingId, "offering-id", "Offering id", MaxNameLength, out problem)
-                    && CheckText(publish.Content, "content", "Artifact content", MaxPayloadChars, out problem);
+                    && CheckText(publish.Content, "content", "Artifact content", MaxPayloadChars, out problem)
+                    && (publish.External is null || CheckExternalProvenance(publish.External, out problem));
             case CommandTypes.SetTimer:
             case CommandTypes.CancelTimer:
             case CommandTypes.FireTimer:
@@ -1561,6 +1579,10 @@ public sealed class AdmissionPipeline
                 && a.Version == input.Version && a.ContentHash == input.ContentHash)) == true:
                 problem = new CheckProblem("input-mismatch", "A step may pin only artifact versions that are published with the stated hash.");
                 return false;
+            case BeginStepPayload begin when begin.Inputs?.Any(input => visible.Artifacts.Any(a => a.WorkItemName == input.WorkItemName
+                && a.Version == input.Version && a.External is { HeldForPerson: true })) == true:
+                problem = new CheckProblem("external-artifact-held", "A step may not use an external artifact while it is held for a person's check (ADR-0055).");
+                return false;
             case CompleteStepPayload when visible is null:
                 problem = new CheckProblem("execution-missing", "Execution does not exist.");
                 return false;
@@ -1581,6 +1603,10 @@ public sealed class AdmissionPipeline
                 return false;
             case CompleteStepPayload done when visible.Artifacts.All(a => a.WorkItemName != done.WorkItemName):
                 problem = new CheckProblem("artifact-missing", "A step completes only after its artifact is published.");
+                return false;
+            case CompleteStepPayload done when visible.LatestArtifact(done.WorkItemName)?.External is { HeldForPerson: true } held:
+                problem = new CheckProblem("external-artifact-held",
+                    $"This work item's draft from external agent '{held.Agent}' is held for a person's check before the work item may complete (ADR-0055).");
                 return false;
             case CompleteExecutionPayload when visible is null:
                 problem = new CheckProblem("execution-missing", "Execution does not exist.");
@@ -1684,6 +1710,11 @@ public sealed class AdmissionPipeline
 
     /// <summary>State rules for a verdict (ADR-0031): the execution runs, the draft exists, and no verdict for it under this criterion yet.</summary>
     /// <summary>State rules for a gate verdict (ADR-0044): the execution runs, the draft exists, and it has no verdict yet.</summary>
+    private static bool HasDraft(ExecutionState state, string workItemName, int draft) =>
+        state.ModelCalls.Any(call => call.WorkItemName == workItemName && call.Turn == draft && call.Content is not null)
+        || (state.ExternalDelegations is { } delegations && draft >= 1 && draft <= delegations.Count
+            && delegations[draft - 1].WorkItemName == workItemName && delegations[draft - 1].IsOpen);
+
     private static bool TryCheckGateVerdict(CommandEnvelope command, ExecutionState? visible, RecordGateVerdictPayload verdict, out CheckProblem problem)
     {
         if (!TryCheckRunning(command, visible, out problem))
@@ -1691,13 +1722,13 @@ public sealed class AdmissionPipeline
             return false;
         }
 
-        if (!visible!.ModelCalls.Any(call => call.WorkItemName == verdict.WorkItemName && call.Turn == verdict.Draft && call.Content is not null))
+        if (!HasDraft(visible!, verdict.WorkItemName, verdict.Draft))
         {
             problem = new CheckProblem("draft-missing", "A verdict names a draft that has been recorded.");
             return false;
         }
 
-        if (visible.GateVerdictOf(verdict.WorkItemName, verdict.Draft) is not null)
+        if (visible!.GateVerdictOf(verdict.WorkItemName, verdict.Draft) is not null)
         {
             problem = new CheckProblem("verdict-exists", "This draft already has a gate verdict.");
             return false;
@@ -1733,7 +1764,7 @@ public sealed class AdmissionPipeline
             return false;
         }
 
-        if (!visible.ModelCalls.Any(call => call.WorkItemName == verdict.WorkItemName && call.Turn == verdict.Draft && call.Content is not null))
+        if (!HasDraft(visible, verdict.WorkItemName, verdict.Draft))
         {
             problem = new CheckProblem("draft-missing", "A verdict names a draft that has been recorded.");
             return false;
@@ -2372,6 +2403,23 @@ public sealed class AdmissionPipeline
             return false;
         }
 
+        return true;
+    }
+
+    private static bool CheckExternalProvenance(ExternalArtifactProvenance external, out CheckProblem problem)
+    {
+        if (!CheckText(external.Agent, "external-agent", "External agent name", MaxNameLength, out problem))
+            return false;
+        if (external.TaskId is not null && !CheckText(external.TaskId, "external-task-id", "External task id", MaxNameLength, out problem))
+            return false;
+        if (!IsSha256(external.CardHash))
+        {
+            problem = new CheckProblem("card-hash", "An external artifact's card hash must be sha256:<64 hex characters>.");
+            return false;
+        }
+        if (external.HoldReason is not null && !CheckText(external.HoldReason, "hold-reason", "Hold reason", MaxReasonLength, out problem))
+            return false;
+        problem = default;
         return true;
     }
 

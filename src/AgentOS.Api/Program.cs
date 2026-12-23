@@ -263,7 +263,8 @@ try
         ? new ExternalDelegationFollower(
             pipeline, delegationStore, agentGateway, externalAgents,
             application.Deployment.PlanWith(application.PinnedOfferingId, application.ReserveUsd),
-            application.Deployment.Tenant, application.Deployment.ApplicationName, application.Deployment.Host)
+            application.Deployment.Tenant, application.Deployment.ApplicationName, application.Deployment.Host,
+            inferenceGateway: application.Gateway)
         : null;
     app = ExecutionApi.Create(
         store, pipeline, access, args, application: application, trustedProxies: proxies, readinessCheck: readinessCheck, externalDelegations: follower);

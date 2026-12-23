@@ -18,7 +18,8 @@ public sealed class ExternalAgentsFileException(string message) : Exception(mess
 /// <param name="TimeLimitMinutes">How long a task may run before the host cancels it and the delegation fails.</param>
 public sealed record ExternalAgentEntry(
     string Name, Uri CardUrl, string Skill, decimal PricePerTaskUsd, string? KeyVariable, bool RecognisesDuplicates = false,
-    int PollSeconds = ExternalAgentEntry.DefaultPollSeconds, int TimeLimitMinutes = ExternalAgentEntry.DefaultTimeLimitMinutes)
+    int PollSeconds = ExternalAgentEntry.DefaultPollSeconds, int TimeLimitMinutes = ExternalAgentEntry.DefaultTimeLimitMinutes,
+    bool Sandboxed = false)
 {
     public const int DefaultPollSeconds = 15;
     public const int DefaultTimeLimitMinutes = 60;
@@ -76,7 +77,8 @@ public static class ExternalAgentsFile
 
             entries.Add(new ExternalAgentEntry(
                 agent.Name, card, agent.Skill, price, agent.KeyVariable, agent.RecognisesDuplicates ?? false,
-                agent.PollSeconds ?? ExternalAgentEntry.DefaultPollSeconds, agent.TimeLimitMinutes ?? ExternalAgentEntry.DefaultTimeLimitMinutes));
+                agent.PollSeconds ?? ExternalAgentEntry.DefaultPollSeconds, agent.TimeLimitMinutes ?? ExternalAgentEntry.DefaultTimeLimitMinutes,
+                agent.Sandboxed ?? false));
         }
 
         return entries;
@@ -88,5 +90,5 @@ public static class ExternalAgentsFile
 
     private sealed record FileShape(List<AgentShape>? Agents);
 
-    private sealed record AgentShape(string? Name, string? Card, string? Skill, decimal? PricePerTaskUsd, string? KeyVariable, bool? RecognisesDuplicates, int? PollSeconds, int? TimeLimitMinutes);
+    private sealed record AgentShape(string? Name, string? Card, string? Skill, decimal? PricePerTaskUsd, string? KeyVariable, bool? RecognisesDuplicates, int? PollSeconds, int? TimeLimitMinutes, bool? Sandboxed);
 }

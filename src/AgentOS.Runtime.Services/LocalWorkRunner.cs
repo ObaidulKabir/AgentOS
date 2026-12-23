@@ -775,6 +775,18 @@ public sealed record ProfileSwitch(string Agent, string Profile);
 /// <summary>The text a work item reads, and the artifact versions that text came from (ADR-0041).</summary>
 public sealed record WorkInput(string Text, IReadOnlyList<ArtifactReference> Sources);
 
+/// <summary>
+/// Raised when a downstream work item tries to read an external artifact that is still held for a person's check
+/// (ADR-0055, AC-10). The artifact is not used until a person approves it.
+/// </summary>
+public sealed class ExternalArtifactHeldException(PublishedArtifact artifact) : InvalidOperationException(
+    $"Artifact '{artifact.WorkItemName}' version {artifact.Version} from external agent '{artifact.External?.Agent}' is held for a person's check and cannot be used yet.")
+{
+    public string WorkItemName { get; } = artifact.WorkItemName;
+
+    public int Version { get; } = artifact.Version;
+}
+
 public static class WorkInputs
 {
     public static WorkInput Resolve(
@@ -790,7 +802,16 @@ public static class WorkInputs
                 if (Mentions(source, name) && artifacts.TryGetValue(name, out var artifact))
                 {
                     ArtifactHash.Verify(artifact);
-                    return new WorkInput(artifact.Content, [new ArtifactReference(artifact.WorkItemName, artifact.Version, artifact.ContentHash)]);
+                    if (artifact.External is { HeldForPerson: true })
+                    {
+                        throw new ExternalArtifactHeldException(artifact);
+                    }
+
+                    // External agent artifacts are always quoted inside delimited untrusted data segments (ADR-0055, AC-6).
+                    var text = artifact.External is not null
+                        ? StandardLoop.WrapUntrusted($"external:{artifact.External.Agent}", artifact.Content)
+                        : artifact.Content;
+                    return new WorkInput(text, [new ArtifactReference(artifact.WorkItemName, artifact.Version, artifact.ContentHash)]);
                 }
             }
         }

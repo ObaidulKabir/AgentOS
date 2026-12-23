@@ -66,8 +66,10 @@ public sealed class A2AAgentGateway(HttpClient http) : IAgentGateway
             return TaskResult(task);
         if (result?["message"] is JsonObject direct)
         {
-            var text = string.Join("\n", (direct["parts"] as JsonArray)?.OfType<JsonObject>().Select(part => (string?)part["text"]).OfType<string>() ?? []);
-            return new AgentSendResult(null, null, text);
+            var parts = ParseParts(direct["parts"] as JsonArray);
+            var text = string.Join("\n", parts.Where(part => part.Kind == "text" && part.Text is not null).Select(part => part.Text));
+            IReadOnlyList<AgentArtifact>? artifacts = parts.Count > 0 ? [new AgentArtifact(null, "reply", parts)] : null;
+            return new AgentSendResult(null, null, text, artifacts);
         }
 
         throw new AgentGatewayException($"{card.Endpoint}: the answer to SendMessage holds neither a task nor a message");
@@ -101,7 +103,52 @@ public sealed class A2AAgentGateway(HttpClient http) : IAgentGateway
         return TaskResult(task);
     }
 
-    private static AgentSendResult TaskResult(JsonObject task) => new((string?)task["id"], (string?)task["status"]?["state"], null);
+    private static AgentSendResult TaskResult(JsonObject task)
+    {
+        var artifacts = ParseArtifacts(task["artifacts"] as JsonArray);
+        return new AgentSendResult((string?)task["id"], (string?)task["status"]?["state"], null, artifacts);
+    }
+
+    private static IReadOnlyList<AgentArtifact>? ParseArtifacts(JsonArray? array)
+    {
+        if (array is null || array.Count == 0)
+            return null;
+
+        var list = new List<AgentArtifact>(array.Count);
+        foreach (var entry in array.OfType<JsonObject>())
+        {
+            var parts = ParseParts(entry["parts"] as JsonArray);
+            list.Add(new AgentArtifact((string?)entry["artifactId"], (string?)entry["name"], parts));
+        }
+
+        return list.Count == 0 ? null : list;
+    }
+
+    private static IReadOnlyList<AgentArtifactPart> ParseParts(JsonArray? array)
+    {
+        if (array is null || array.Count == 0)
+            return [];
+
+        var parts = new List<AgentArtifactPart>(array.Count);
+        foreach (var part in array.OfType<JsonObject>())
+        {
+            var mediaType = (string?)part["mediaType"] ?? (string?)part["mimeType"];
+            if (part["raw"] is not null)
+                parts.Add(new AgentArtifactPart("raw", mediaType, null));
+            else if (part["url"] is not null)
+                parts.Add(new AgentArtifactPart("url", mediaType, null));
+            else if (part["file"] is not null)
+                parts.Add(new AgentArtifactPart("file", mediaType, null));
+            else if (part["data"] is not null)
+                parts.Add(new AgentArtifactPart("data", mediaType ?? "application/json", null));
+            else if (part["text"] is JsonValue textValue && textValue.TryGetValue<string>(out var text))
+                parts.Add(new AgentArtifactPart("text", mediaType, text));
+            else
+                parts.Add(new AgentArtifactPart((string?)part["kind"] ?? "unknown", mediaType, null));
+        }
+
+        return parts;
+    }
 
     /// <summary>
     /// Sends one JSON-RPC request and returns its result. A refusal, a JSON-RPC error or an unusable answer is definite; a lost

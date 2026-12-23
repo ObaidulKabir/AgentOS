@@ -107,10 +107,28 @@ public sealed record PackageRef(string Identity, string Version);
 public sealed record CancelExecutionPayload(string Reason) : CommandPayload;
 
 /// <summary>
-/// Publishes the output of one work item. The offering id is the pinned model that produced
+/// Provenance of an artifact produced by an external A2A agent (ADR-0055, AC-1, AC-10): which declared agent produced it,
+/// its A2A task id (or null for a direct reply), the SHA-256 hash of the Agent Card it was admitted against, and whether
+/// it is held for a person's check because no sandbox or calibration record covers the external agent.
+/// </summary>
+public sealed record ExternalArtifactProvenance(
+    string Agent,
+    string? TaskId,
+    string CardHash,
+    bool HeldForPerson = false,
+    string? HoldReason = null);
+
+/// <summary>
+/// Publishes the output of one work item. The offering id is the pinned model (or external agent identifier) that produced
 /// <see cref="Content"/>; admission records it and does not call the model itself.
 /// </summary>
-public sealed record PublishArtifactPayload(string WorkItemName, string ArtifactType, string OfferingId, string Content, int Version = 1) : CommandPayload;
+public sealed record PublishArtifactPayload(
+    string WorkItemName,
+    string ArtifactType,
+    string OfferingId,
+    string Content,
+    int Version = 1,
+    ExternalArtifactProvenance? External = null) : CommandPayload;
 
 /// <summary>
 /// Records that a model call is about to be sent. The call itself happens only after this commits (ADR-0014).

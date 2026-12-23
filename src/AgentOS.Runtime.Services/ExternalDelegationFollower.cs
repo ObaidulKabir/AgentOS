@@ -1,6 +1,9 @@
+using System.Text;
 using AgentOS.Abstractions;
 using AgentOS.Agent;
+using AgentOS.Agent.Quality;
 using AgentOS.Gateways.Agents;
+using AgentOS.Gateways.Inference;
 using AgentOS.Kernel.Admission;
 using AgentOS.Kernel.State;
 
@@ -16,6 +19,9 @@ namespace AgentOS.Runtime.Services;
 /// its reservation, and never starts a second task.</item>
 /// <item>Running: it asks for the task's state each time a durable poll timer fires, until the task ends or the time limit
 /// passes, when it cancels the task.</item>
+/// <item>Completed: it checks the returned artifact type and size limit, runs the work item's quality gate on the draft as
+/// untrusted data, publishes a passing draft with external provenance (held for a person's check while no sandbox or
+/// calibration record covers the external agent), and settles the reservation at the declared price.</item>
 /// </list>
 /// Every move is an admitted command under a key fixed for that move, so hosts that run it at once, or one that runs it again,
 /// change nothing twice. The agent's key is read from its environment variable when it is needed and never recorded.
@@ -29,12 +35,17 @@ public sealed class ExternalDelegationFollower(
     TenantId tenant,
     string applicationName,
     Principal issuer,
-    Func<string, string?>? readVariable = null)
+    Func<string, string?>? readVariable = null,
+    IInferenceGateway? inferenceGateway = null,
+    int maxArtifactBytes = AdmissionPipeline.MaxPayloadChars)
 {
     public const int BatchSize = 50;
 
     private readonly CommandSender _sender = new(pipeline);
     private readonly Func<string, string?> _readVariable = readVariable ?? Environment.GetEnvironmentVariable;
+
+    /// <summary>The offering id recorded on a draft produced by an external agent (ADR-0055, AC-1).</summary>
+    public static string ExternalOfferingId(string agentName) => $"external:{agentName}";
 
     /// <summary>The message id sent for a delegation: the same every time it is sent, so an agent that recognises it starts one task.</summary>
     public static string MessageId(ExecutionId executionId, int ordinal) => $"{executionId.Value}:external:{ordinal}";
@@ -159,8 +170,8 @@ public sealed class ExternalDelegationFollower(
 
         if (result.TaskId is null)
         {
-            // A direct reply: the agent did the work without a task. Using what it said is the next slice's (ADR-0055, point 6).
-            return await RecordAsync(step, "end", ExternalDelegationStatus.Completed, cancellationToken: cancellationToken).ConfigureAwait(false);
+            // A direct reply: validate, check its quality gate, publish with provenance, and settle (ADR-0055, AC-1/6/7/10).
+            return await AcceptCompletedResultAsync(step, agent, result, cancellationToken).ConfigureAwait(false);
         }
 
         var settled = await SettleAsync(step, agent, key, result, "running", cancellationToken).ConfigureAwait(false);
@@ -228,7 +239,7 @@ public sealed class ExternalDelegationFollower(
 
         if (result.State == A2ATaskStates.Completed)
         {
-            return await RecordAsync(step, "end", ExternalDelegationStatus.Completed, result.TaskId, result.State, cancellationToken: cancellationToken).ConfigureAwait(false);
+            return await AcceptCompletedResultAsync(step, agent, result, cancellationToken).ConfigureAwait(false);
         }
 
         if (A2ATaskStates.IsTerminal(result.State))
@@ -303,6 +314,184 @@ public sealed class ExternalDelegationFollower(
         }
 
         return result.State;
+    }
+
+    /// <summary>
+    /// Validates a completed external agent's artifacts (type and size limit), runs the work item's quality gate as untrusted data,
+    /// publishes a passing draft with external provenance (held for a person's check when uncovered), and settles the reservation
+    /// (ADR-0055, AC-1, AC-6, AC-7, AC-10).
+    /// </summary>
+    private async Task<ExecutionState?> AcceptCompletedResultAsync(
+        Step step, ExternalAgentDirectory.ExternalAgent agent, AgentSendResult result, CancellationToken cancellationToken)
+    {
+        var work = plan.FirstOrDefault(item => item.WorkItemName == step.Delegation.WorkItemName);
+        if (work is null)
+        {
+            return await RecordAsync(step, "end", ExternalDelegationStatus.Failed, result.TaskId, result.State,
+                $"The work item '{step.Delegation.WorkItemName}' is not in the deployment's plan, so the external result cannot be checked.",
+                cancellationToken).ConfigureAwait(false);
+        }
+
+        if (!TryExtractArtifact(result, work, maxArtifactBytes, out var content, out var refusal))
+        {
+            return await RecordAsync(step, "end", ExternalDelegationStatus.Failed, result.TaskId, result.State, refusal, cancellationToken).ConfigureAwait(false);
+        }
+
+        var current = step;
+        if (work.Gate is { } gate)
+        {
+            var loop = new StandardLoop(pipeline, inferenceGateway ?? new UnavailableInferenceGateway());
+            var workStep = new WorkStep(
+                work.ApplicationName, work.WorkItemName, work.Assignee, work.Instruction, "", work.ArtifactType, work.PinnedOfferingId,
+                ReserveUsd: work.ReserveUsd, Gate: gate);
+            var (judgedState, verdict, error) = await loop.EvaluateExternalDraftAsync(
+                tenant, current.State.Id, current.Correlation, workStep, current.State,
+                current.Ordinal, ExternalOfferingId(agent.Settings.Name), content, cancellationToken).ConfigureAwait(false);
+            if (error is not null || judgedState is null || verdict is null)
+            {
+                return await RecordAsync(current, "end", ExternalDelegationStatus.Failed, result.TaskId, result.State,
+                    $"Quality gate '{gate.Contract}' could not evaluate the external result: {error ?? "no verdict recorded"}.",
+                    cancellationToken).ConfigureAwait(false);
+            }
+
+            current = current with { State = judgedState };
+            if (!verdict.Passed)
+            {
+                var failedCriteria = verdict.NotPassed.Count > 0 ? string.Join(", ", verdict.NotPassed) : verdict.Outcome;
+                return await RecordAsync(current, "end", ExternalDelegationStatus.Failed, result.TaskId, result.State,
+                    $"The external result did not pass quality gate '{gate.Contract}' ({verdict.Outcome}: {failedCriteria}) and was not published.",
+                    cancellationToken).ConfigureAwait(false);
+            }
+        }
+
+        var covered = IsCoveredBySandboxOrCalibration(agent.Settings, work.Gate);
+        var heldForPerson = !covered;
+        var holdReason = heldForPerson
+            ? $"No sandbox or calibration record covers external agent '{agent.Settings.Name}'; held for a person's check before work item '{work.WorkItemName}' completes."
+            : null;
+
+        var version = current.State.Artifacts.Count(artifact => artifact.WorkItemName == work.WorkItemName) + 1;
+        var provenance = new ExternalArtifactProvenance(agent.Settings.Name, result.TaskId, current.Delegation.CardHash, heldForPerson, holdReason);
+        var publishCommand = new CommandEnvelope(
+            new CommandId($"external-publish-{current.Ordinal}-execution-{current.State.Id.Value}"),
+            $"external:{current.State.Id.Value}:{current.Ordinal}:publish",
+            CommandTypes.PublishArtifact,
+            TypeVersion: 1,
+            new SubjectRef(SubjectKinds.Execution, current.State.Id.Value),
+            current.State.Revision,
+            issuer,
+            tenant,
+            current.State.Id,
+            current.Correlation,
+            null,
+            new PublishArtifactPayload(work.WorkItemName, work.ArtifactType, ExternalOfferingId(agent.Settings.Name), content, version, provenance));
+        var published = await _sender.SendAsync(publishCommand, cancellationToken).ConfigureAwait(false);
+        if (!published.Accepted)
+        {
+            return await RecordAsync(current, "end", ExternalDelegationStatus.Failed, result.TaskId, result.State,
+                $"The external result could not be published: {published.Message}", cancellationToken).ConfigureAwait(false);
+        }
+
+        if (published.State is not null)
+        {
+            current = current with { State = published.State };
+        }
+
+        return await RecordAsync(current, "end", ExternalDelegationStatus.Completed, result.TaskId, result.State, holdReason, cancellationToken).ConfigureAwait(false);
+    }
+
+    private static bool TryExtractArtifact(
+        AgentSendResult result, PlannedWork work, int maxBytes, out string content, out string refusal)
+    {
+        content = "";
+        refusal = "";
+        IReadOnlyList<AgentArtifactPart> parts;
+        if (result.Artifacts is { Count: > 0 } artifacts)
+        {
+            parts = artifacts.SelectMany(artifact => artifact.Parts).ToArray();
+        }
+        else if (result.ReplyText is not null)
+        {
+            parts = [new AgentArtifactPart("text", "text/plain", result.ReplyText)];
+        }
+        else
+        {
+            refusal = $"The external agent returned no artifacts for work item '{work.WorkItemName}'.";
+            return false;
+        }
+
+        if (parts.Count == 0)
+        {
+            refusal = $"The external agent returned no artifact parts for work item '{work.WorkItemName}'.";
+            return false;
+        }
+
+        foreach (var part in parts)
+        {
+            if (!string.Equals(part.Kind, "text", StringComparison.OrdinalIgnoreCase) || part.Text is null)
+            {
+                var media = string.IsNullOrWhiteSpace(part.MediaType) ? "" : $", {part.MediaType}";
+                refusal = $"The external agent returned an undeclared artifact part ('{part.Kind}'{media}); work item '{work.WorkItemName}' declares '{work.ArtifactType}'.";
+                return false;
+            }
+
+            if (!string.IsNullOrWhiteSpace(part.MediaType) && !IsMediaTypeDeclared(work.ArtifactType, part.MediaType))
+            {
+                refusal = $"The external agent returned artifact media type '{part.MediaType}', which is not declared by work item '{work.WorkItemName}' ('{work.ArtifactType}').";
+                return false;
+            }
+        }
+
+        var joined = string.Join("\n", parts.Select(part => part.Text));
+        var byteCount = Encoding.UTF8.GetByteCount(joined);
+        if (byteCount > maxBytes || joined.Length > AdmissionPipeline.MaxPayloadChars)
+        {
+            refusal = $"The external agent's artifact ({byteCount} bytes) exceeds the {maxBytes}-byte size limit for work item '{work.WorkItemName}'.";
+            return false;
+        }
+
+        content = joined;
+        return true;
+    }
+
+    private static bool IsMediaTypeDeclared(string declaredArtifactType, string mediaType)
+    {
+        var normalized = mediaType.Split(';', 2)[0].Trim();
+        if (normalized.StartsWith("text/", StringComparison.OrdinalIgnoreCase))
+        {
+            return true;
+        }
+
+        if (string.Equals(normalized, "application/json", StringComparison.OrdinalIgnoreCase))
+        {
+            return declaredArtifactType.Contains("json", StringComparison.OrdinalIgnoreCase);
+        }
+
+        return false;
+    }
+
+    private static bool IsCoveredBySandboxOrCalibration(ExternalAgentEntry settings, GateDefinition? gate)
+    {
+        if (!settings.Sandboxed)
+        {
+            return false;
+        }
+
+        if (gate is null)
+        {
+            return true;
+        }
+
+        return gate.Criteria
+            .Where(criterion => criterion.Mandatory)
+            .All(criterion => criterion.Evaluation is BuiltInEvaluation
+                || (criterion.Evaluation is ModelEvaluation model && (model.AgreementLowerBound ?? 0m) >= StandardLoop.MinimumAgreement));
+    }
+
+    private sealed class UnavailableInferenceGateway : IInferenceGateway
+    {
+        public Task<InferenceResponse> CompleteAsync(InferenceRequest request, CancellationToken cancellationToken = default) =>
+            throw new InferenceException("No inference gateway is configured for quality gate model evaluation.");
     }
 
     private string? KeyOf(ExternalAgentDirectory.ExternalAgent agent) =>

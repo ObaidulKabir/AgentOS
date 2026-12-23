@@ -412,6 +412,7 @@ public class ExternalDelegationFollowerTests
                 [
                     new Grant(Acme, Host.Id, AdmissionActions.StartExecution),
                     new Grant(Acme, Host.Id, AdmissionActions.RecordStep),
+                    new Grant(Acme, Host.Id, AdmissionActions.PublishArtifact),
                     new Grant(Acme, Host.Id, AdmissionActions.SetTimer),
                     new Grant(Acme, Host.Id, AdmissionActions.FireTimer),
                     new Grant(Acme, Writer.Id, AdmissionActions.Delegate),
@@ -435,6 +436,10 @@ public class ExternalDelegationFollowerTests
         public List<string> Cancelled { get; } = [];
 
         public Queue<string> States { get; } = new();
+
+        public IReadOnlyList<AgentArtifact>? CompletedArtifacts { get; set; }
+
+        public bool ReturnNoArtifacts { get; set; }
 
         public int TasksStarted => _tasks.Count;
 
@@ -511,7 +516,10 @@ public class ExternalDelegationFollowerTests
 
                 Asked.Add(taskId);
                 var state = States.Count > 1 ? States.Dequeue() : States.Count == 1 ? States.Peek() : A2ATaskStates.Working;
-                return Task.FromResult(new AgentSendResult(taskId, state, null));
+                var artifacts = state == A2ATaskStates.Completed && !ReturnNoArtifacts
+                    ? CompletedArtifacts ?? [new AgentArtifact("art-1", "translation", [new AgentArtifactPart("text", "text/plain", "Translated brief.")])]
+                    : null;
+                return Task.FromResult(new AgentSendResult(taskId, state, null, artifacts));
             }
         }
 

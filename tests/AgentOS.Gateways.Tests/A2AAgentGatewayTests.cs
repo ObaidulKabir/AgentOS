@@ -104,7 +104,37 @@ public class A2AAgentGatewayTests
 
         var sent = await gateway.SendMessageAsync(card, new AgentMessage("m-1", "Goal", []), null);
 
-        Assert.Equal(new AgentSendResult(null, null, "Done."), sent);
+        Assert.Null(sent.TaskId);
+        Assert.Null(sent.State);
+        Assert.Equal("Done.", sent.ReplyText);
+        var artifact = Assert.Single(sent.Artifacts!);
+        Assert.Equal([new AgentArtifactPart("text", null, "Done.")], artifact.Parts);
+    }
+
+    [Fact]
+    public async Task GetTaskParsesCompletedTextAndNonTextArtifacts()
+    {
+        const string reply = """
+            {"jsonrpc":"2.0","id":"x","result":{"task":{
+              "id":"task-9",
+              "status":{"state":"TASK_STATE_COMPLETED"},
+              "artifacts":[
+                {"artifactId":"a-1","name":"brief","parts":[{"text":"Hello","mediaType":"text/plain"}]},
+                {"artifactId":"a-2","name":"bin","parts":[{"file":{"uri":"https://translator.example/f.pdf"},"mediaType":"application/pdf"}]}
+              ]
+            }}}
+            """;
+        var gateway = new A2AAgentGateway(new FakeAgent(Card, reply).Client);
+        var card = await gateway.ReadCardAsync(CardUrl);
+
+        var task = await gateway.GetTaskAsync(card, "task-9", Key);
+
+        Assert.Equal("task-9", task.TaskId);
+        Assert.Equal(A2ATaskStates.Completed, task.State);
+        Assert.NotNull(task.Artifacts);
+        Assert.Equal(2, task.Artifacts!.Count);
+        Assert.Equal(new AgentArtifactPart("text", "text/plain", "Hello"), Assert.Single(task.Artifacts[0].Parts));
+        Assert.Equal(new AgentArtifactPart("file", "application/pdf", null), Assert.Single(task.Artifacts[1].Parts));
     }
 
     [Theory]
