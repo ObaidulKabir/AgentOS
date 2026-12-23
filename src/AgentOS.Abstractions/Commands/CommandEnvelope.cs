@@ -46,6 +46,7 @@ public static class CommandTypes
     public const string Delegate = "Delegate";
     public const string AcceptDelegation = "AcceptDelegation";
     public const string DelegateExternal = "DelegateExternal";
+    public const string RecordExternalDelegation = "RecordExternalDelegation";
     public const string RecordToolAnswer = "RecordToolAnswer";
     public const string SetTimer = "SetTimer";
     public const string CancelTimer = "CancelTimer";
@@ -79,6 +80,7 @@ public static class EventTypes
     public const string WorkItemSplit = "WorkItem.Split";
     public const string DelegationProposed = "Delegation.Proposed";
     public const string ExternalDelegationRequested = "ExternalDelegation.Requested";
+    public const string ExternalDelegationUpdated = "ExternalDelegation.Updated";
     public const string DelegationAccepted = "Delegation.Accepted";
     public const string ToolAnswerRecorded = "Tool.AnswerRecorded";
     public const string TimerSet = "Timer.Set";
@@ -219,6 +221,15 @@ public sealed record DelegatePayload(string WorkItemName, string Delegatee, IRea
 /// from the caller.
 /// </summary>
 public sealed record DelegateExternalPayload(string WorkItemName, string Agent, string ObservedCardHash) : CommandPayload;
+
+/// <summary>
+/// The host records how a work item's open external delegation has moved on (ADR-0055, point 5): <see cref="Status"/> is one of
+/// Sending, Running, Completed, Failed or Held; <see cref="TaskId"/> is the external agent's task once known, and never changes;
+/// <see cref="TaskState"/> is the state the agent last reported; <see cref="Reason"/> says why a delegation failed or is held.
+/// Only the host records it, never an agent.
+/// </summary>
+public sealed record RecordExternalDelegationPayload(
+    string WorkItemName, string Status, string? TaskId = null, string? TaskState = null, string? Reason = null) : CommandPayload;
 
 /// <summary>The named delegatee takes over a proposed delegation (ADR-0051, rule 5).</summary>
 public sealed record AcceptDelegationPayload(string WorkItemName) : CommandPayload;

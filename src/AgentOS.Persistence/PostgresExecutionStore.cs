@@ -14,7 +14,7 @@ namespace AgentOS.Persistence;
 /// Every commit locks that row, so commits are serialized node-wide; tenant rejection sequences
 /// and duplicate creates rely on that.
 /// </summary>
-public sealed class PostgresExecutionStore : IExecutionStore, ITimerStore, IDisposable, IAsyncDisposable
+public sealed class PostgresExecutionStore : IExecutionStore, ITimerStore, IExternalDelegationStore, IDisposable, IAsyncDisposable
 {
     private readonly NpgsqlDataSource _dataSource;
 
@@ -151,6 +151,11 @@ public sealed class PostgresExecutionStore : IExecutionStore, ITimerStore, IDisp
         if (await ScalarAsync(connection, "select to_regclass('kernel.external_delegation')::text", cancellationToken).ConfigureAwait(false) is not string)
             await ApplyAsync("0026_external_delegations.sql").ConfigureAwait(false);
 
+        const string progressColumn =
+            "select 1 from information_schema.columns where table_schema = 'kernel' and table_name = 'external_delegation' and column_name = 'task_id'";
+        if (await ScalarAsync(connection, progressColumn, cancellationToken).ConfigureAwait(false) is null)
+            await ApplyAsync("0027_external_delegation_progress.sql").ConfigureAwait(false);
+
         const string failureColumn =
             "select 1 from information_schema.columns where table_schema = 'kernel' and table_name = 'model_call' and column_name = 'failed_attempts'";
         if (await ScalarAsync(connection, failureColumn, cancellationToken).ConfigureAwait(false) is null)
@@ -238,6 +243,29 @@ public sealed class PostgresExecutionStore : IExecutionStore, ITimerStore, IDisp
             connection);
         command.Parameters.AddWithValue(tenant.Value);
         return await ReadEventsAsync(command, cancellationToken).ConfigureAwait(false);
+    }
+
+    public async Task<IReadOnlyList<ExecutionId>> ExecutionsWithExternalWorkAsync(
+        TenantId tenant, string applicationName, int limit, CancellationToken cancellationToken = default)
+    {
+        await using var connection = await _dataSource.OpenConnectionAsync(cancellationToken).ConfigureAwait(false);
+        await using var command = new NpgsqlCommand(
+            """
+            select distinct d.execution_id
+            from kernel.external_delegation d join kernel.execution e on e.execution_id = d.execution_id
+            where d.status in ('Requested', 'Sending', 'Running') and e.phase = 'Running' and e.tenant = $1 and e.application_name = $2
+            order by d.execution_id
+            limit $3
+            """,
+            connection);
+        command.Parameters.AddWithValue(tenant.Value);
+        command.Parameters.AddWithValue(applicationName);
+        command.Parameters.AddWithValue(limit);
+        await using var reader = await command.ExecuteReaderAsync(cancellationToken).ConfigureAwait(false);
+        var found = new List<ExecutionId>();
+        while (await reader.ReadAsync(cancellationToken).ConfigureAwait(false))
+            found.Add(new ExecutionId(reader.GetString(0)));
+        return found;
     }
 
     public async Task<IReadOnlyList<DueTimer>> DueTimersAsync(
@@ -481,6 +509,21 @@ public sealed class PostgresExecutionStore : IExecutionStore, ITimerStore, IDisp
                     handed.Skill, handed.CardHash, handed.ReservedUsd, handed.Status.ToString()).ConfigureAwait(false);
                 await AdvanceAsync(connection, tx, external, handing.Phase, handing.Revision + 1, ct).ConfigureAwait(false);
                 return await CommittedAsync(connection, tx, external, ct).ConfigureAwait(false);
+
+            case RecordExternalDelegationCommit recordedExternal:
+                var following = await LockExecutionAsync(connection, tx, recordedExternal.ExecutionId, ct).ConfigureAwait(false);
+                if (following is null || following.Tenant != recordedExternal.Tenant || following.Revision != recordedExternal.ExpectedRevision
+                    || following.Phase != ExecutionPhase.Running
+                    || following.OpenExternalDelegationIndex(recordedExternal.Delegation.WorkItemName) != recordedExternal.Index)
+                    return new CommitOutcome(CommitOutcomeKind.Conflict, null, null);
+
+                var progressed = recordedExternal.Delegation;
+                await ExecuteAsync(connection, tx, ct,
+                    "update kernel.external_delegation set status = $1, task_id = $2, task_state = $3, reason = $4 where execution_id = $5 and ordinal = $6",
+                    progressed.Status.ToString(), (object?)progressed.TaskId ?? DBNull.Value, (object?)progressed.TaskState ?? DBNull.Value,
+                    (object?)progressed.Reason ?? DBNull.Value, recordedExternal.ExecutionId.Value, recordedExternal.Index + 1).ConfigureAwait(false);
+                await AdvanceAsync(connection, tx, recordedExternal, following.Phase, following.Revision + 1, ct).ConfigureAwait(false);
+                return await CommittedAsync(connection, tx, recordedExternal, ct).ConfigureAwait(false);
 
             case AcceptDelegationCommit acceptCommit:
                 var accepting = await LockExecutionAsync(connection, tx, acceptCommit.ExecutionId, ct).ConfigureAwait(false);
@@ -831,7 +874,7 @@ public sealed class PostgresExecutionStore : IExecutionStore, ITimerStore, IDisp
     private static async Task<ExternalDelegation[]> LoadExternalDelegationsAsync(NpgsqlConnection connection, NpgsqlTransaction? tx, ExecutionId id, CancellationToken ct)
     {
         await using var command = new NpgsqlCommand(
-            "select work_item_name, delegator, agent, skill, card_hash, reserved_usd, status from kernel.external_delegation where execution_id = $1 order by ordinal",
+            "select work_item_name, delegator, agent, skill, card_hash, reserved_usd, status, task_id, task_state, reason from kernel.external_delegation where execution_id = $1 order by ordinal",
             connection, tx);
         command.Parameters.AddWithValue(id.Value);
         await using var reader = await command.ExecuteReaderAsync(ct).ConfigureAwait(false);
@@ -840,7 +883,10 @@ public sealed class PostgresExecutionStore : IExecutionStore, ITimerStore, IDisp
         {
             items.Add(new ExternalDelegation(
                 reader.GetString(0), reader.GetString(1), reader.GetString(2), reader.GetString(3), reader.GetString(4), reader.GetDecimal(5),
-                Enum.Parse<ExternalDelegationStatus>(reader.GetString(6))));
+                Enum.Parse<ExternalDelegationStatus>(reader.GetString(6)),
+                reader.IsDBNull(7) ? null : reader.GetString(7),
+                reader.IsDBNull(8) ? null : reader.GetString(8),
+                reader.IsDBNull(9) ? null : reader.GetString(9)));
         }
 
         return items.ToArray();

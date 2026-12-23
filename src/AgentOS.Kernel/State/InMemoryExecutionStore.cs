@@ -7,7 +7,7 @@ namespace AgentOS.Kernel.State;
 /// processes an execution's commits serially (ADR-0003). PostgreSQL replaces this behind the
 /// same port; callers should not depend on it being in memory.
 /// </summary>
-public sealed class InMemoryExecutionStore : IExecutionStore, ITimerStore
+public sealed class InMemoryExecutionStore : IExecutionStore, ITimerStore, IExternalDelegationStore
 {
     private readonly object _gate = new();
     private long _epoch = 1;
@@ -66,6 +66,22 @@ public sealed class InMemoryExecutionStore : IExecutionStore, ITimerStore
         {
             IReadOnlyList<EventEnvelope> events = _rejections.TryGetValue(tenant, out var list) ? list.ToArray() : [];
             return Task.FromResult(events);
+        }
+    }
+
+    public Task<IReadOnlyList<ExecutionId>> ExecutionsWithExternalWorkAsync(
+        TenantId tenant, string applicationName, int limit, CancellationToken cancellationToken = default)
+    {
+        lock (_gate)
+        {
+            IReadOnlyList<ExecutionId> found = _executions.Values
+                .Where(state => state.Tenant == tenant && state.ApplicationName == applicationName && state.Phase == ExecutionPhase.Running)
+                .Where(state => (state.ExternalDelegations ?? []).Any(delegation => delegation.Status
+                    is ExternalDelegationStatus.Requested or ExternalDelegationStatus.Sending or ExternalDelegationStatus.Running))
+                .Select(state => state.Id)
+                .Take(limit)
+                .ToArray();
+            return Task.FromResult(found);
         }
     }
 
@@ -289,6 +305,24 @@ public sealed class InMemoryExecutionStore : IExecutionStore, ITimerStore
                     _executions[handed.Id] = handed;
                     _idempotency[idemKey] = external.Idempotency;
                     return new CommitOutcome(CommitOutcomeKind.Committed, external.Idempotency, handed);
+
+                case RecordExternalDelegationCommit recorded:
+                    if (!_executions.TryGetValue(recorded.ExecutionId, out var following)
+                        || following.Tenant != recorded.Tenant
+                        || following.Revision != recorded.ExpectedRevision
+                        || following.Phase != ExecutionPhase.Running
+                        || following.OpenExternalDelegationIndex(recorded.Delegation.WorkItemName) != recorded.Index)
+                    {
+                        return new CommitOutcome(CommitOutcomeKind.Conflict, null, null);
+                    }
+
+                    var moved = following.ExternalDelegations!.ToArray();
+                    moved[recorded.Index] = recorded.Delegation;
+                    var followed = following with { ExternalDelegations = moved, Revision = following.Revision + 1 };
+                    AppendExecution(followed, recorded.Event, followed.Revision);
+                    _executions[followed.Id] = followed;
+                    _idempotency[idemKey] = recorded.Idempotency;
+                    return new CommitOutcome(CommitOutcomeKind.Committed, recorded.Idempotency, followed);
 
                 case AcceptDelegationCommit acceptCommit:
                     if (!_executions.TryGetValue(acceptCommit.ExecutionId, out var accepting)

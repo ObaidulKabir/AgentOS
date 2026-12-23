@@ -15,20 +15,55 @@ public sealed record AgentMessage(string MessageId, string Goal, IReadOnlyList<D
 /// <summary>One declared input of a delegated work item, by name.</summary>
 public sealed record DeclaredInput(string Name, string Value);
 
-/// <summary>The external agent's first answer: the task it started and its state, or a direct reply with no task.</summary>
+/// <summary>
+/// What the external agent answered: its task and the task's state, or a direct reply with no task. States are A2A's
+/// (TASK_STATE_COMPLETED and so on); see <see cref="A2ATaskStates"/>.
+/// </summary>
 public sealed record AgentSendResult(string? TaskId, string? State, string? ReplyText);
 
-/// <summary>An external agent could not be reached or answered with an error. The message never holds a key.</summary>
-public sealed class AgentGatewayException(string message) : Exception(message);
+/// <summary>
+/// An external agent could not be reached or answered with an error. The message never holds a key. <see cref="Definite"/> is
+/// true when the agent answered, so the outcome is known (it refused, or sent something unusable); false when the request may or
+/// may not have reached it, such as a lost connection or a timeout.
+/// </summary>
+public sealed class AgentGatewayException(string message, bool definite = true) : Exception(message)
+{
+    public bool Definite { get; } = definite;
+}
 
 /// <summary>
 /// Reaches agents outside AgentOS (ADR-0055, point 4). Admission and the runtime depend on this port, so another agent protocol is
 /// a new implementation, not a change to them. An A2A call made anywhere else is a review finding.
 /// </summary>
+/// <summary>A2A 1.0 task states, and which of them end a task or interrupt it to ask for something.</summary>
+public static class A2ATaskStates
+{
+    public const string Submitted = "TASK_STATE_SUBMITTED";
+    public const string Working = "TASK_STATE_WORKING";
+    public const string Completed = "TASK_STATE_COMPLETED";
+    public const string Failed = "TASK_STATE_FAILED";
+    public const string Canceled = "TASK_STATE_CANCELED";
+    public const string Rejected = "TASK_STATE_REJECTED";
+    public const string InputRequired = "TASK_STATE_INPUT_REQUIRED";
+    public const string AuthRequired = "TASK_STATE_AUTH_REQUIRED";
+
+    /// <summary>The task is over: completed, failed, canceled or rejected.</summary>
+    public static bool IsTerminal(string? state) => state is Completed or Failed or Canceled or Rejected;
+
+    /// <summary>The task waits for input or authorization, which AgentOS never gives (ADR-0055).</summary>
+    public static bool IsInterrupted(string? state) => state is InputRequired or AuthRequired;
+}
+
 public interface IAgentGateway
 {
     Task<AgentCard> ReadCardAsync(Uri cardUrl, CancellationToken cancellationToken = default);
 
     /// <param name="bearerKey">The agent's key, read from its environment variable at the moment of sending, or null.</param>
     Task<AgentSendResult> SendMessageAsync(AgentCard card, AgentMessage message, string? bearerKey, CancellationToken cancellationToken = default);
+
+    /// <summary>The task's current state, as the agent reports it.</summary>
+    Task<AgentSendResult> GetTaskAsync(AgentCard card, string taskId, string? bearerKey, CancellationToken cancellationToken = default);
+
+    /// <summary>Asks the agent to cancel the task, and returns the state it then reports.</summary>
+    Task<AgentSendResult> CancelTaskAsync(AgentCard card, string taskId, string? bearerKey, CancellationToken cancellationToken = default);
 }

@@ -168,10 +168,84 @@ public class A2AAgentGatewayTests
         Assert.Contains(expected, refused.Message, StringComparison.Ordinal);
     }
 
+    [Theory]
+    [InlineData("GetTask", """{"jsonrpc":"2.0","id":"x","result":{"id":"task-7","status":{"state":"TASK_STATE_WORKING"}}}""")]
+    [InlineData("GetTask", """{"jsonrpc":"2.0","id":"x","result":{"task":{"id":"task-7","status":{"state":"TASK_STATE_WORKING"}}}}""")]
+    [InlineData("CancelTask", """{"jsonrpc":"2.0","id":"x","result":{"id":"task-7","status":{"state":"TASK_STATE_WORKING"}}}""")]
+    public async Task GetTaskAndCancelTaskNameTheTaskByIdAndReadItsState(string method, string reply)
+    {
+        var agent = new FakeAgent(Card, reply);
+        var gateway = new A2AAgentGateway(agent.Client);
+        var card = await gateway.ReadCardAsync(CardUrl);
+
+        var task = method == "GetTask"
+            ? await gateway.GetTaskAsync(card, "task-7", Key)
+            : await gateway.CancelTaskAsync(card, "task-7", Key);
+
+        Assert.Equal(new AgentSendResult("task-7", "TASK_STATE_WORKING", null), task);
+        var request = JsonNode.Parse(agent.Requests.Last().Body)!;
+        Assert.Equal(method, (string?)request["method"]);
+        Assert.Equal("task-7", (string?)request["params"]!["id"]);
+        Assert.Equal("Bearer " + Key, agent.Requests.Last().Authorization);
+        Assert.DoesNotContain(Key, agent.Requests.Last().Body, StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public async Task AnAnswerWithNoTaskIsRefused()
+    {
+        var gateway = new A2AAgentGateway(new FakeAgent(Card, """{"jsonrpc":"2.0","id":"x","result":{}}""").Client);
+        var card = await gateway.ReadCardAsync(CardUrl);
+
+        var refused = await Assert.ThrowsAsync<AgentGatewayException>(() => gateway.GetTaskAsync(card, "task-7", Key));
+
+        Assert.True(refused.Definite);
+        Assert.Contains("holds no task", refused.Message, StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public async Task AnAgentThatAnswersWithAnErrorGivesADefiniteFailureAndALostConnectionDoesNot()
+    {
+        var answered = new A2AAgentGateway(new FakeAgent(Card, """{"jsonrpc":"2.0","id":"x","error":{"code":-32001,"message":"Task not found"}}""").Client);
+        var card = await answered.ReadCardAsync(CardUrl);
+        var lost = new A2AAgentGateway(new FakeAgent(Card, lose: true).Client);
+
+        var definite = await Assert.ThrowsAsync<AgentGatewayException>(() => answered.GetTaskAsync(card, "task-7", Key));
+        var unknown = await Assert.ThrowsAsync<AgentGatewayException>(() => lost.SendMessageAsync(card, new AgentMessage("m", "g", []), Key));
+
+        Assert.True(definite.Definite);
+        Assert.Contains("Task not found", definite.Message, StringComparison.Ordinal);
+        Assert.False(unknown.Definite);
+        Assert.DoesNotContain(Key, unknown.Message, StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public void TheAgentsFileSaysWhetherAnAgentRecognisesAResentMessageAndHowItIsFollowed()
+    {
+        var agents = ExternalAgentsFile.Parse("""
+            {"agents":[
+              {"name":"A","card":"https://a.example/c","skill":"s","pricePerTaskUsd":1,"recognisesDuplicates":true,"pollSeconds":5,"timeLimitMinutes":30},
+              {"name":"B","card":"https://b.example/c","skill":"s","pricePerTaskUsd":1}]}
+            """);
+
+        Assert.Equal((true, 5, 30), (agents[0].RecognisesDuplicates, agents[0].PollSeconds, agents[0].TimeLimitMinutes));
+        Assert.Equal((false, ExternalAgentEntry.DefaultPollSeconds, ExternalAgentEntry.DefaultTimeLimitMinutes), (agents[1].RecognisesDuplicates, agents[1].PollSeconds, agents[1].TimeLimitMinutes));
+    }
+
+    [Theory]
+    [InlineData("\"pollSeconds\":0", "pollSeconds")]
+    [InlineData("\"timeLimitMinutes\":20000", "timeLimitMinutes")]
+    public void APollOrTimeLimitOutOfRangeIsRefused(string field, string expected)
+    {
+        var refused = Assert.Throws<ExternalAgentsFileException>(() => ExternalAgentsFile.Parse(
+            $$"""{"agents":[{"name":"A","card":"https://a.example/c","skill":"s","pricePerTaskUsd":1,{{field}}}]}"""));
+
+        Assert.Contains(expected, refused.Message, StringComparison.Ordinal);
+    }
+
     private sealed record Captured(Uri Uri, string? Authorization, string? Version, string Body);
 
     /// <summary>A fake A2A agent: it serves the card at its address and answers SendMessage with a submitted task, or a set reply.</summary>
-    private sealed class FakeAgent(string card, string? reply = null) : HttpMessageHandler
+    private sealed class FakeAgent(string card, string? reply = null, bool lose = false) : HttpMessageHandler
     {
         public List<Captured> Requests { get; } = [];
 
@@ -182,6 +256,11 @@ public class A2AAgentGatewayTests
             if (request.Method == HttpMethod.Get && request.RequestUri == CardUrl)
             {
                 return new HttpResponseMessage(HttpStatusCode.OK) { Content = new StringContent(card, Encoding.UTF8, "application/json") };
+            }
+
+            if (lose)
+            {
+                throw new HttpRequestException("The connection was reset.");
             }
 
             var body = request.Content is null ? "" : await request.Content.ReadAsStringAsync(cancellationToken);
