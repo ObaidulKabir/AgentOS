@@ -160,6 +160,74 @@ public sealed record Question(
     string? Answer = null, string? Answerer = null)
 {
     public bool IsAnswered => Answer is not null;
+
+    public const string DeadlinePrefix = "question-expiry:";
+
+    public string DeadlineTimerName => DeadlinePrefix + Id;
+}
+
+/// <summary>Whether a parked approval request awaits a person's decision, or how it ended (ADR-0056, decisions 1 to 6).</summary>
+public enum ApprovalStatus
+{
+    Pending,
+    Approved,
+    Refused,
+    Expired,
+}
+
+/// <summary>
+/// A command parked waiting for a person's approval (ADR-0056, decisions 1 to 5). Nothing in <see cref="Command"/> takes
+/// effect and nothing is reserved while it is pending. Approving re-admits <see cref="Command"/> from the permission stage
+/// for <see cref="CommandHash"/> only, and marks the approval used.
+/// </summary>
+public sealed record ApprovalRequest(
+    string Id,
+    CommandEnvelope Command,
+    string CommandHash,
+    string Stage,
+    string Rule,
+    string Role,
+    ApprovalStatus Status = ApprovalStatus.Pending,
+    string? Decider = null,
+    string? Reason = null,
+    bool Used = false,
+    DateTimeOffset? Deadline = null)
+{
+    public bool IsPending => Status == ApprovalStatus.Pending;
+
+    public const string DeadlinePrefix = "approval-expiry:";
+
+    public string DeadlineTimerName => DeadlinePrefix + Id;
+
+    public const string ResolutionKeyPrefix = "approval-result:";
+
+    public string ResolutionKey => ResolutionKeyPrefix + Command.ExecutionId.Value + ":" + Id;
+}
+
+/// <summary>SHA-256 of a parked command's identity and payload, so an approval covers only that exact command (ADR-0056, decision 4).</summary>
+public static class ApprovalHash
+{
+    private static readonly System.Text.Json.JsonSerializerOptions Json = new(System.Text.Json.JsonSerializerDefaults.Web);
+
+    public static string Of(CommandEnvelope command)
+    {
+        ArgumentNullException.ThrowIfNull(command);
+        var payloadJson = System.Text.Json.JsonSerializer.Serialize(command.Payload, command.Payload.GetType(), Json);
+        var canonical = System.Text.Json.JsonSerializer.Serialize(new
+        {
+            type = command.Type,
+            typeVersion = command.TypeVersion,
+            subjectKind = command.Target.Kind,
+            subjectId = command.Target.Id,
+            issuer = command.Issuer.Id.Value,
+            origin = command.Issuer.Origin.ToString(),
+            tenant = command.Tenant.Value,
+            executionId = command.ExecutionId.Value,
+            payloadType = command.Payload.GetType().FullName,
+            payload = payloadJson,
+        }, Json);
+        return "sha256:" + Convert.ToHexStringLower(System.Security.Cryptography.SHA256.HashData(System.Text.Encoding.UTF8.GetBytes(canonical)));
+    }
 }
 
 public enum TimerStatus
@@ -199,8 +267,12 @@ public sealed record ExecutionState(
     IReadOnlyList<DelegationLink>? Delegations = null,
     PackageRef? Package = null,
     IReadOnlyList<ExternalDelegation>? ExternalDelegations = null,
-    IReadOnlyList<Question>? Questions = null)
+    IReadOnlyList<Question>? Questions = null,
+    IReadOnlyList<ApprovalRequest>? Approvals = null)
 {
+    /// <summary>The approval request with this id, or null (ADR-0056).</summary>
+    public ApprovalRequest? ApprovalNamed(string id) => (Approvals ?? []).FirstOrDefault(approval => approval.Id == id);
+
     /// <summary>The question with this id, or null (ADR-0056).</summary>
     public Question? QuestionNamed(string id) => (Questions ?? []).FirstOrDefault(question => question.Id == id);
 

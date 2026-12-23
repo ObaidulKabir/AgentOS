@@ -48,6 +48,27 @@ public interface ITimerStore
         TenantId tenant, string applicationName, DateTimeOffset now, int limit, CancellationToken cancellationToken = default);
 }
 
+/// <summary>Delivery of resolved human waits to the host. Acknowledging delivery never changes execution state.</summary>
+public interface IQuestionResumeStore
+{
+    Task<IReadOnlyList<QuestionResume>> PendingQuestionResumesAsync(
+        TenantId tenant, string applicationName, PackageRef? package, string? afterExecutionId, int limit,
+        CancellationToken cancellationToken = default);
+
+    Task AcknowledgeQuestionResumeAsync(ExecutionId execution, long throughRevision, CancellationToken cancellationToken = default);
+}
+
+public sealed record QuestionResume(
+    ExecutionId ExecutionId, long Revision, string Input, Principal Issuer, string StartKey, string CommandId, CorrelationId CorrelationId);
+
+public interface IApprovalRecoveryStore
+{
+    Task<IReadOnlyList<PendingApprovalResolution>> PendingApprovalResolutionsAsync(
+        TenantId tenant, string applicationName, PackageRef? package, int limit, CancellationToken cancellationToken = default);
+}
+
+public sealed record PendingApprovalResolution(ExecutionId ExecutionId, string ApprovalId);
+
 public sealed record DueTimer(ExecutionId ExecutionId, DurableTimer Timer);
 
 /// <summary>
@@ -215,7 +236,8 @@ public sealed record AskQuestionCommit(
     IdempotencyRecord Idempotency,
     PendingEvent Event,
     long ExpectedRevision,
-    Question Question) : CommitRequest(Tenant, ExecutionId, Idempotency, Event);
+    Question Question,
+    DurableTimer Deadline) : CommitRequest(Tenant, ExecutionId, Idempotency, Event);
 
 /// <summary>Records the first answer to an open question (ADR-0056, decision 10). A question already answered conflicts.</summary>
 public sealed record AnswerQuestionCommit(
@@ -227,6 +249,29 @@ public sealed record AnswerQuestionCommit(
     string QuestionId,
     string Answer,
     string Answerer) : CommitRequest(Tenant, ExecutionId, Idempotency, Event);
+
+/// <summary>Parks a command awaiting a person's approval (ADR-0056, decision 1). Nothing in the command takes effect.</summary>
+public sealed record ParkApprovalCommit(
+    TenantId Tenant,
+    ExecutionId ExecutionId,
+    IdempotencyRecord Idempotency,
+    PendingEvent Event,
+    long ExpectedRevision,
+    ApprovalRequest Approval,
+    DurableTimer Deadline) : CommitRequest(Tenant, ExecutionId, Idempotency, Event);
+
+/// <summary>Records the first decision on a pending approval (ADR-0056, decision 3). A second decision conflicts.</summary>
+public sealed record DecideApprovalCommit(
+    TenantId Tenant,
+    ExecutionId ExecutionId,
+    IdempotencyRecord Idempotency,
+    PendingEvent Event,
+    long ExpectedRevision,
+    string ApprovalId,
+    ApprovalStatus Status,
+    string Decider,
+    string? Reason,
+    bool Used) : CommitRequest(Tenant, ExecutionId, Idempotency, Event);
 
 /// <summary>Records an acceptance (ADR-0051, rule 5): the proposed link takes effect and the open step passes to the delegatee.</summary>
 public sealed record AcceptDelegationCommit(
@@ -308,9 +353,13 @@ public sealed record EndTimerCommit(
     long ExpectedRevision,
     string TimerName,
     TimerStatus Status,
-    ExecutionEnding? Ending = null) : CommitRequest(Tenant, ExecutionId, Idempotency, Event);
+    ExecutionEnding? Ending = null,
+    CapabilityCallJournal? TimeoutResult = null,
+    ApprovalExpiry? Expiry = null) : CommitRequest(Tenant, ExecutionId, Idempotency, Event);
 
 public sealed record ExecutionEnding(ExecutionPhase Phase, PendingEvent Event);
+
+public sealed record ApprovalExpiry(string ApprovalId, IdempotencyRecord Refusal, PendingEvent Event);
 
 public sealed record ApplyTransitionCommit(
     TenantId Tenant,

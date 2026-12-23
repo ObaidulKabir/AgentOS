@@ -91,8 +91,14 @@ public static class ExecutionApi
             if (store is ITimerStore timers)
             {
                 var deployment = application.Deployment;
-                builder.Services.AddSingleton(new TimerService(pipeline, timers, deployment.Tenant, deployment.ApplicationName, deployment.Host));
+                builder.Services.AddSingleton(new TimerService(pipeline, timers, deployment.Tenant, deployment.ApplicationName, deployment.Host, application.Package));
                 builder.Services.AddHostedService<TimerWorker>();
+            }
+
+            if (store is IQuestionResumeStore questions)
+            {
+                builder.Services.AddSingleton(questions);
+                builder.Services.AddHostedService<QuestionResumeWorker>();
             }
 
             if (externalDelegations is not null)
@@ -142,6 +148,10 @@ public static class ExecutionApi
             StreamEventsAsync(context, id, after, output == true, access, pipeline, store, relay, cancellation));
         app.MapGet("/v1/executions/{id}/explanation", (string id, string? workItem, HttpRequest request, CancellationToken cancellation) =>
             ExplainStepAsync(id, workItem, request, access, pipeline, store, cancellation));
+        app.MapGet("/v1/executions/{id}/questions", (string id, string? state, HttpRequest request, CancellationToken cancellation) =>
+            ListQuestionsAsync(id, state, request, access, pipeline, store, roleCheck, cancellation));
+        app.MapPost("/v1/executions/{id}/questions/{questionId}/answer", (string id, string questionId, HttpRequest request, CancellationToken cancellation) =>
+            AnswerQuestionAsync(id, questionId, request, access, pipeline, store, worker, cancellation));
         AccessAdminApi.Map(app, access, pipeline, Json);
         return app;
     }
@@ -277,6 +287,127 @@ public static class ExecutionApi
         var executionId = new ExecutionId(id);
         var events = (await store.ExecutionEventsAsync(executionId, cancellationToken: cancellation).ConfigureAwait(false)).Select(ToEvent).ToArray();
         return Results.Json(new EventListResponse(id, state!.Revision, events), Json);
+    }
+
+    /// <summary>
+    /// Lists an execution's questions visible to the caller (ADR-0056, decisions 13 and 14): only questions whose role the caller
+    /// holds and whose execution the caller's access covers are returned. Any other question is omitted so callers without the
+    /// role learn nothing, not even that it exists.
+    /// </summary>
+    private static async Task<IResult> ListQuestionsAsync(
+        string id, string? stateFilter, HttpRequest request, ApiAccess access, AdmissionPipeline pipeline, IExecutionStore store,
+        Func<TenantId, string, string, PrincipalId, bool> holdsRole, CancellationToken cancellation)
+    {
+        var check = await access.CheckAsync(request.HttpContext, cancellation).ConfigureAwait(false);
+        if (check.Caller is not { } caller)
+        {
+            return Refuse(request.HttpContext, check);
+        }
+
+        var execution = await store.FindExecutionAsync(new ExecutionId(id), cancellation).ConfigureAwait(false);
+        if (execution is null || execution.Tenant != caller.Tenant)
+        {
+            return Results.NotFound();
+        }
+
+        string[] resources = [ResourcePattern.Execution(id), ResourcePattern.Application(execution.ApplicationName)];
+        if (!pipeline.Permits(caller.Tenant, caller.Principal.Id, AdmissionActions.ReadExecution, resources)
+            && !pipeline.Permits(caller.Tenant, caller.Principal.Id, AdmissionActions.Answer, resources))
+        {
+            return Problem(StatusCodes.Status403Forbidden, "The caller may not read this execution's questions.");
+        }
+
+        var mode = string.IsNullOrWhiteSpace(stateFilter) ? "open" : stateFilter.Trim().ToLowerInvariant();
+        if (mode is not ("open" or "pending" or "answered" or "all"))
+        {
+            return Problem(StatusCodes.Status400BadRequest, "state must be 'open', 'pending', 'answered', or 'all'.");
+        }
+
+        var visible = (execution.Questions ?? [])
+            .Where(question => mode switch
+            {
+                "open" or "pending" => !question.IsAnswered,
+                "answered" => question.IsAnswered,
+                _ => true,
+            })
+            .Where(question => holdsRole(caller.Tenant, execution.ApplicationName, question.Role, caller.Principal.Id))
+            .Select(question => new QuestionResponse(
+                question.Id, question.WorkItemName, question.Asker, question.Text, question.Choices, question.Role,
+                question.IsAnswered, question.Answer, question.Answerer))
+            .ToArray();
+        return Results.Json(new QuestionListResponse(id, execution.Revision, visible), Json);
+    }
+
+    /// <summary>
+    /// Answers an open question through kernel admission as <see cref="CommandTypes.AnswerQuestion"/> (ADR-0056, decisions 10, 13, 14).
+    /// A caller without the question's role receives the exact same 404 response as for a question that does not exist (AC-5).
+    /// </summary>
+    private static async Task<IResult> AnswerQuestionAsync(
+        string id, string questionId, HttpRequest request, ApiAccess access, AdmissionPipeline pipeline, IExecutionStore store,
+        ExecutionWorker? worker, CancellationToken cancellation)
+    {
+        const string NotAnswerableMessage = "There is no question with this id that the issuer may answer.";
+
+        var check = await access.CheckAsync(request.HttpContext, cancellation).ConfigureAwait(false);
+        if (check.Caller is not { } caller)
+        {
+            return Refuse(request.HttpContext, check);
+        }
+
+        AnswerQuestionRequest? body;
+        try
+        {
+            body = await request.ReadFromJsonAsync<AnswerQuestionRequest>(Json, cancellation).ConfigureAwait(false);
+        }
+        catch (JsonException)
+        {
+            return Problem(StatusCodes.Status400BadRequest, "Request body is not valid JSON.");
+        }
+
+        if (body is null)
+        {
+            return Problem(StatusCodes.Status400BadRequest, "Request body is required.");
+        }
+
+        var execution = await store.FindExecutionAsync(new ExecutionId(id), cancellation).ConfigureAwait(false);
+        if (execution is null || execution.Tenant != caller.Tenant)
+        {
+            return Problem(StatusCodes.Status404NotFound, NotAnswerableMessage);
+        }
+
+        var executionId = new ExecutionId(id);
+        var commandId = string.IsNullOrWhiteSpace(body.CommandId) ? NewId("cmd") : body.CommandId;
+        var idempotencyKey = string.IsNullOrWhiteSpace(body.IdempotencyKey) ? $"answer:{id}:{questionId}:{commandId}" : body.IdempotencyKey;
+        var correlationId = string.IsNullOrWhiteSpace(body.CorrelationId) ? id : body.CorrelationId;
+        var command = new CommandEnvelope(
+            new CommandId(commandId),
+            idempotencyKey,
+            CommandTypes.AnswerQuestion,
+            AdmissionPipeline.SupportedTypeVersion,
+            new SubjectRef(SubjectKinds.Execution, id),
+            ExpectedRevision: execution.Revision,
+            caller.Principal,
+            caller.Tenant,
+            executionId,
+            new CorrelationId(correlationId),
+            CausationId: null,
+            new AnswerQuestionPayload(questionId, body.Answer ?? ""));
+
+        var result = await pipeline.SubmitAsync(command, cancellation).ConfigureAwait(false);
+        if (!result.Accepted && result.Rule == "question-not-answerable")
+        {
+            // Same status and body whether the question does not exist or the caller lacks its role (ADR-0056, AC-5).
+            return Problem(StatusCodes.Status404NotFound, NotAnswerableMessage);
+        }
+
+        var visible = Visible(result.State, caller.Tenant.Value);
+        if (result.Accepted && visible is { Phase: ExecutionPhase.Running } && worker is not null)
+        {
+            worker.TryResume(executionId);
+        }
+
+        var status = result.Accepted ? StatusCodes.Status200OK : StatusFor(result);
+        return Results.Json(ToResponse(result, visible), Json, statusCode: status);
     }
 
     /// <summary>
@@ -632,3 +763,22 @@ public sealed record EventResponse(
     string CorrelationId,
     string CausationId,
     JsonElement Payload);
+
+public sealed record QuestionListResponse(string ExecutionId, long Revision, IReadOnlyList<QuestionResponse> Questions);
+
+public sealed record QuestionResponse(
+    string Id,
+    string WorkItemName,
+    string Asker,
+    string Text,
+    IReadOnlyList<string> Choices,
+    string Role,
+    bool Answered,
+    string? Answer = null,
+    string? Answerer = null);
+
+public sealed record AnswerQuestionRequest(
+    string? Answer,
+    string? IdempotencyKey = null,
+    string? CommandId = null,
+    string? CorrelationId = null);

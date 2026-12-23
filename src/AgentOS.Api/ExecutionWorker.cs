@@ -4,6 +4,7 @@ using AgentOS.Abstractions;
 using AgentOS.Agent;
 using AgentOS.Gateways.Inference;
 using AgentOS.Kernel.Admission;
+using AgentOS.Kernel.State;
 using AgentOS.Runtime.Services;
 
 namespace AgentOS.Api;
@@ -15,7 +16,10 @@ public sealed record HostedApplication(
     PackageRef? Package = null);
 
 /// <summary>One execution to run. <see cref="Opening"/> is the caller's start command, re-sent to join the execution.</summary>
-public sealed record ExecutionRun(ExecutionId ExecutionId, CorrelationId CorrelationId, string Input, ExecutionStart Opening);
+public sealed record ExecutionRun(ExecutionId ExecutionId, CorrelationId CorrelationId, string Input, ExecutionStart Opening)
+{
+    internal long? QuestionResumeRevision { get; init; }
+}
 
 /// <summary>
 /// Runs executions started over REST in the background, under the deployment's governance.
@@ -28,23 +32,27 @@ public sealed class ExecutionWorker : BackgroundService
 
     private readonly Channel<ExecutionRun> _queue = Channel.CreateUnbounded<ExecutionRun>(new UnboundedChannelOptions { SingleReader = true });
     private readonly ConcurrentDictionary<ExecutionId, byte> _claimed = new();
+    private readonly ConcurrentDictionary<ExecutionId, ExecutionRun> _runs = new();
     private readonly ConcurrentDictionary<Task, byte> _active = new();
     private readonly SemaphoreSlim _slots = new(MaxConcurrentExecutions);
     private readonly HostedApplication _application;
     private readonly LocalWorkRunner _runner;
     private readonly ILogger<ExecutionWorker> _logger;
+    private readonly IQuestionResumeStore? _questions;
 
     public ExecutionWorker(HostedApplication application, AdmissionPipeline pipeline, ILogger<ExecutionWorker> logger, IModelOutputRelay? output = null)
     {
         _application = application ?? throw new ArgumentNullException(nameof(application));
         _runner = new LocalWorkRunner(pipeline ?? throw new ArgumentNullException(nameof(pipeline)), application.Gateway, output: output);
         _logger = logger ?? throw new ArgumentNullException(nameof(logger));
+        _questions = questions;
     }
 
     /// <summary>Queues <paramref name="run"/>; false when that execution is already queued or running.</summary>
     public bool TryRun(ExecutionRun run)
     {
         ArgumentNullException.ThrowIfNull(run);
+        _runs[run.ExecutionId] = run;
         if (!_claimed.TryAdd(run.ExecutionId, 0))
         {
             return false;
@@ -58,6 +66,10 @@ public sealed class ExecutionWorker : BackgroundService
         _claimed.TryRemove(run.ExecutionId, out _);
         return false;
     }
+
+    /// <summary>Resumes an execution that previously ran on this host (for example after a person answers a question).</summary>
+    public bool TryResume(ExecutionId executionId) =>
+        _runs.TryGetValue(executionId, out var run) && TryRun(run);
 
     protected override async Task ExecuteAsync(CancellationToken stoppingToken)
     {
@@ -102,6 +114,12 @@ public sealed class ExecutionWorker : BackgroundService
                 deployment.Spaces,
                 deployment.Reactions,
                 deployment.WallTime).ConfigureAwait(false);
+            if (run.QuestionResumeRevision is { } revision && result.State is { } state && state.Revision >= revision && _questions is not null)
+            {
+                // A crash before this point leaves the wakeup durable, and a newer answer can't be acknowledged by this run.
+                await _questions.AcknowledgeQuestionResumeAsync(run.ExecutionId, revision, stoppingToken).ConfigureAwait(false);
+            }
+
             if (!result.Completed)
             {
                 _logger.LogWarning("Execution {ExecutionId} stopped: {Failure}", run.ExecutionId.Value, result.Failure);

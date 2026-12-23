@@ -40,4 +40,15 @@ public class AutonomyMergeTests
         Assert.Equal("split", Assert.Single(merged).Action);
         Assert.Empty(AutonomyMerge.FindWideningRules([Allow("split depth <= 1")], [Allow("split")]));
     }
+
+    [Fact]
+    public void TheSoonestExplicitDeadlineForTheSameRoleSurvivesComposition()
+    {
+        var plain = Allow("ask by role editor");
+        var shorter = Allow("ask by role editor within 30m");
+        var longer = Allow("ask by role editor within 2 h");
+        Assert.Equal(shorter, Assert.Single(AutonomyMerge.MergeMostRestrictive([[plain, longer], [shorter]])));
+        Assert.Equal(shorter, Assert.Single(AutonomyMerge.MergeMostRestrictive([[shorter], [plain, longer]])));
+        Assert.Equal(longer, Assert.Single(AutonomyMerge.FindWideningRules([shorter], [longer])).WideningRule);
+    }
 }

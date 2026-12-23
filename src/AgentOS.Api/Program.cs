@@ -266,7 +266,8 @@ try
             application.Deployment.Tenant, application.Deployment.ApplicationName, application.Deployment.Host)
         : null;
     app = ExecutionApi.Create(
-        store, pipeline, access, args, application: application, trustedProxies: proxies, readinessCheck: readinessCheck, externalDelegations: follower);
+        store, pipeline, access, args, application: application, trustedProxies: proxies, readinessCheck: readinessCheck,
+        externalDelegations: follower, holdsRole: registry.HoldsRole);
 }
 catch (InvalidOperationException ex)
 {

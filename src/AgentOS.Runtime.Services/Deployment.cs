@@ -146,9 +146,10 @@ public sealed record Deployment(
             var definition = compiled.Nodes.OfType<AgentDefinitionCsm>().FirstOrDefault(a => a.Name == name);
             foreach (var rule in definition?.EffectiveAutonomy ?? [])
             {
-                if (TryGovernedRule(rule.Verdict, rule.Action, rule.WhereSource, quoted => $"autonomy rule {quoted} of agent '{name}'", warnings, out var verdict, out var key, out var bound, out var role))
+                if (TryGovernedRule(rule.Verdict, rule.Action, rule.WhereSource, quoted => $"autonomy rule {quoted} of agent '{name}'", warnings,
+                    out var verdict, out var key, out var bound, out var role, out var askTimeout, out var approvalTimeout))
                 {
-                    autonomy.Add(new AutonomyConstraint(agent, key, verdict, bound, role));
+                    autonomy.Add(new AutonomyConstraint(agent, key, verdict, bound, role, askTimeout, approvalTimeout));
                 }
             }
         }
@@ -163,9 +164,10 @@ public sealed record Deployment(
         var policies = new List<PolicyConstraint>();
         foreach (var rule in application.Policies.SelectMany(policy => policy.Rules))
         {
-            if (TryGovernedRule(rule.Verdict, rule.Action, rule.WhereSource, quoted => $"policy rule {quoted} of application '{application.Name}'", warnings, out var verdict, out var key, out _, out _))
+            if (TryGovernedRule(rule.Verdict, rule.Action, rule.WhereSource, quoted => $"policy rule {quoted} of application '{application.Name}'", warnings,
+                out var verdict, out var key, out _, out var role, out _, out var approvalTimeout))
             {
-                policies.Add(new PolicyConstraint(key, verdict));
+                policies.Add(new PolicyConstraint(key, verdict, role, approvalTimeout));
             }
         }
 
@@ -397,18 +399,23 @@ public sealed record Deployment(
     /// </summary>
     private static bool TryGovernedRule(
         string verdictName, string action, string? where, Func<string, string> describe, List<string> warnings, out AutonomyVerdict verdict, out string key, out int? bound,
-        out string? role)
+        out string? role, out TimeSpan? askTimeout, out TimeSpan? approvalTimeout)
     {
         key = "";
         bound = null;
         role = null;
+        askTimeout = null;
+        approvalTimeout = null;
         if (!Enum.TryParse(verdictName, out verdict))
         {
             return false;
         }
 
-        var resolved = AutonomyActions.Resolve(action);
         var rule = describe($"'{Spoken(verdict)} {action}{(where is null ? "" : " where " + where)}'");
+        if (verdict == AutonomyVerdict.RequireApproval && !Checker.TryReadApprovalRule(action, out action, out role, out approvalTimeout))
+            throw new InvalidOperationException($"{rule} has an invalid approval deadline.");
+
+        var resolved = AutonomyActions.Resolve(action);
         switch (resolved.Enforcement)
         {
             case VerbEnforcement.Budget:
@@ -450,7 +457,8 @@ public sealed record Deployment(
 
         key = resolved.Key!;
         bound = resolved.Bound;
-        role = resolved.Role;
+        role ??= resolved.Role;
+        askTimeout = resolved.AskTimeout;
         return true;
     }
 

@@ -28,7 +28,11 @@ public sealed record StepExplanation(
     IReadOnlyList<ToolCallSummary> ToolCalls,
     IReadOnlyList<CommandDecision> Commands,
     IReadOnlyList<GateResult> Gates,
-    IReadOnlyList<ArtifactVersion> Published);
+    IReadOnlyList<ArtifactVersion> Published,
+    IReadOnlyList<QuestionSummary>? Questions = null);
+
+/// <summary>One question asked of a person during the step, and who answered it (ADR-0056, decision 15).</summary>
+public sealed record QuestionSummary(string Id, string Asker, string Role, bool Answered, string? Answerer);
 
 public sealed record ArtifactVersion(string WorkItem, int Version, string ContentHash);
 
@@ -92,6 +96,8 @@ public static partial class StepExplainer
         [EventTypes.DelegationProposed] = CommandTypes.Delegate,
         [EventTypes.DelegationAccepted] = CommandTypes.AcceptDelegation,
         [EventTypes.ToolAnswerRecorded] = CommandTypes.RecordToolAnswer,
+        [EventTypes.QuestionAsked] = CommandTypes.AskQuestion,
+        [EventTypes.QuestionAnswered] = CommandTypes.AnswerQuestion,
         [EventTypes.ExecutionFailed] = CommandTypes.FailExecution,
     };
 
@@ -143,7 +149,9 @@ public static partial class StepExplainer
             decisions,
             Gates(state, workItem),
             state.Artifacts.Where(artifact => artifact.WorkItemName == workItem)
-                .Select(artifact => new ArtifactVersion(artifact.WorkItemName, artifact.Version, artifact.ContentHash)).ToArray());
+                .Select(artifact => new ArtifactVersion(artifact.WorkItemName, artifact.Version, artifact.ContentHash)).ToArray(),
+            (state.Questions ?? []).Where(question => question.WorkItemName == workItem)
+                .Select(question => new QuestionSummary(question.Id, question.Asker, question.Role, question.IsAnswered, question.Answerer)).ToArray());
     }
 
     /// <summary>
@@ -153,7 +161,7 @@ public static partial class StepExplainer
     private static bool IsAbout(EventEnvelope item, ExecutionId execution, string workItem)
     {
         using var payload = JsonDocument.Parse(item.PayloadJson);
-        var named = Text(payload.RootElement, "workItemName") ?? Text(payload.RootElement, "parent");
+        var named = Text(payload.RootElement, "workItemName") ?? Text(payload.RootElement, "workItem") ?? Text(payload.RootElement, "parent");
         return named is not null
             ? named == workItem || named.StartsWith(workItem + "#gate:", StringComparison.Ordinal)
             : item.CausationId.EndsWith("-" + execution.Value + "-" + workItem, StringComparison.Ordinal)
