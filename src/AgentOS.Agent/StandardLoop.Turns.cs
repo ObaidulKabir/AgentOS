@@ -247,7 +247,8 @@ public sealed partial class StandardLoop
         TurnResponse turn;
         try
         {
-            turn = await _gateway.CompleteTurnAsync(
+            turn = await CallTurnGatewayAsync(
+                new ModelCallRef(executionId, step.WorkItemName, callKey, open.FailedAttempts + 1),
                 new TurnRequest(open.OfferingId, ConversationFor(step, state, open.Turn), DefinitionsFor(step), step.WorkItemName), cancellationToken).ConfigureAwait(false);
         }
         catch (InferenceException ex)

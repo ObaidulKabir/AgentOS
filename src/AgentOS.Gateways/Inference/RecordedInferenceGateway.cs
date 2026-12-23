@@ -25,6 +25,39 @@ public interface IInferenceGateway
     /// <summary>One turn in which the model may ask for tools (ADR-0039 amendment). Gateways that cannot do this refuse.</summary>
     Task<TurnResponse> CompleteTurnAsync(TurnRequest request, CancellationToken cancellationToken = default) =>
         throw new NotSupportedException("This gateway does not answer tool turns.");
+
+    /// <summary>
+    /// <see cref="CompleteAsync"/>, reporting the model's text to <paramref name="onText"/> in parts as the provider writes it, and
+    /// still returning the complete response (ADR-0057, decision 2). Parts are for readers only: the response is what counts. A gateway
+    /// that cannot stream keeps this default, which reports the whole text once, when the call completes.
+    /// </summary>
+    async Task<InferenceResponse> StreamAsync(InferenceRequest request, Action<string> onText, CancellationToken cancellationToken = default)
+    {
+        ArgumentNullException.ThrowIfNull(onText);
+        var response = await CompleteAsync(request, cancellationToken).ConfigureAwait(false);
+        if (response.Content.Length > 0)
+        {
+            onText(response.Content);
+        }
+
+        return response;
+    }
+
+    /// <summary>
+    /// <see cref="CompleteTurnAsync"/>, reporting the turn's text content in parts (ADR-0057, decision 3: tool-call arguments are not
+    /// reported). The default reports the whole text once, when the turn completes.
+    /// </summary>
+    async Task<TurnResponse> StreamTurnAsync(TurnRequest request, Action<string> onText, CancellationToken cancellationToken = default)
+    {
+        ArgumentNullException.ThrowIfNull(onText);
+        var response = await CompleteTurnAsync(request, cancellationToken).ConfigureAwait(false);
+        if (response.Content is { Length: > 0 } content)
+        {
+            onText(content);
+        }
+
+        return response;
+    }
 }
 
 /// <summary>
