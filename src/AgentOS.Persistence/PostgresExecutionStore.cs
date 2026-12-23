@@ -14,7 +14,7 @@ namespace AgentOS.Persistence;
 /// Every commit locks that row, so commits are serialized node-wide; tenant rejection sequences
 /// and duplicate creates rely on that.
 /// </summary>
-public sealed class PostgresExecutionStore : IExecutionStore, ITimerStore, IExternalDelegationStore, IQuestionResumeStore, IDisposable, IAsyncDisposable
+public sealed class PostgresExecutionStore : IExecutionStore, ITimerStore, IExternalDelegationStore, IQuestionResumeStore, IApprovalRecoveryStore, IDisposable, IAsyncDisposable
 {
     private readonly NpgsqlDataSource _dataSource;
 
@@ -163,6 +163,9 @@ public sealed class PostgresExecutionStore : IExecutionStore, ITimerStore, IExte
             "select 1 from information_schema.columns where table_schema = 'kernel' and table_name = 'execution' and column_name = 'question_resume_revision'";
         if (await ScalarAsync(connection, questionResumeColumn, cancellationToken).ConfigureAwait(false) is null)
             await ApplyAsync("0029_question_deadlines.sql").ConfigureAwait(false);
+
+        if (await ScalarAsync(connection, "select to_regclass('kernel.approval')::text", cancellationToken).ConfigureAwait(false) is not string)
+            await ApplyAsync("0030_parked_approvals.sql").ConfigureAwait(false);
 
         const string failureColumn =
             "select 1 from information_schema.columns where table_schema = 'kernel' and table_name = 'model_call' and column_name = 'failed_attempts'";
@@ -342,6 +345,33 @@ public sealed class PostgresExecutionStore : IExecutionStore, ITimerStore, IExte
         await command.ExecuteNonQueryAsync(cancellationToken).ConfigureAwait(false);
     }
 
+    public async Task<IReadOnlyList<PendingApprovalResolution>> PendingApprovalResolutionsAsync(
+        TenantId tenant, string applicationName, PackageRef? package, int limit, CancellationToken cancellationToken = default)
+    {
+        await using var connection = await _dataSource.OpenConnectionAsync(cancellationToken).ConfigureAwait(false);
+        await using var command = new NpgsqlCommand(
+            """
+            select a.execution_id, a.approval_id
+            from kernel.approval a
+            join kernel.execution e on e.execution_id = a.execution_id
+            where e.tenant = $1 and e.application_name = $2 and e.phase = 'Running' and a.status in ('Approved', 'Refused')
+                and e.package_identity is not distinct from $3::text and e.package_version is not distinct from $4::text
+                and not exists (select 1 from kernel.idempotency i where i.tenant = e.tenant and i.key = a.resolution_key)
+            order by a.deadline, a.execution_id, a.requested_revision
+            limit $5
+            """, connection);
+        command.Parameters.AddWithValue(tenant.Value);
+        command.Parameters.AddWithValue(applicationName);
+        command.Parameters.AddWithValue(NpgsqlTypes.NpgsqlDbType.Text, (object?)package?.Identity ?? DBNull.Value);
+        command.Parameters.AddWithValue(NpgsqlTypes.NpgsqlDbType.Text, (object?)package?.Version ?? DBNull.Value);
+        command.Parameters.AddWithValue(limit);
+        await using var reader = await command.ExecuteReaderAsync(cancellationToken).ConfigureAwait(false);
+        var found = new List<PendingApprovalResolution>();
+        while (await reader.ReadAsync(cancellationToken).ConfigureAwait(false))
+            found.Add(new PendingApprovalResolution(new ExecutionId(reader.GetString(0)), reader.GetString(1)));
+        return found;
+    }
+
     public async Task<CommitOutcome> CommitAsync(long expectedEpoch, CommitRequest request, CancellationToken cancellationToken = default)
     {
         ArgumentNullException.ThrowIfNull(request);
@@ -371,6 +401,16 @@ public sealed class PostgresExecutionStore : IExecutionStore, ITimerStore, IExte
         {
             await tx.RollbackAsync(cancellationToken).ConfigureAwait(false);
             return outcome;
+        }
+
+        // The API already drains revision-fenced wakeups for people waiting on questions. A
+        // finished approval uses the same durable wakeup so it can also continue after a restart.
+        if (outcome.State is { Phase: ExecutionPhase.Running } runnable
+            && (request is EndTimerCommit { Expiry: not null }
+                || (request.Idempotency.Key.StartsWith(ApprovalRequest.ResolutionKeyPrefix, StringComparison.Ordinal)
+                    && request.Idempotency.RejectionCode != "approval-required")))
+        {
+            await MarkQuestionResumeAsync(connection, tx, runnable.Id, runnable.Revision, cancellationToken).ConfigureAwait(false);
         }
 
         await tx.CommitAsync(cancellationToken).ConfigureAwait(false);
@@ -598,6 +638,47 @@ public sealed class PostgresExecutionStore : IExecutionStore, ITimerStore, IExte
                 await AdvanceAsync(connection, tx, asked, asking.Phase, asking.Revision + 1, ct).ConfigureAwait(false);
                 return await CommittedAsync(connection, tx, asked, ct).ConfigureAwait(false);
 
+            case ParkApprovalCommit parked:
+                var parking = await LockExecutionAsync(connection, tx, parked.ExecutionId, ct).ConfigureAwait(false);
+                var approval = parked.Approval;
+                if (parking is null || parking.Tenant != parked.Tenant || parking.Revision != parked.ExpectedRevision
+                    || parking.Phase != ExecutionPhase.Running || parking.ApprovalNamed(approval.Id) is not null
+                    || parking.TimerNamed(parked.Deadline.Name) is not null)
+                    return new CommitOutcome(CommitOutcomeKind.Conflict, null, null);
+
+                await ExecuteAsync(connection, tx, ct,
+                    """
+                    insert into kernel.approval (execution_id, approval_id, requested_revision, command_json, command_hash, resolution_key,
+                        stage, rule, role, status, used, deadline)
+                    values ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12)
+                    """,
+                    parked.ExecutionId.Value, approval.Id, parking.Revision + 1, ParkedCommandJson.Write(approval.Command),
+                    approval.CommandHash, approval.ResolutionKey, approval.Stage, approval.Rule, approval.Role, approval.Status.ToString(),
+                    approval.Used, parked.Deadline.DueAt).ConfigureAwait(false);
+                await ExecuteAsync(connection, tx, ct,
+                    "insert into kernel.timer (execution_id, ordinal, name, purpose, due_at, status) values ($1, $2, $3, $4, $5, $6)",
+                    parked.ExecutionId.Value, (parking.Timers?.Count ?? 0) + 1, parked.Deadline.Name, parked.Deadline.Purpose,
+                    parked.Deadline.DueAt, parked.Deadline.Status.ToString()).ConfigureAwait(false);
+                await AdvanceAsync(connection, tx, parked, parking.Phase, parking.Revision + 1, ct).ConfigureAwait(false);
+                return await CommittedAsync(connection, tx, parked, ct).ConfigureAwait(false);
+
+            case DecideApprovalCommit decided:
+                var deciding = await LockExecutionAsync(connection, tx, decided.ExecutionId, ct).ConfigureAwait(false);
+                if (deciding is null || deciding.Tenant != decided.Tenant || deciding.Revision != decided.ExpectedRevision
+                    || deciding.Phase != ExecutionPhase.Running || deciding.ApprovalNamed(decided.ApprovalId) is not { IsPending: true } pendingApproval
+                    || pendingApproval.Deadline <= decided.Event.OccurredAt)
+                    return new CommitOutcome(CommitOutcomeKind.Conflict, null, null);
+
+                await ExecuteAsync(connection, tx, ct,
+                    "update kernel.approval set status = $1, decider = $2, reason = $3::text, used = $4 where execution_id = $5 and approval_id = $6",
+                    decided.Status.ToString(), decided.Decider, decided.Reason, decided.Used, decided.ExecutionId.Value, decided.ApprovalId).ConfigureAwait(false);
+                await ExecuteAsync(connection, tx, ct,
+                    "update kernel.timer set status = $1 where execution_id = $2 and name = $3 and purpose = $4 and status = $5",
+                    TimerStatus.Cancelled.ToString(), decided.ExecutionId.Value, pendingApproval.DeadlineTimerName,
+                    TimerPurposes.ApprovalExpiry, TimerStatus.Set.ToString()).ConfigureAwait(false);
+                await AdvanceAsync(connection, tx, decided, deciding.Phase, deciding.Revision + 1, ct).ConfigureAwait(false);
+                return await CommittedAsync(connection, tx, decided, ct).ConfigureAwait(false);
+
             case AnswerQuestionCommit answered:
                 var questioning = await LockExecutionAsync(connection, tx, answered.ExecutionId, ct).ConfigureAwait(false);
                 if (questioning is null || questioning.Tenant != answered.Tenant || questioning.Revision != answered.ExpectedRevision
@@ -794,7 +875,8 @@ public sealed class PostgresExecutionStore : IExecutionStore, ITimerStore, IExte
             case EndTimerCommit endTimer:
                 var waiting = await LockExecutionAsync(connection, tx, endTimer.ExecutionId, ct).ConfigureAwait(false);
                 if (waiting is null || waiting.Tenant != endTimer.Tenant || waiting.Revision != endTimer.ExpectedRevision
-                    || waiting.Phase != ExecutionPhase.Running || waiting.TimerNamed(endTimer.TimerName) is not { Status: TimerStatus.Set })
+                    || waiting.Phase != ExecutionPhase.Running || waiting.TimerNamed(endTimer.TimerName) is not { Status: TimerStatus.Set }
+                    || (endTimer.Expiry is { } expiring && waiting.ApprovalNamed(expiring.ApprovalId) is not { IsPending: true }))
                     return new CommitOutcome(CommitOutcomeKind.Conflict, null, null);
 
                 await ExecuteAsync(connection, tx, ct,
@@ -809,6 +891,18 @@ public sealed class PostgresExecutionStore : IExecutionStore, ITimerStore, IExte
                         endTimer.ExecutionId.Value, (waiting.CapabilityCalls?.Count ?? 0) + 1, timeout.WorkItemName, timeout.Capability,
                         timeout.EffectClass, timeout.IdempotencyKey, timeout.Status, timeout.Body).ConfigureAwait(false);
                 await AdvanceAsync(connection, tx, endTimer, waiting.Phase, waiting.Revision + 1, ct).ConfigureAwait(false);
+                if (endTimer.Expiry is { } expiry)
+                {
+                    await ExecuteAsync(connection, tx, ct,
+                        "update kernel.approval set status = $1, reason = $2 where execution_id = $3 and approval_id = $4",
+                        ApprovalStatus.Expired.ToString(), expiry.Refusal.Message, endTimer.ExecutionId.Value, expiry.ApprovalId).ConfigureAwait(false);
+                    await ExecuteAsync(connection, tx, ct,
+                        "update kernel.idempotency set rule = $1, rejection_code = $2, message = $3 where tenant = $4 and key = $5",
+                        expiry.Refusal.Rule, expiry.Refusal.RejectionCode, expiry.Refusal.Message,
+                        expiry.Refusal.Tenant.Value, expiry.Refusal.Key).ConfigureAwait(false);
+                    await AdvanceAsync(connection, tx, endTimer with { Event = expiry.Event }, waiting.Phase, waiting.Revision + 2, ct).ConfigureAwait(false);
+                }
+
                 if (endTimer.TimeoutResult is not null)
                     await MarkQuestionResumeAsync(connection, tx, endTimer.ExecutionId, waiting.Revision + 1, ct).ConfigureAwait(false);
                 if (endTimer.Ending is { } ending)
@@ -955,8 +1049,30 @@ public sealed class PostgresExecutionStore : IExecutionStore, ITimerStore, IExte
         var delegations = await LoadDelegationsAsync(connection, tx, id, ct).ConfigureAwait(false);
         var externalDelegations = await LoadExternalDelegationsAsync(connection, tx, id, ct).ConfigureAwait(false);
         var questions = await LoadQuestionsAsync(connection, tx, id, ct).ConfigureAwait(false);
+        var approvals = await LoadApprovalsAsync(connection, tx, id, ct).ConfigureAwait(false);
         return new ExecutionState(id, tenant, application, phase, revision, artifacts, calls, steps, input, thresholdReached, profiles, allocations, capabilityCalls, spaces, interactions, verdicts, splitItems, gateVerdicts, timers, delegations, package,
-            externalDelegations, questions);
+            externalDelegations, questions, approvals);
+    }
+
+    private static async Task<ApprovalRequest[]> LoadApprovalsAsync(NpgsqlConnection connection, NpgsqlTransaction? tx, ExecutionId id, CancellationToken ct)
+    {
+        await using var command = new NpgsqlCommand(
+            """
+            select approval_id, command_json, command_hash, stage, rule, role, status, decider, reason, used, deadline
+            from kernel.approval where execution_id = $1 order by requested_revision
+            """, connection, tx);
+        command.Parameters.AddWithValue(id.Value);
+        await using var reader = await command.ExecuteReaderAsync(ct).ConfigureAwait(false);
+        var approvals = new List<ApprovalRequest>();
+        while (await reader.ReadAsync(ct).ConfigureAwait(false))
+        {
+            approvals.Add(new ApprovalRequest(reader.GetString(0), ParkedCommandJson.Read(reader.GetString(1)),
+                reader.GetString(2), reader.GetString(3), reader.GetString(4), reader.GetString(5),
+                Enum.Parse<ApprovalStatus>(reader.GetString(6)), reader.IsDBNull(7) ? null : reader.GetString(7),
+                reader.IsDBNull(8) ? null : reader.GetString(8), reader.GetBoolean(9), reader.GetFieldValue<DateTimeOffset>(10)));
+        }
+
+        return approvals.ToArray();
     }
 
     private static async Task<Question[]> LoadQuestionsAsync(NpgsqlConnection connection, NpgsqlTransaction? tx, ExecutionId id, CancellationToken ct)

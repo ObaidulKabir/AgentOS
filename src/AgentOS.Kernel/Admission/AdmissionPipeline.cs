@@ -79,6 +79,13 @@ public sealed class AdmissionPipeline
         var epoch = await _store.GetEpochAsync(cancellationToken).ConfigureAwait(false);
         var trace = new List<StageTrace>();
 
+        if (command.IdempotencyKey?.StartsWith(ApprovalRequest.ResolutionKeyPrefix, StringComparison.Ordinal) == true)
+        {
+            trace.Add(new StageTrace(AdmissionStage.Envelope, "reserved-key", StageOutcome.Rejected));
+            return new AdmissionResult(false, false, AdmissionStage.Envelope, "reserved-key", "invalid",
+                "The idempotency key is reserved for approval resolution.", null, trace);
+        }
+
         var earlier = await EarlierAsync(command, cancellationToken).ConfigureAwait(false);
         if (earlier is not null)
         {
@@ -151,14 +158,15 @@ public sealed class AdmissionPipeline
             var decision = _catalog.AutonomyFor(command.Issuer.Id, autonomyAction);
             if (decision == AutonomyDecision.RequireApproval)
             {
-                if (IsApprovalSatisfied(satisfiedApproval, AdmissionStage.Autonomy, command))
+                var role = _catalog.AutonomyApprovalRoleFor(command.Issuer.Id, autonomyAction);
+                if (IsApprovalSatisfied(visible, satisfiedApproval, AdmissionStage.Autonomy, role ?? "approver", command))
                 {
                     trace.Add(new StageTrace(AdmissionStage.Autonomy, "approval-satisfied", StageOutcome.Passed));
                 }
                 else if (visible is not null)
                 {
-                    var role = _catalog.AutonomyApprovalRoleFor(command.Issuer.Id, autonomyAction) ?? "approver";
-                    return await ParkForApprovalAsync(epoch, command, visible, AdmissionStage.Autonomy, "require-approval", role, trace, cancellationToken).ConfigureAwait(false);
+                    var timeout = _catalog.AutonomyApprovalTimeoutFor(command.Issuer.Id, autonomyAction, role);
+                    return await ParkForApprovalAsync(epoch, command, visible, AdmissionStage.Autonomy, "require-approval", role ?? "approver", timeout, trace, cancellationToken).ConfigureAwait(false);
                 }
                 else
                 {
@@ -234,14 +242,15 @@ public sealed class AdmissionPipeline
 
         if (policy == PolicyDecision.RequireApproval)
         {
-            if (IsApprovalSatisfied(satisfiedApproval, AdmissionStage.Policy, command))
+            var role = _catalog.PolicyApprovalRoleFor(action);
+            if (IsApprovalSatisfied(visible, satisfiedApproval, AdmissionStage.Policy, role ?? "approver", command))
             {
                 trace.Add(new StageTrace(AdmissionStage.Policy, "approval-satisfied", StageOutcome.Passed));
             }
             else if (visible is not null)
             {
-                var role = _catalog.PolicyApprovalRoleFor(action) ?? "approver";
-                return await ParkForApprovalAsync(epoch, command, visible, AdmissionStage.Policy, "require-approval", role, trace, cancellationToken).ConfigureAwait(false);
+                var timeout = _catalog.PolicyApprovalTimeoutFor(action, role);
+                return await ParkForApprovalAsync(epoch, command, visible, AdmissionStage.Policy, "require-approval", role ?? "approver", timeout, trace, cancellationToken).ConfigureAwait(false);
             }
             else
             {
@@ -775,6 +784,10 @@ public sealed class AdmissionPipeline
         var question = timer.Purpose == TimerPurposes.QuestionExpiry
             ? state.QuestionNamed(timer.Name[Question.DeadlinePrefix.Length..]) ?? throw new InvalidOperationException("Question timer has no question.")
             : null;
+        var expiry = timer.Purpose == TimerPurposes.ApprovalExpiry
+            ? ExpireApproval(command, state.ApprovalNamed(timer.Name[ApprovalRequest.DeadlinePrefix.Length..])
+                ?? throw new InvalidOperationException("Approval timer has no approval."))
+            : null;
         return new EndTimerCommit(
             command.Tenant,
             command.ExecutionId,
@@ -786,7 +799,26 @@ public sealed class AdmissionPipeline
             timer.Purpose == TimerPurposes.Deadline
                 ? new ExecutionEnding(ExecutionPhase.Failed, EventFor(command, EventTypes.ExecutionFailed, JsonSerializer.Serialize(new { reason = DeadlineReason(timer) })))
                 : null,
-            question is null ? null : new CapabilityCallJournal(question.WorkItemName, BuiltInTools.AskPerson, "none", question.CallKey, 408, "no answer"));
+            question is null ? null : new CapabilityCallJournal(question.WorkItemName, BuiltInTools.AskPerson, "none", question.CallKey, 408, "no answer"),
+            expiry);
+    }
+
+    private ApprovalExpiry ExpireApproval(CommandEnvelope timerCommand, ApprovalRequest approval)
+    {
+        const string rule = "approval-expired";
+        var reason = $"Approval '{approval.Id}' expired without a decision.";
+        return new ApprovalExpiry(approval.Id,
+            Remember(approval.Command, accepted: false, AdmissionStage.ApprovalRouting, rule, rule, reason),
+            EventFor(timerCommand, EventTypes.CommandRejected, JsonSerializer.Serialize(new
+            {
+                approvalId = approval.Id,
+                commandId = approval.Command.Id.Value,
+                commandType = approval.Command.Type,
+                stage = nameof(AdmissionStage.ApprovalRouting),
+                rule,
+                code = rule,
+                reason,
+            })));
     }
 
     /// <summary>Why an execution failed when <paramref name="timer"/>, a deadline, fired.</summary>
@@ -808,7 +840,30 @@ public sealed class AdmissionPipeline
         }
 
         var existing = await _store.FindIdempotencyAsync(command.Tenant, command.IdempotencyKey, cancellationToken).ConfigureAwait(false);
-        return existing is null ? null : await FromRecordAsync(existing, command.ExecutionId, cancellationToken).ConfigureAwait(false);
+        if (existing is null)
+            return null;
+
+        if (existing.RejectionCode == "approval-required" && existing.ExecutionId.IsPresent
+            && await _store.FindExecutionAsync(existing.ExecutionId, cancellationToken).ConfigureAwait(false) is { } state
+            && state.Tenant == command.Tenant)
+        {
+            // A re-admission may itself request approval at a later stage. Follow its outcome without
+            // reissuing a command or turning one approval into a grant for another stage.
+            foreach (var approval in state.Approvals ?? [])
+            {
+                if (approval.Command.IdempotencyKey != existing.Key)
+                    continue;
+
+                if (await _store.FindIdempotencyAsync(command.Tenant, approval.ResolutionKey, cancellationToken).ConfigureAwait(false) is not { } resolution)
+                    break;
+
+                existing = resolution;
+                if (existing.RejectionCode != "approval-required")
+                    break;
+            }
+        }
+
+        return await FromRecordAsync(existing, command.ExecutionId, cancellationToken).ConfigureAwait(false);
     }
 
     private async Task<AdmissionResult> FromRecordAsync(IdempotencyRecord record, ExecutionId _, CancellationToken cancellationToken)
@@ -1155,9 +1210,9 @@ public sealed class AdmissionPipeline
             case CommandTypes.FailExecution when command.Payload is FailExecutionPayload fail:
                 return CheckText(fail.Reason, "reason", "Failure reason", MaxReasonLength, out problem);
             case CommandTypes.SetTimer when command.Payload is SetTimerPayload timer:
-                if (timer.Purpose == TimerPurposes.QuestionExpiry)
+                if (timer.Purpose is TimerPurposes.QuestionExpiry or TimerPurposes.ApprovalExpiry)
                 {
-                    problem = new CheckProblem("timer-reserved", "Only asking a question sets a question deadline.");
+                    problem = new CheckProblem("timer-reserved", "Only a human request sets its own deadline.");
                     return false;
                 }
 
@@ -1484,18 +1539,33 @@ public sealed class AdmissionPipeline
     }
 
     /// <summary>
-    /// A person holding the question's role answers it once (ADR-0056, decision 10). A caller without the role learns nothing,
-    /// not even that the question exists, so an unknown question and a role not held are refused alike (ADR-0056, decision 14).
+    /// Only decisions in this parked command's chain can satisfy the current stage and role. A later policy approval
+    /// can carry an earlier autonomy decision forward but cannot borrow a decision from another submission.
     /// </summary>
-    /// <summary>
-    /// Whether an approved <see cref="ApprovalRequest"/> satisfies the <c>require-approval</c> check at <paramref name="stage"/>
-    /// for <paramref name="command"/>: it must match both the requesting stage and the exact SHA-256 of the parked command
-    /// (ADR-0056, decision 4). It never covers a different or similar command.
-    /// </summary>
-    private static bool IsApprovalSatisfied(ApprovalRequest? satisfied, AdmissionStage stage, CommandEnvelope command) =>
-        satisfied is not null
-        && string.Equals(satisfied.Stage, stage.ToString(), StringComparison.Ordinal)
-        && string.Equals(satisfied.CommandHash, ApprovalHash.Of(command), StringComparison.Ordinal);
+    private static bool IsApprovalSatisfied(ExecutionState? state, ApprovalRequest? satisfied, AdmissionStage stage, string role, CommandEnvelope command)
+    {
+        if (state?.Approvals is not { } approvals || satisfied is null)
+            return false;
+
+        var hash = ApprovalHash.Of(command);
+        for (var index = approvals.Count - 1; index >= 0; index--)
+        {
+            var approval = approvals[index];
+            if (approval.Id != satisfied.Id)
+                continue;
+            if (approval.Status != ApprovalStatus.Approved || approval.CommandHash != hash)
+                return false;
+            if (approval.Stage == stage.ToString() && approval.Role == role)
+                return true;
+
+            var parent = approvals.Take(index).LastOrDefault(prior => prior.ResolutionKey == approval.Command.IdempotencyKey);
+            if (parent is null)
+                return false;
+            satisfied = parent;
+        }
+
+        return false;
+    }
 
     /// <summary>
     /// Parks a command awaiting a person's approval and emits <c>Approval.Requested</c> in one commit (ADR-0056, decision 1).
@@ -1508,12 +1578,14 @@ public sealed class AdmissionPipeline
         AdmissionStage requestingStage,
         string rule,
         string role,
+        TimeSpan timeout,
         List<StageTrace> trace,
         CancellationToken cancellationToken)
     {
         var hash = ApprovalHash.Of(command);
         var approvalId = "approval-" + ((visible.Approvals?.Count ?? 0) + 1).ToString(System.Globalization.CultureInfo.InvariantCulture);
-        var deadline = _clock.GetUtcNow().AddHours(24);
+        var now = _clock.GetUtcNow();
+        var deadline = Stored(now + (timeout > DateTimeOffset.MaxValue - now ? DateTimeOffset.MaxValue - now : timeout));
         var approval = new ApprovalRequest(approvalId, command, hash, requestingStage.ToString(), rule, role, ApprovalStatus.Pending, Deadline: deadline);
         trace.Add(new StageTrace(AdmissionStage.ApprovalRouting, rule, StageOutcome.Deferred));
         var message = $"Approval '{approvalId}' required from role '{role}' ({requestingStage}: {rule}).";
@@ -1533,7 +1605,8 @@ public sealed class AdmissionPipeline
                 deadline,
             })),
             visible.Revision,
-            approval);
+            approval,
+            new DurableTimer(approval.DeadlineTimerName, TimerPurposes.ApprovalExpiry, deadline));
         var outcome = await _store.CommitAsync(epoch, commit, cancellationToken).ConfigureAwait(false);
         return outcome.Kind switch
         {
@@ -1572,7 +1645,15 @@ public sealed class AdmissionPipeline
 
         if (!approval.IsPending)
         {
-            problem = new CheckProblem("approval-decided", "This approval has already been decided; the first decision stands.");
+            problem = approval.Status == ApprovalStatus.Expired
+                ? new CheckProblem("approval-expired", "This approval's deadline has passed.")
+                : new CheckProblem("approval-decided", "This approval has already been decided; the first decision stands.");
+            return false;
+        }
+
+        if (approval.Deadline <= _clock.GetUtcNow())
+        {
+            problem = new CheckProblem("approval-expired", "This approval's deadline has passed.");
             return false;
         }
 
@@ -1630,18 +1711,36 @@ public sealed class AdmissionPipeline
         }
 
         var afterDecision = outcome.State!;
-        if (!decide.Approved)
+        var finalState = await ResolveApprovalAsync(epoch, afterDecision, approval.Id, cancellationToken).ConfigureAwait(false);
+        return Accepted(record, finalState, trace);
+    }
+
+    /// <summary>Finishes a decision that committed before the host stopped. Re-read state and use the same result key as the deciding call.</summary>
+    public async Task RecoverApprovalResolutionAsync(TenantId tenant, PendingApprovalResolution pending, CancellationToken cancellationToken = default)
+    {
+        var epoch = await _store.GetEpochAsync(cancellationToken).ConfigureAwait(false);
+        if (await _store.FindExecutionAsync(pending.ExecutionId, cancellationToken).ConfigureAwait(false) is { } state && state.Tenant == tenant)
+            await ResolveApprovalAsync(epoch, state, pending.ApprovalId, cancellationToken).ConfigureAwait(false);
+    }
+
+    private async Task<ExecutionState> ResolveApprovalAsync(long epoch, ExecutionState state, string approvalId, CancellationToken cancellationToken)
+    {
+        if (state.ApprovalNamed(approvalId) is not { Status: ApprovalStatus.Approved or ApprovalStatus.Refused } approval
+            || await _store.FindIdempotencyAsync(state.Tenant, approval.ResolutionKey, cancellationToken).ConfigureAwait(false) is not null)
+            return state;
+
+        if (approval.Status == ApprovalStatus.Refused)
         {
             // ADR-0056 decision 5: refusing ends the parked command with CommandRejected, rule approval-refused, carrying the person's reason.
             var refusedCommand = approval.Command with
             {
                 Id = new CommandId($"approval-refused-{approval.Id}"),
-                IdempotencyKey = $"approval-refused:{command.ExecutionId.Value}:{approval.Id}",
-                ExpectedRevision = afterDecision.Revision,
+                IdempotencyKey = approval.ResolutionKey,
+                ExpectedRevision = state.Revision,
             };
-            var refusalReason = string.IsNullOrWhiteSpace(decide.Reason)
-                ? $"Approval '{approval.Id}' was refused by '{command.Issuer.Id.Value}'."
-                : decide.Reason;
+            var refusalReason = string.IsNullOrWhiteSpace(approval.Reason)
+                ? $"Approval '{approval.Id}' was refused by '{approval.Decider}'."
+                : approval.Reason;
             var refusedRecord = Remember(refusedCommand, accepted: false, AdmissionStage.ApprovalRouting, "approval-refused", "approval-refused", refusalReason);
             var rejected = await _store.CommitAsync(epoch, new RecordRejectionCommit(
                 refusedCommand.Tenant,
@@ -1657,21 +1756,24 @@ public sealed class AdmissionPipeline
                     reason = refusalReason,
                 })),
                 AppendToExecutionIfPresent: true), cancellationToken).ConfigureAwait(false);
-            return Accepted(record, rejected.State ?? afterDecision, trace);
+            return rejected.State ?? state;
         }
 
         // ADR-0056 decision 4: approving re-admits the parked command from stage 4 (Permission), for that command's hash only.
         var resumedCommand = approval.Command with
         {
             Id = new CommandId($"approval-resumed-{approval.Id}"),
-            IdempotencyKey = $"approval-resumed:{command.ExecutionId.Value}:{approval.Id}",
-            ExpectedRevision = afterDecision.Revision,
+            IdempotencyKey = approval.ResolutionKey,
+            ExpectedRevision = state.Revision,
         };
         var reAdmitted = await EvaluateFromPermissionAsync(epoch, resumedCommand, [], satisfiedApproval: approval, cancellationToken).ConfigureAwait(false);
-        var finalState = reAdmitted.State ?? await _store.FindExecutionAsync(command.ExecutionId, cancellationToken).ConfigureAwait(false);
-        return Accepted(record, finalState, trace);
+        return reAdmitted.State ?? await _store.FindExecutionAsync(state.Id, cancellationToken).ConfigureAwait(false) ?? state;
     }
 
+    /// <summary>
+    /// A person holding the question's role answers it once (ADR-0056, decisions 10 and 14).
+    /// An unknown question and a role not held are refused alike.
+    /// </summary>
     private bool TryCheckAnswer(CommandEnvelope command, ExecutionState? visible, AnswerQuestionPayload answer, out CheckProblem problem)
     {
         problem = default;
@@ -2163,9 +2265,10 @@ public sealed class AdmissionPipeline
 
         if (command.Payload is SetTimerPayload set)
         {
-            if (set.TimerName.StartsWith(Question.DeadlinePrefix, StringComparison.Ordinal))
+            if (set.TimerName.StartsWith(Question.DeadlinePrefix, StringComparison.Ordinal)
+                || set.TimerName.StartsWith(ApprovalRequest.DeadlinePrefix, StringComparison.Ordinal))
             {
-                problem = new CheckProblem("timer-reserved", "Only asking a question sets a question deadline.");
+                problem = new CheckProblem("timer-reserved", "Only a human request sets its own deadline.");
                 return false;
             }
 
@@ -2185,9 +2288,9 @@ public sealed class AdmissionPipeline
             return false;
         }
 
-        if (timer.Purpose == TimerPurposes.QuestionExpiry && command.Payload is CancelTimerPayload)
+        if (timer.Purpose is TimerPurposes.QuestionExpiry or TimerPurposes.ApprovalExpiry && command.Payload is CancelTimerPayload)
         {
-            problem = new CheckProblem("timer-reserved", "Only answering a question cancels its deadline.");
+            problem = new CheckProblem("timer-reserved", "Only resolving the human request cancels its deadline.");
             return false;
         }
 

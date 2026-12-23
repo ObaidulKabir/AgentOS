@@ -61,8 +61,9 @@ public sealed record AdmissionResult(
     /// under its key, so re-sending the command returns it again: work that needs it cannot finish.
     /// </summary>
     public bool IsGovernanceRejection =>
-        !Accepted && DecidingStage is AdmissionStage.Authentication or AdmissionStage.Permission
-            or AdmissionStage.Autonomy or AdmissionStage.Policy or AdmissionStage.Budget;
+        !Accepted && (DecidingStage is AdmissionStage.Authentication or AdmissionStage.Permission
+            or AdmissionStage.Autonomy or AdmissionStage.Policy or AdmissionStage.Budget
+            || RejectionCode is "approval-refused" or "approval-expired");
 }
 
 /// <summary>
@@ -133,7 +134,8 @@ public static class ResourcePattern
 /// <c>allow ask by role</c> rule names: who may answer the agent's questions (ADR-0056, decision 8).
 /// </summary>
 public sealed record AutonomyConstraint(
-    PrincipalId Agent, string ActionKey, AutonomyVerdict Verdict, int? Limit = null, string? Role = null, TimeSpan? AskTimeout = null);
+    PrincipalId Agent, string ActionKey, AutonomyVerdict Verdict, int? Limit = null, string? Role = null,
+    TimeSpan? AskTimeout = null, TimeSpan? ApprovalTimeout = null);
 
 /// <summary>How large splits may grow (ADR-0043 decision 10). Catalog values, so a deployment can change them.</summary>
 public sealed record SplitLimits(int MaxItemsPerSplit = 10, int MaxItemsPerExecution = 50)
@@ -159,7 +161,7 @@ public static class BuiltInTools
 /// is not installed, because that condition is not evaluated yet. <see cref="Role"/> names the
 /// role that may decide when <see cref="Verdict"/> is <see cref="AutonomyVerdict.RequireApproval"/> (ADR-0056).
 /// </summary>
-public sealed record PolicyConstraint(string ActionKey, AutonomyVerdict Verdict, string? Role = null);
+public sealed record PolicyConstraint(string ActionKey, AutonomyVerdict Verdict, string? Role = null, TimeSpan? ApprovalTimeout = null);
 
 /// <summary>
 /// One application limit on model calls. A null <see cref="HardLimit"/> means the source
@@ -296,7 +298,8 @@ public sealed class AdmissionCatalog
         AccessRegistry? access = null,
         IEnumerable<TokenBudgetRule>? tokens = null,
         IEnumerable<DeclaredExternalAgent>? externalAgents = null,
-        TimeSpan? questionTimeout = null)
+        TimeSpan? questionTimeout = null,
+        TimeSpan? approvalTimeout = null)
     {
         ArgumentNullException.ThrowIfNull(knownPrincipals);
         ArgumentNullException.ThrowIfNull(grants);
@@ -314,17 +317,19 @@ public sealed class AdmissionCatalog
         _externalAgents = (externalAgents ?? []).ToDictionary(agent => agent.Name, StringComparer.Ordinal);
         QuestionTimeout = questionTimeout ?? TimeSpan.FromHours(1);
         ArgumentOutOfRangeException.ThrowIfLessThan(QuestionTimeout, TimeSpan.FromMilliseconds(1), nameof(questionTimeout));
+        ApprovalTimeout = approvalTimeout ?? TimeSpan.FromHours(24);
+        ArgumentOutOfRangeException.ThrowIfLessThan(ApprovalTimeout, TimeSpan.FromMilliseconds(1), nameof(approvalTimeout));
     }
 
     /// <summary>This catalog, with callers registered in <paramref name="access"/> known and granted as it says (ADR-0046).</summary>
     public AdmissionCatalog WithAccess(AccessRegistry access) =>
         new(_known, _grants, _autonomy, _policies, _modelCalls, _money, _warnAt, _profiles, Splits, access ?? throw new ArgumentNullException(nameof(access)), _tokens,
-            _externalAgents.Values, QuestionTimeout);
+            _externalAgents.Values, QuestionTimeout, ApprovalTimeout);
 
     /// <summary>This catalog, with the external agents the deployment's agents file names (ADR-0055).</summary>
     public AdmissionCatalog WithExternalAgents(IEnumerable<DeclaredExternalAgent> agents) =>
         new(_known, _grants, _autonomy, _policies, _modelCalls, _money, _warnAt, _profiles, Splits, _access, _tokens,
-            agents ?? throw new ArgumentNullException(nameof(agents)), QuestionTimeout);
+            agents ?? throw new ArgumentNullException(nameof(agents)), QuestionTimeout, ApprovalTimeout);
 
     /// <summary>The declared external agent with this name, or null when the deployment names none (ADR-0055).</summary>
     public DeclaredExternalAgent? ExternalAgent(string name) => _externalAgents.GetValueOrDefault(name);
@@ -334,6 +339,9 @@ public sealed class AdmissionCatalog
 
     /// <summary>The deployment's question deadline when its ask rule does not specify one (ADR-0056).</summary>
     public TimeSpan QuestionTimeout { get; }
+
+    /// <summary>The deployment's default deadline for a parked approval (ADR-0056).</summary>
+    public TimeSpan ApprovalTimeout { get; }
 
     /// <summary>
     /// The deepest level an agent's splits may reach (ADR-0043 decision 4): 0 unless its autonomy allows <c>work.split</c>.
@@ -460,6 +468,14 @@ public sealed class AdmissionCatalog
     /// <summary>The role named on the policy's <c>require approval</c> rule for <paramref name="actionKey"/>, or null if unnamed.</summary>
     public string? PolicyApprovalRoleFor(string actionKey) =>
         _policies.FirstOrDefault(rule => rule.ActionKey == actionKey && rule.Verdict == AutonomyVerdict.RequireApproval && !string.IsNullOrWhiteSpace(rule.Role))?.Role;
+
+    public TimeSpan AutonomyApprovalTimeoutFor(PrincipalId agent, string actionKey, string? role) =>
+        _autonomy.Where(rule => rule.Agent == agent && rule.ActionKey == actionKey && rule.Verdict == AutonomyVerdict.RequireApproval && rule.Role == role)
+            .Select(rule => rule.ApprovalTimeout ?? ApprovalTimeout).DefaultIfEmpty(ApprovalTimeout).Min();
+
+    public TimeSpan PolicyApprovalTimeoutFor(string actionKey, string? role) =>
+        _policies.Where(rule => rule.ActionKey == actionKey && rule.Verdict == AutonomyVerdict.RequireApproval && rule.Role == role)
+            .Select(rule => rule.ApprovalTimeout ?? ApprovalTimeout).DefaultIfEmpty(ApprovalTimeout).Min();
 
     /// <summary>
     /// One new model call needs a free reservation. The smallest hard cap wins.

@@ -444,6 +444,223 @@ public class PostgresExecutionStoreTests : IAsyncLifetime
         Assert.Null(await store.FindIdempotencyAsync(Acme, "start:stale"));
     }
 
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task ParkedApprovalSurvivesRestartAndIsEitherAppliedOnceOrExpires(bool expires)
+    {
+        var execution = new ExecutionId("exec-approval-persistence");
+        var agent = new Principal(new PrincipalId("writer"), CommandOrigin.Agent);
+        var reviewer = new Principal(new PrincipalId("reviewer"), CommandOrigin.Human);
+        var now = new DateTimeOffset(2026, 12, 24, 0, 0, 0, TimeSpan.Zero);
+        const string app = "approval-demo";
+        await using var access = await AccessRegistry.OpenAsync(new InMemoryAccessStore());
+        await access.ApplyAsync(new AccessRecords(
+            [new AccessTenant(Acme, ["local"])], [new AccessPrincipal(Acme, reviewer.Id, PrincipalKind.Human)],
+            [new Grant(Acme, reviewer.Id, AdmissionActions.DecideApproval)],
+            [new RoleBinding(Acme, app, "editor", [reviewer.Id], [])]), now);
+        var catalog = new AdmissionCatalog(
+            [Operator.Id, agent.Id],
+            [
+                new Grant(Acme, Operator.Id, AdmissionActions.StartExecution),
+                new Grant(Acme, Operator.Id, AdmissionActions.FireTimer),
+                new Grant(Acme, agent.Id, AdmissionActions.PublishArtifact),
+            ],
+            autonomy: [new AutonomyConstraint(agent.Id, AdmissionActions.PublishArtifact, AutonomyVerdict.RequireApproval,
+                Role: "editor", ApprovalTimeout: expires ? TimeSpan.FromMinutes(30) : null)], access: access);
+        CommandEnvelope Cmd(string key, string kind, Principal actor, long? revision, CommandPayload payload) =>
+            new(new CommandId("cmd-" + key), key, kind, 1, new SubjectRef(SubjectKinds.Execution, execution.Value), revision,
+                actor, Acme, execution, new CorrelationId("corr-approval"), null, payload);
+        var publish = Cmd("park", CommandTypes.PublishArtifact, agent, 1,
+            new PublishArtifactPayload("work", "text", "offering", "private parked text"));
+        var dueAt = now.AddMinutes(expires ? 30 : 1440);
+        using (var before = await PostgresExecutionStore.OpenAsync(ConnectionString))
+        {
+            var pipeline = new AdmissionPipeline(before, catalog, new FixedClock(now));
+            Assert.True((await pipeline.SubmitAsync(Cmd("start", CommandTypes.StartExecution, Operator, null, new StartExecutionPayload(app)))).Accepted);
+            var parked = await pipeline.SubmitAsync(publish);
+            Assert.Equal("approval-required", parked.RejectionCode);
+            Assert.Empty(parked.State!.Artifacts);
+            Assert.DoesNotContain("private parked text", (await before.ExecutionEventsAsync(execution))[^1].PayloadJson);
+        }
+
+        using (var after = await PostgresExecutionStore.OpenAsync(ConnectionString))
+        {
+            var clock = new FixedClock(expires ? dueAt : now.AddMinutes(1));
+            var pipeline = new AdmissionPipeline(after, catalog, clock);
+            var restored = (await after.FindExecutionAsync(execution))!;
+            var approval = Assert.Single(restored.Approvals!);
+            Assert.Equal(publish, approval.Command);
+            Assert.Equal(ApprovalHash.Of(publish), approval.CommandHash);
+            Assert.Equal(new DurableTimer(approval.DeadlineTimerName, TimerPurposes.ApprovalExpiry, dueAt), Assert.Single(restored.Timers!));
+            var early = new TimerService(new AdmissionPipeline(after, catalog, new FixedClock(dueAt.AddMilliseconds(-1))), after, Acme, app, Operator);
+            Assert.Equal(0, await early.FireDueAsync());
+
+            var approve = Cmd("approve", CommandTypes.DecideApproval, reviewer, restored.Revision, new DecideApprovalPayload(approval.Id, true));
+            var decision = await pipeline.SubmitAsync(approve);
+            var timer = new TimerService(new AdmissionPipeline(after, catalog, new FixedClock(dueAt)), after, Acme, app, Operator);
+            if (expires)
+            {
+                Assert.False(decision.Accepted);
+                Assert.Equal("approval-expired", decision.Rule);
+                Assert.Equal(1, await timer.FireDueAsync());
+                Assert.Equal("approval-expired", (await pipeline.SubmitAsync(publish)).RejectionCode);
+            }
+            else
+            {
+                Assert.True(decision.Accepted, decision.Message);
+                Assert.True((await pipeline.SubmitAsync(approve)).Duplicate);
+                var replay = await pipeline.SubmitAsync(publish);
+                Assert.True(replay.Accepted, replay.Message);
+                Assert.True(replay.Duplicate);
+            }
+
+            Assert.Equal(0, await timer.FireDueAsync());
+        }
+
+        using var reopened = await PostgresExecutionStore.OpenAsync(ConnectionString);
+        var state = (await reopened.FindExecutionAsync(execution))!;
+        var events = await reopened.ExecutionEventsAsync(execution);
+        Assert.Equal(expires ? ApprovalStatus.Expired : ApprovalStatus.Approved, Assert.Single(state.Approvals!).Status);
+        Assert.Equal(expires ? TimerStatus.Fired : TimerStatus.Cancelled, Assert.Single(state.Timers!).Status);
+        if (expires)
+        {
+            Assert.Empty(state.Artifacts);
+            Assert.Single(events, e => e.Type == EventTypes.CommandRejected
+                && e.PayloadJson.Contains("\"code\":\"approval-expired\"", StringComparison.Ordinal)
+                && e.PayloadJson.Contains("\"commandId\":\"cmd-park\"", StringComparison.Ordinal));
+            Assert.Single(events, e => e.Type == EventTypes.TimerFired);
+        }
+        else
+        {
+            Assert.True(Assert.Single(state.Approvals!).Used);
+            Assert.Equal("private parked text", Assert.Single(state.Artifacts).Content);
+            Assert.Single(events, e => e.Type == EventTypes.ArtifactPublished);
+        }
+    }
+
+    [Theory]
+    [InlineData("immediate")]
+    [InlineData("interrupted")]
+    [InlineData("chained")]
+    public async Task ADecisionResumesTheParkedRuntimeStepOnceAcrossRestart(string mode)
+    {
+        var execution = new ExecutionId("exec-approval-runtime");
+        var correlation = new CorrelationId("corr-runtime");
+        var reviewer = new Principal(new PrincipalId("reviewer"), CommandOrigin.Human);
+        var now = new DateTimeOffset(2026, 12, 24, 0, 0, 0, TimeSpan.Zero);
+        var source = """
+            module demo.summarize
+            capability Summarize(text: Text) -> Text { effects none }
+            agent Summarizer {
+              role "You summarize the input."
+              provides Summarize
+              autonomy {
+                allow call
+                require approval publish by role editor within 30m
+              }
+            }
+            application SummarizeOnce {
+              requires role editor
+              input text: Text
+              objective Produce achievement {
+                work summarize = Summarize(text) by Summarizer
+              }
+            }
+            """;
+        if (mode == "chained")
+            source = source.Replace("input text: Text", "input text: Text\n  policy Review { require approval publish by role editor within 2h }", StringComparison.Ordinal);
+        var compiled = Deployment.Compile(source, Acme, Operator, callers: [reviewer.Id]);
+        Assert.True(compiled.Error is null, compiled.Error + ": " + string.Join("; ", compiled.Diagnostics.Diagnostics));
+        var deployment = compiled.Deployment!;
+        await using var access = await AccessRegistry.OpenAsync(new InMemoryAccessStore());
+        await access.ApplyAsync(new AccessRecords(
+            [new AccessTenant(Acme, ["local"])], [new AccessPrincipal(Acme, reviewer.Id, PrincipalKind.Human)],
+            [new Grant(Acme, reviewer.Id, AdmissionActions.DecideApproval)],
+            [new RoleBinding(Acme, deployment.ApplicationName, "editor", [reviewer.Id], [])]), now);
+        var catalog = deployment.Catalog.WithAccess(access);
+        var plan = deployment.PlanWith("pinned-1");
+        var gateway = new RecordedInferenceGateway(new Dictionary<string, string> { ["pinned-1"] = "the journaled answer" });
+        using (var before = await PostgresExecutionStore.OpenAsync(ConnectionString))
+        {
+            var pipeline = new AdmissionPipeline(before, catalog, new FixedClock(now));
+            var waiting = await new LocalWorkRunner(pipeline, gateway).RunPlanAsync(Acme, Operator, execution, correlation, plan, "hello");
+            Assert.False(waiting.Completed);
+            Assert.Equal("approval-required", waiting.Rejection?.RejectionCode);
+            var parked = (await before.FindExecutionAsync(execution))!;
+            Assert.Empty(parked.Artifacts);
+            Assert.Equal(ExecutionPhase.Running, parked.Phase);
+            Assert.Equal(now.AddMinutes(30), Assert.Single(parked.Approvals!).Deadline);
+            Assert.Equal(1, gateway.CallCount);
+            Assert.Empty(await before.PendingQuestionResumesAsync(Acme, deployment.ApplicationName, null, null, 10));
+        }
+
+        var decisionTime = now.AddMinutes(1);
+        using (var deciding = await PostgresExecutionStore.OpenAsync(ConnectionString))
+        {
+            var state = (await deciding.FindExecutionAsync(execution))!;
+            var approval = Assert.Single(state.Approvals!);
+            var target = new SubjectRef(SubjectKinds.Execution, execution.Value);
+            var decision = new CommandEnvelope(new CommandId("review"), "review", CommandTypes.DecideApproval, 1, target,
+                state.Revision, reviewer, Acme, execution, correlation, null, new DecideApprovalPayload(approval.Id, true));
+
+            if (mode == "interrupted")
+            {
+                // Simulate process loss after the decision transaction but before the parked command is re-admitted.
+                var outcome = await deciding.CommitAsync(await deciding.GetEpochAsync(), new DecideApprovalCommit(
+                    Acme, execution, new IdempotencyRecord(Acme, "review", true, AdmissionStage.Apply, "applied", null, "Admitted.", execution),
+                    new PendingEvent(new EventId("review-event"), EventTypes.ApprovalDecided, 1, target, reviewer, correlation, "review", "{}", decisionTime),
+                    state.Revision, approval.Id, ApprovalStatus.Approved, reviewer.Id.Value, null, Used: true));
+                Assert.Equal(CommitOutcomeKind.Committed, outcome.Kind);
+                Assert.Empty(outcome.State!.Artifacts);
+                Assert.Single(await deciding.PendingApprovalResolutionsAsync(Acme, deployment.ApplicationName, null, 10));
+                Assert.Empty(await deciding.PendingApprovalResolutionsAsync(Acme, deployment.ApplicationName,
+                    new PackageRef("sha256:" + new string('a', 64), "another-version"), 10));
+                Assert.Empty(await deciding.PendingQuestionResumesAsync(Acme, deployment.ApplicationName, null, null, 10));
+            }
+            else
+            {
+                var pipeline = new AdmissionPipeline(deciding, catalog, new FixedClock(decisionTime));
+                var accepted = await pipeline.SubmitAsync(decision);
+                Assert.True(accepted.Accepted);
+                Assert.True((await pipeline.SubmitAsync(decision)).Duplicate);
+                if (mode == "chained")
+                {
+                    Assert.Empty(accepted.State!.Artifacts);
+                    var second = Assert.Single(accepted.State.Approvals!, request => request.IsPending);
+                    Assert.Equal(nameof(AdmissionStage.Policy), second.Stage);
+                    Assert.Equal(decisionTime.AddHours(2), second.Deadline);
+                    Assert.Empty(await deciding.PendingQuestionResumesAsync(Acme, deployment.ApplicationName, null, null, 10));
+                    Assert.True((await pipeline.SubmitAsync(decision with
+                    {
+                        Id = new CommandId("review-policy"),
+                        IdempotencyKey = "review-policy",
+                        ExpectedRevision = accepted.State.Revision,
+                        Payload = new DecideApprovalPayload(second.Id, true),
+                    })).Accepted);
+                }
+            }
+        }
+
+        using var resumed = await PostgresExecutionStore.OpenAsync(ConnectionString);
+        var resumedPipeline = new AdmissionPipeline(resumed, catalog, new FixedClock(now.AddHours(1)));
+        var timers = new TimerService(resumedPipeline, resumed, Acme, deployment.ApplicationName, Operator);
+        await Task.WhenAll(timers.FireDueAsync(), timers.FireDueAsync());
+        Assert.Empty(await resumed.PendingApprovalResolutionsAsync(Acme, deployment.ApplicationName, null, 10));
+        var ready = Assert.Single(await resumed.PendingQuestionResumesAsync(Acme, deployment.ApplicationName, null, null, 10));
+        var runner = new LocalWorkRunner(resumedPipeline, gateway);
+        var result = await runner.RunPlanAsync(Acme, Operator, ready.ExecutionId, ready.CorrelationId, plan, ready.Input,
+            new ExecutionStart(ready.Issuer, ready.StartKey, ready.CommandId));
+        Assert.True(result.Completed, result.Failure);
+        Assert.Equal(ExecutionPhase.Completed, result.State!.Phase);
+        Assert.Equal("the journaled answer", Assert.Single(result.State.Artifacts).Content);
+        Assert.Equal(1, gateway.CallCount);
+        var events = await resumed.ExecutionEventsAsync(execution);
+        Assert.Equal(mode == "chained" ? 2 : 1, events.Count(e => e.Type == EventTypes.ApprovalDecided));
+        Assert.Single(events, e => e.Type == EventTypes.ArtifactPublished);
+        Assert.Single(events, e => e.Type == EventTypes.StepCompleted);
+    }
+
     [Fact]
     public async Task AnotherTenantStartingTheSameIdDoesNotTouchTheOwnerStream()
     {

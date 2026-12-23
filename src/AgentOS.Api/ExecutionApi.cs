@@ -81,7 +81,7 @@ public static class ExecutionApi
             if (store is ITimerStore timers)
             {
                 var deployment = application.Deployment;
-                builder.Services.AddSingleton(new TimerService(pipeline, timers, deployment.Tenant, deployment.ApplicationName, deployment.Host));
+                builder.Services.AddSingleton(new TimerService(pipeline, timers, deployment.Tenant, deployment.ApplicationName, deployment.Host, application.Package));
                 builder.Services.AddHostedService<TimerWorker>();
             }
 
