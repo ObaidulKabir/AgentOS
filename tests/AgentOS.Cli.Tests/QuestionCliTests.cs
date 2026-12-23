@@ -85,8 +85,12 @@ public class QuestionCliTests
         var stdout = new StringWriter();
         var stderr = new StringWriter();
 
-        Assert.Equal(2, await QuestionsCommand.RunListAsync([], stdout, stderr));
-        Assert.Equal(2, await QuestionsCommand.RunAnswerAsync(["exec-1", "question-1"], stdout, stderr));
+        Assert.Equal(2, await Cli.RunAsync(["questions"], stdout, stderr));
+        Assert.Contains("aos: usage: aos questions <execution>", stderr.ToString(), StringComparison.Ordinal);
+        stderr.GetStringBuilder().Clear();
+
+        Assert.Equal(2, await Cli.RunAsync(["answer", "exec-1", "question-1"], stdout, stderr));
+        Assert.Contains("aos: usage: aos answer <execution>", stderr.ToString(), StringComparison.Ordinal);
     }
 
     private sealed class FakeApiHandler(HttpStatusCode status, string responseJson) : HttpMessageHandler
