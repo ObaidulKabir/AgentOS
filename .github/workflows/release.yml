@@ -136,14 +136,14 @@ jobs:
             os: windows-latest
             ext: .zip
             exe: aos.exe
-          # .NET can publish both RIDs on Intel macOS. Reserve an Apple Silicon runner
-          # for the clean-machine check that actually runs the osx-arm64 binary.
+          # .NET 10 can publish and ad hoc sign macOS bundles on Linux. Only the
+          # clean-machine execution check needs a hosted macOS runner.
           - rid: osx-arm64
-            os: macos-15-intel
+            os: ubuntu-latest
             ext: .tar.gz
             exe: aos
           - rid: osx-x64
-            os: macos-15-intel
+            os: ubuntu-latest
             ext: .tar.gz
             exe: aos
           - rid: linux-x64
@@ -433,7 +433,7 @@ jobs:
   verify-binary-macos:
     name: Verify self-contained aos on clean macOS runner
     needs: [prepare, build-binaries]
-    runs-on: macos-15
+    runs-on: macos-latest
     steps:
       - uses: actions/checkout@v4
 
@@ -450,6 +450,7 @@ jobs:
           (cd dist/osx-arm64 && shasum -a 256 -c "${ARCHIVE}.sha256")
           mkdir -p /tmp/aos-mac
           tar -xzf "dist/osx-arm64/${ARCHIVE}" -C /tmp/aos-mac
+          codesign --verify --strict /tmp/aos-mac/aos
           ACTUAL_VER="$(/tmp/aos-mac/aos --version)"
           echo "macOS binary version: $ACTUAL_VER"
           [[ "$ACTUAL_VER" == "$VERSION"* ]]
