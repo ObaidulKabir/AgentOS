@@ -3,6 +3,7 @@ import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { escapeHtml } from "./html.mjs";
 import { downloads, getStarted, loadRelease, renderDocs } from "./release.mjs";
+import { contactDetails, securityReporting } from "./contact.mjs";
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const rootDir = path.resolve(__dirname, "..");
@@ -168,7 +169,9 @@ const sitePages = (release) => [
       <p>The Explain API (<code>/v1/executions/{id}/explanation</code>) answers why a step acted as it did (reads, offering choice, admission decisions, gate verdicts) while withholding prompt, answer, and tool text.</p>
 
       <h2>Report a security vulnerability</h2>
-      <p>Report suspected vulnerabilities privately following <code>SECURITY.md</code> in the repository — never in public issues or discussions. Support window for previous releases: <code>${escapeHtml(config.supportPeriod)}</code>.</p>
+      <p>Report suspected vulnerabilities privately: see ${securityReporting(config.repositoryUrl)}.
+        We aim to acknowledge reports within 2 business days. Never report vulnerabilities in public issues or discussions.
+        Support window for previous releases: <code>${escapeHtml(config.supportPeriod)}</code>.</p>
     `,
   },
   {
@@ -212,22 +215,7 @@ const sitePages = (release) => [
         Every kind of question has one clear route so nothing is lost.
       </p>
 
-      <table>
-        <thead>
-          <tr><th>Question</th><th>Where it goes</th></tr>
-        </thead>
-        <tbody>
-          <tr><td>How do I…? General usage</td><td><a href="${escapeHtml(config.discussionsUrl)}">GitHub Discussions</a></td></tr>
-          <tr><td>Bug report or feature request</td><td><a href="${escapeHtml(config.issuesUrl)}">GitHub Issues</a></td></tr>
-          <tr><td>Security vulnerability</td><td>Private vulnerability reporting via <code>SECURITY.md</code> in the <a href="${escapeHtml(config.repositoryUrl)}">repository</a></td></tr>
-          <tr><td>Pilot, pricing, or partnership</td><td>Contact address: <code>${escapeHtml(config.contactAddress)}</code></td></tr>
-          <tr><td>Privacy or data request</td><td>Contact address: <code>${escapeHtml(config.contactAddress)}</code></td></tr>
-        </tbody>
-      </table>
-
-      <div class="notice">
-        <strong>Contact form:</strong> The privacy-preserving contact form (name, email, and message only, delivered to the shared inbox) is added in <code>AOS-W-WEBSITE-CONTACT-AND-STATS</code> once the owner supplies the inbox and form service. This site sets no cookies and loads no third-party trackers.
-      </div>
+      ${contactDetails(config)}
     `,
   },
 ];

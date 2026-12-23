@@ -33,6 +33,24 @@ The tag supplies the Markdown documentation and recorded CLI sample. The build r
 
 Run **Website → Run workflow** with the published tag to verify the site and run its recorded sample from the released Linux binary in an empty directory with networking disabled. Release publications can also trigger this job, but a release created by the repository’s `GITHUB_TOKEN` does not trigger a second workflow; use the manual run for those releases. Neither path deploys the site.
 
+## Contact routing and lead tracker
+
+The Contact page follows ADR-0054. Sales and pilot inquiries go through the Talk to us form when it is connected; private security reports and privacy requests are separate routes. No public form is enabled by this change.
+
+On the private contact-service host, use Node 22 and one SQLite database in a persistent directory writable only by the contact-service/operator account. Set `AOS_LEADS_DB` to its absolute path **outside the repository and public site**. Set `leadRetentionDays` in `site.config.json` to the owner's approved number of days and use that same config for the website build and tracker. `null` shows an undecided notice and prevents the tracker from opening. Set `contactAddress` to the privacy contact in the notice.
+
+After authenticating a delivery from the sales/pilot form, the contact-service adapter runs `npm run --silent leads -- record <delivery-id>` and writes a JSON object with `name`, `email` and `message` to standard input. Pass the provider's stable per-request ID as a process argument. On exit zero, the lead was stored or was already present; retry the same ID on failure. The tracker stores those three submitted fields, the delivery ID, when it was first received, and the lead's state (initially `new`). It does not record delivery headers, IP addresses, or analytics. Other forms must not use this adapter. Inbox delivery is configured separately with the contact service.
+
+For staff, `npm run --silent leads -- list` prints active leads to a private terminal, and `npm run --silent leads -- state <delivery-id> contacted` updates a lead (`new`, `contacted`, or `closed`). Do not send list output to logs.
+
+Schedule the purge on that host as the same service account, for example with an hourly user crontab entry (replace the paths):
+
+```cron
+0 * * * * AOS_LEADS_DB=/var/lib/agentos-private/leads.sqlite /usr/bin/node --experimental-sqlite /opt/agentos/website/leads/cli.mjs purge
+```
+
+Expired records are hidden immediately and deleted at the next purge. Make sure backups and the provider's retry window respect the stated retention period. Before opening the form, run the purge and submit a synthetic inquiry through the chosen provider to verify delivery and tracker integration.
+
 ## Owner-decision placeholders
 
 All undecided public settings live in one file, [`site.config.json`](site.config.json), marked `[owner's decision]`:
@@ -40,6 +58,7 @@ All undecided public settings live in one file, [`site.config.json`](site.config
 - `productName`
 - `domain` / `domainPlaceholder`
 - `contactAddress`
+- `leadRetentionDays` (`null` until approved)
 - `pilotPrice`
 - `supportPeriod`
 

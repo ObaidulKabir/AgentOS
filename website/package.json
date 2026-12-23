@@ -6,7 +6,8 @@
   "scripts": {
     "build": "node scripts/build.mjs",
     "check": "node scripts/check.mjs",
-    "test": "node --test scripts/release.test.mjs"
+    "test": "node --experimental-sqlite --test",
+    "leads": "node --experimental-sqlite leads/cli.mjs"
   },
   "dependencies": {
     "github-slugger": "2.0.0",

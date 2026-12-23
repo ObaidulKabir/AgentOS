@@ -2,6 +2,7 @@ import fs from "node:fs";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { escapeHtml } from "./html.mjs";
+import { privacyContact, retentionDays } from "./contact.mjs";
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const rootDir = path.resolve(__dirname, "..");
@@ -25,10 +26,16 @@ function fail(msg) {
 }
 
 // 1. Verify config placeholders are present and marked [owner's decision]
-for (const key of ["productName", "domainPlaceholder", "contactAddress", "pilotPrice", "supportPeriod"]) {
+for (const key of ["productName", "domainPlaceholder", "pilotPrice", "supportPeriod"]) {
   if (typeof config[key] !== "string" || !config[key].includes("[owner's decision]")) {
     fail(`site.config.json '${key}' must carry the [owner's decision] marker.`);
   }
+}
+try {
+  privacyContact(config.contactAddress);
+  retentionDays(config.leadRetentionDays);
+} catch (error) {
+  fail(error.message);
 }
 
 // 2. Verify sitemap.xml exists and lists every required route

@@ -3,6 +3,7 @@
   "domain": "https://example.invalid",
   "domainPlaceholder": "[owner's decision]",
   "contactAddress": "[owner's decision]",
+  "leadRetentionDays": null,
   "pilotPrice": "[owner's decision]",
   "supportPeriod": "[owner's decision]",
   "repositoryUrl": "https://github.com/ObaidulKabir/AgentOS",
