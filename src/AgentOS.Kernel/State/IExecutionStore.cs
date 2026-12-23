@@ -48,6 +48,19 @@ public interface ITimerStore
         TenantId tenant, string applicationName, DateTimeOffset now, int limit, CancellationToken cancellationToken = default);
 }
 
+/// <summary>Delivery of answered or expired questions to the host. Acknowledging delivery never changes execution state.</summary>
+public interface IQuestionResumeStore
+{
+    Task<IReadOnlyList<QuestionResume>> PendingQuestionResumesAsync(
+        TenantId tenant, string applicationName, PackageRef? package, string? afterExecutionId, int limit,
+        CancellationToken cancellationToken = default);
+
+    Task AcknowledgeQuestionResumeAsync(ExecutionId execution, long throughRevision, CancellationToken cancellationToken = default);
+}
+
+public sealed record QuestionResume(
+    ExecutionId ExecutionId, long Revision, string Input, Principal Issuer, string StartKey, string CommandId, CorrelationId CorrelationId);
+
 public sealed record DueTimer(ExecutionId ExecutionId, DurableTimer Timer);
 
 /// <summary>
@@ -215,7 +228,8 @@ public sealed record AskQuestionCommit(
     IdempotencyRecord Idempotency,
     PendingEvent Event,
     long ExpectedRevision,
-    Question Question) : CommitRequest(Tenant, ExecutionId, Idempotency, Event);
+    Question Question,
+    DurableTimer Deadline) : CommitRequest(Tenant, ExecutionId, Idempotency, Event);
 
 /// <summary>Records the first answer to an open question (ADR-0056, decision 10). A question already answered conflicts.</summary>
 public sealed record AnswerQuestionCommit(
@@ -308,7 +322,8 @@ public sealed record EndTimerCommit(
     long ExpectedRevision,
     string TimerName,
     TimerStatus Status,
-    ExecutionEnding? Ending = null) : CommitRequest(Tenant, ExecutionId, Idempotency, Event);
+    ExecutionEnding? Ending = null,
+    CapabilityCallJournal? TimeoutResult = null) : CommitRequest(Tenant, ExecutionId, Idempotency, Event);
 
 public sealed record ExecutionEnding(ExecutionPhase Phase, PendingEvent Event);
 

@@ -1,3 +1,4 @@
+using System.Globalization;
 using AgentOS.Language.Ast;
 using AgentOS.Language.Diagnostics;
 
@@ -370,10 +371,53 @@ public sealed class Checker
             if (words is ["ask"] && rule.Verdict != AutonomyVerdict.Allow)
                 continue;
 
-            if (words is not ["ask", "by", "role", _])
+            if (!TryReadAskRule(words, out _, out _))
                 _diagnostics.ReportError("AOL3032",
-                    $"The rule '{spoken} {rule.Action}' of {owner} must name who answers, written '{spoken} ask by role <role>'", rule.Span);
+                    $"The rule '{spoken} {rule.Action}' of {owner} must name who answers, written '{spoken} ask by role <role>' with an optional positive 'within 30m'", rule.Span);
         }
+    }
+
+    /// <summary>Reads an ask role and optional deadline from parser-normalized or packaged rule text.</summary>
+    public static bool TryReadAskRule(string[] words, out string? role, out TimeSpan? timeout)
+    {
+        role = null;
+        timeout = null;
+        if (words is ["ask", "by", "role", var bareRole])
+        {
+            role = bareRole;
+            return true;
+        }
+
+        if (words is not ["ask", "by", "role", _, "within", _, ..] || words.Length is not (6 or 7))
+            return false;
+
+        // The lexer keeps the original text of "30m", but separates some units ("30 h") into two tokens.
+        var amountText = words[5].AsSpan();
+        var unitAt = amountText.IndexOfAnyExceptInRange('0', '9');
+        if (words.Length == 6 && unitAt <= 0)
+            return false;
+
+        var unit = words.Length == 7 ? words[6].AsSpan() : amountText[unitAt..];
+        if (words.Length == 6)
+            amountText = amountText[..unitAt];
+        if (!long.TryParse(amountText, NumberStyles.None, CultureInfo.InvariantCulture, out var amount) || amount <= 0)
+            return false;
+
+        var ticksPerUnit = unit switch
+        {
+            "ms" => TimeSpan.TicksPerMillisecond,
+            "s" => TimeSpan.TicksPerSecond,
+            "m" => TimeSpan.TicksPerMinute,
+            "h" => TimeSpan.TicksPerHour,
+            "d" => TimeSpan.TicksPerDay,
+            _ => 0L,
+        };
+        if (ticksPerUnit == 0 || amount > long.MaxValue / ticksPerUnit)
+            return false;
+
+        role = words[3];
+        timeout = TimeSpan.FromTicks(amount * ticksPerUnit);
+        return true;
     }
 
     private static readonly HashSet<string> KnownEventFamilies =

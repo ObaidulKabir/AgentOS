@@ -84,6 +84,12 @@ public static class ExecutionApi
                 builder.Services.AddHostedService<TimerWorker>();
             }
 
+            if (store is IQuestionResumeStore questions)
+            {
+                builder.Services.AddSingleton(questions);
+                builder.Services.AddHostedService<QuestionResumeWorker>();
+            }
+
             if (externalDelegations is not null)
             {
                 builder.Services.AddSingleton(externalDelegations);

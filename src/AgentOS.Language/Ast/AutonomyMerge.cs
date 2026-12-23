@@ -38,6 +38,13 @@ public static class AutonomyMerge
             : null;
     }
 
+    private static bool EarlierQuestionDeadline(AutonomyRule rule, AutonomyRule other, bool preferExplicit = false) =>
+        Semantics.Checker.TryReadAskRule(rule.Action.Split(' ', StringSplitOptions.RemoveEmptyEntries), out var role, out var deadline)
+        && deadline is { } earlier
+        && Semantics.Checker.TryReadAskRule(other.Action.Split(' ', StringSplitOptions.RemoveEmptyEntries), out var otherRole, out var otherDeadline)
+        && role == otherRole
+        && (otherDeadline is { } later ? earlier < later : preferExplicit);
+
     private static int Restrictiveness(AutonomyVerdict v) => v switch
     {
         AutonomyVerdict.Deny => 2,
@@ -56,7 +63,8 @@ public static class AutonomyMerge
                 if (!byKey.TryGetValue(key, out var existing)
                     || Restrictiveness(rule.Verdict) > Restrictiveness(existing.Verdict)
                     || (Restrictiveness(rule.Verdict) == Restrictiveness(existing.Verdict)
-                        && DepthBound(rule) is { } narrower && DepthBound(existing) is { } current && narrower < current))
+                        && ((DepthBound(rule) is { } narrower && DepthBound(existing) is { } current && narrower < current)
+                            || EarlierQuestionDeadline(rule, existing, preferExplicit: true))))
                     byKey[key] = rule;
             }
         return [.. byKey.Values];
@@ -73,7 +81,8 @@ public static class AutonomyMerge
             if (baselineByKey.TryGetValue(key, out var baseRule)
                 && (Restrictiveness(rule.Verdict) < Restrictiveness(baseRule.Verdict)
                     || (Restrictiveness(rule.Verdict) == Restrictiveness(baseRule.Verdict)
-                        && DepthBound(rule) is { } wider && DepthBound(baseRule) is { } allowed && wider > allowed)))
+                        && ((DepthBound(rule) is { } wider && DepthBound(baseRule) is { } allowed && wider > allowed)
+                            || EarlierQuestionDeadline(baseRule, rule)))))
                 yield return (key, baseRule, rule);
         }
     }

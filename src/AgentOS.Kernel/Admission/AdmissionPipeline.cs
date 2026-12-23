@@ -579,7 +579,7 @@ public sealed class AdmissionPipeline
                 command.ExpectedRevision ?? throw new InvalidOperationException("State stage requires a revision."),
                 timer.TimerName,
                 TimerStatus.Cancelled),
-            FireTimerPayload fire => Fire(command, record, visible!.TimerNamed(fire.TimerName)!),
+            FireTimerPayload fire => Fire(command, record, visible!, visible!.TimerNamed(fire.TimerName)!),
             RecordArtifactIntegrityFailurePayload integrity => new RecordArtifactIntegrityFailureCommit(
                 command.Tenant,
                 command.ExecutionId,
@@ -721,17 +721,24 @@ public sealed class AdmissionPipeline
     }
 
     /// <summary>The commit for a fired timer: its event, and the transition its purpose has.</summary>
-    private EndTimerCommit Fire(CommandEnvelope command, IdempotencyRecord record, DurableTimer timer) => new(
-        command.Tenant,
-        command.ExecutionId,
-        record,
-        EventFor(command, EventTypes.TimerFired, JsonSerializer.Serialize(new { timerName = timer.Name, purpose = timer.Purpose, dueAt = timer.DueAt })),
-        command.ExpectedRevision ?? throw new InvalidOperationException("State stage requires a revision."),
-        timer.Name,
-        TimerStatus.Fired,
-        timer.Purpose == TimerPurposes.Deadline
-            ? new ExecutionEnding(ExecutionPhase.Failed, EventFor(command, EventTypes.ExecutionFailed, JsonSerializer.Serialize(new { reason = DeadlineReason(timer) })))
-            : null);
+    private EndTimerCommit Fire(CommandEnvelope command, IdempotencyRecord record, ExecutionState state, DurableTimer timer)
+    {
+        var question = timer.Purpose == TimerPurposes.QuestionExpiry
+            ? state.QuestionNamed(timer.Name[Question.DeadlinePrefix.Length..]) ?? throw new InvalidOperationException("Question timer has no question.")
+            : null;
+        return new EndTimerCommit(
+            command.Tenant,
+            command.ExecutionId,
+            record,
+            EventFor(command, EventTypes.TimerFired, JsonSerializer.Serialize(new { timerName = timer.Name, purpose = timer.Purpose, dueAt = timer.DueAt })),
+            command.ExpectedRevision ?? throw new InvalidOperationException("State stage requires a revision."),
+            timer.Name,
+            TimerStatus.Fired,
+            timer.Purpose == TimerPurposes.Deadline
+                ? new ExecutionEnding(ExecutionPhase.Failed, EventFor(command, EventTypes.ExecutionFailed, JsonSerializer.Serialize(new { reason = DeadlineReason(timer) })))
+                : null,
+            question is null ? null : new CapabilityCallJournal(question.WorkItemName, BuiltInTools.AskPerson, "none", question.CallKey, 408, "no answer"));
+    }
 
     /// <summary>Why an execution failed when <paramref name="timer"/>, a deadline, fired.</summary>
     public static string DeadlineReason(DurableTimer timer)
@@ -1096,6 +1103,12 @@ public sealed class AdmissionPipeline
             case CommandTypes.FailExecution when command.Payload is FailExecutionPayload fail:
                 return CheckText(fail.Reason, "reason", "Failure reason", MaxReasonLength, out problem);
             case CommandTypes.SetTimer when command.Payload is SetTimerPayload timer:
+                if (timer.Purpose == TimerPurposes.QuestionExpiry)
+                {
+                    problem = new CheckProblem("timer-reserved", "Only asking a question sets a question deadline.");
+                    return false;
+                }
+
                 if (!TimerPurposes.IsKnown(timer.Purpose))
                 {
                     problem = new CheckProblem("timer-purpose", "A timer's purpose must be one the kernel has a transition for.");
@@ -1344,8 +1357,9 @@ public sealed class AdmissionPipeline
             return false;
         }
 
-        // An asked question answers its tool call only once a person has answered it (ADR-0056, decision 10).
-        if (answer.Tool == BuiltInTools.AskPerson && visible.QuestionOf(answer.WorkItemName, answer.CallKey) is { IsAnswered: false })
+        // A question owns this call key: only its real answer, or the kernel's timeout, can finish it.
+        if (visible.QuestionOf(answer.WorkItemName, answer.CallKey) is { } question
+            && (!question.IsAnswered || answer.Tool != BuiltInTools.AskPerson))
         {
             problem = new CheckProblem("question-open", "The question this tool call asked has no answer yet.");
             return false;
@@ -1444,6 +1458,13 @@ public sealed class AdmissionPipeline
         if (question.IsAnswered)
         {
             problem = new CheckProblem("question-answered", "This question already has an answer; the first one stands.");
+            return false;
+        }
+
+        if (visible.TimerNamed(question.DeadlineTimerName) is { Purpose: TimerPurposes.QuestionExpiry } deadline
+            && (deadline.Status == TimerStatus.Fired || deadline.DueAt <= _clock.GetUtcNow()))
+        {
+            problem = new CheckProblem("question-expired", "This question's deadline has passed.");
             return false;
         }
 
@@ -1643,7 +1664,8 @@ public sealed class AdmissionPipeline
             case InvokeCapabilityPayload when command.ExpectedRevision != visible.Revision:
                 problem = new CheckProblem("revision-mismatch", "Expected revision does not match the execution.");
                 return false;
-            case InvokeCapabilityPayload invoke when visible.CapabilityCallOf(invoke.WorkItemName, invoke.IdempotencyKey) is not null:
+            case InvokeCapabilityPayload invoke when visible.CapabilityCallOf(invoke.WorkItemName, invoke.IdempotencyKey) is not null
+                || visible.QuestionOf(invoke.WorkItemName, invoke.IdempotencyKey) is not null:
                 problem = new CheckProblem("capability-call-exists", "This capability call is already journaled.");
                 return false;
             case CompleteCapabilityInvocationPayload when visible is null:
@@ -1903,6 +1925,12 @@ public sealed class AdmissionPipeline
 
         if (command.Payload is SetTimerPayload set)
         {
+            if (set.TimerName.StartsWith(Question.DeadlinePrefix, StringComparison.Ordinal))
+            {
+                problem = new CheckProblem("timer-reserved", "Only asking a question sets a question deadline.");
+                return false;
+            }
+
             if (visible!.TimerNamed(set.TimerName) is not null)
             {
                 problem = new CheckProblem("timer-exists", "This execution already has a timer with this name.");
@@ -1916,6 +1944,12 @@ public sealed class AdmissionPipeline
         if (visible!.TimerNamed(name) is not { Status: TimerStatus.Set } timer)
         {
             problem = new CheckProblem("timer-not-set", "This execution has no such timer still set.");
+            return false;
+        }
+
+        if (timer.Purpose == TimerPurposes.QuestionExpiry && command.Payload is CancelTimerPayload)
+        {
+            problem = new CheckProblem("timer-reserved", "Only answering a question cancels its deadline.");
             return false;
         }
 
@@ -2234,6 +2268,10 @@ public sealed class AdmissionPipeline
             asked.Question,
             asked.Choices ?? [],
             _catalog.AskRoleFor(command.Issuer.Id) ?? throw new InvalidOperationException("Autonomy admits a question only with a role."));
+        var now = _clock.GetUtcNow();
+        var timeout = _catalog.AskTimeoutFor(command.Issuer.Id, question.Role);
+        var dueAt = Stored(now + (timeout > DateTimeOffset.MaxValue - now ? DateTimeOffset.MaxValue - now : timeout));
+        var deadline = new DurableTimer(question.DeadlineTimerName, TimerPurposes.QuestionExpiry, dueAt);
         return new AskQuestionCommit(
             command.Tenant,
             command.ExecutionId,
@@ -2245,9 +2283,11 @@ public sealed class AdmissionPipeline
                 callKey = question.CallKey,
                 asker = question.Asker,
                 role = question.Role,
+                dueAt,
             })),
             command.ExpectedRevision ?? throw new InvalidOperationException("State stage requires a revision."),
-            question);
+            question,
+            deadline);
     }
 
     private RecordExternalDelegationCommit RecordExternalCommitFor(

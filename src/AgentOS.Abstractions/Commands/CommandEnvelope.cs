@@ -278,7 +278,10 @@ public static class TimerPurposes
     /// <summary>Firing records <see cref="EventTypes.TimerFired"/> and changes nothing else; whoever waits for it continues.</summary>
     public const string Wake = "wake";
 
-    public static bool IsKnown(string? purpose) => purpose is Deadline or Wake;
+    /// <summary>Firing supplies a timeout result to the waiting tool. Only asking a question sets this timer.</summary>
+    public const string QuestionExpiry = "question-expiry";
+
+    public static bool IsKnown(string? purpose) => purpose is Deadline or Wake or QuestionExpiry;
 }
 
 /// <summary>Sets a durable timer on a running execution (ADR-0014 rule 6). A name is used once per execution.</summary>

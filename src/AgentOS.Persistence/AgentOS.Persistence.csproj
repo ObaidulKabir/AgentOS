@@ -90,6 +90,12 @@
     <EmbeddedResource Include="..\..\db\migrations\0027_external_delegation_progress.sql">
       <LogicalName>AgentOS.Persistence.0027_external_delegation_progress.sql</LogicalName>
     </EmbeddedResource>
+    <EmbeddedResource Include="..\..\db\migrations\0028_questions.sql">
+      <LogicalName>AgentOS.Persistence.0028_questions.sql</LogicalName>
+    </EmbeddedResource>
+    <EmbeddedResource Include="..\..\db\migrations\0029_question_deadlines.sql">
+      <LogicalName>AgentOS.Persistence.0029_question_deadlines.sql</LogicalName>
+    </EmbeddedResource>
   </ItemGroup>
 
 </Project>
