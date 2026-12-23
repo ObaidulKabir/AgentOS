@@ -86,3 +86,14 @@ public sealed record ExecutionOutcome(Execution Execution, ExecutionEvent? EndEv
 {
     public bool Succeeded => Execution.Succeeded;
 }
+
+/// <summary>One live part of a model's answer as it is written (ADR-0057, decision 7). Preview only, never journaled.</summary>
+public sealed record ModelOutputPart(string WorkItemName, string CallKey, int Attempt, int Offset, string Text);
+
+/// <summary>A streamed attempt broke before finishing; drop any text received for that attempt (ADR-0057, decision 6).</summary>
+public sealed record ModelOutputReset(string WorkItemName, string CallKey, int Attempt);
+
+/// <summary>Callbacks for live model output when opting in with <c>?output=true</c> (ADR-0057, decision 7).</summary>
+public sealed record OutputHandlers(
+    Func<ModelOutputPart, CancellationToken, ValueTask>? OnPart = null,
+    Func<ModelOutputReset, CancellationToken, ValueTask>? OnReset = null);

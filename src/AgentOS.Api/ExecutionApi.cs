@@ -48,7 +48,8 @@ public static class ExecutionApi
     public static WebApplication Create(
         IExecutionStore store, AdmissionPipeline pipeline, ApiAccess access, string[]? args = null, string? listenUrl = null,
         HostedApplication? application = null, IReadOnlyCollection<IPAddress>? trustedProxies = null,
-        Func<CancellationToken, Task<bool>>? readinessCheck = null, ExternalDelegationFollower? externalDelegations = null)
+        Func<CancellationToken, Task<bool>>? readinessCheck = null, ExternalDelegationFollower? externalDelegations = null,
+        IModelOutputRelay? outputRelay = null)
     {
         ArgumentNullException.ThrowIfNull(store);
         ArgumentNullException.ThrowIfNull(pipeline);
@@ -71,11 +72,21 @@ public static class ExecutionApi
             options.SerializerOptions.PropertyNameCaseInsensitive = true;
         });
 
+        var relay = outputRelay ?? (application is not null ? new InHostModelOutputRelay() : null);
         if (application is not null)
         {
             builder.Services.AddSingleton(application);
             builder.Services.AddSingleton(pipeline);
-            builder.Services.AddSingleton<ExecutionWorker>();
+            if (relay is not null)
+            {
+                builder.Services.AddSingleton(relay);
+            }
+
+            builder.Services.AddSingleton(services => new ExecutionWorker(
+                services.GetRequiredService<HostedApplication>(),
+                services.GetRequiredService<AdmissionPipeline>(),
+                services.GetRequiredService<ILogger<ExecutionWorker>>(),
+                relay));
             builder.Services.AddHostedService(services => services.GetRequiredService<ExecutionWorker>());
             if (store is ITimerStore timers)
             {
@@ -127,8 +138,8 @@ public static class ExecutionApi
             ReadExecutionAsync(id, request, access, pipeline, store, cancellation));
         app.MapGet("/v1/executions/{id}/events", (string id, HttpRequest request, CancellationToken cancellation) =>
             ReadEventsAsync(id, request, access, pipeline, store, cancellation));
-        app.MapGet("/v1/executions/{id}/events/stream", (HttpContext context, string id, long? after, CancellationToken cancellation) =>
-            StreamEventsAsync(context, id, after, access, pipeline, store, cancellation));
+        app.MapGet("/v1/executions/{id}/events/stream", (HttpContext context, string id, long? after, bool? output, CancellationToken cancellation) =>
+            StreamEventsAsync(context, id, after, output == true, access, pipeline, store, relay, cancellation));
         app.MapGet("/v1/executions/{id}/explanation", (string id, string? workItem, HttpRequest request, CancellationToken cancellation) =>
             ExplainStepAsync(id, workItem, request, access, pipeline, store, cancellation));
         AccessAdminApi.Map(app, access, pipeline, Json);
@@ -310,7 +321,8 @@ public static class ExecutionApi
     /// readable from <c>/events</c>.
     /// </summary>
     private static async Task StreamEventsAsync(
-        HttpContext context, string id, long? after, ApiAccess access, AdmissionPipeline pipeline, IExecutionStore store, CancellationToken cancellation)
+        HttpContext context, string id, long? after, bool includeOutput, ApiAccess access, AdmissionPipeline pipeline, IExecutionStore store,
+        IModelOutputRelay? relay, CancellationToken cancellation)
     {
         var response = context.Response;
         var check = await access.CheckAsync(context, cancellation).ConfigureAwait(false);
@@ -337,6 +349,9 @@ public static class ExecutionApi
             return;
         }
 
+        // Subscribe to the live output relay only after the access check succeeds (ADR-0057, AC-3).
+        using var subscription = includeOutput && relay is not null ? relay.Subscribe(executionId) : null;
+
         response.StatusCode = StatusCodes.Status200OK;
         response.ContentType = "text/event-stream";
         response.Headers.CacheControl = "no-cache";
@@ -351,6 +366,11 @@ public static class ExecutionApi
         {
             while (!cancellation.IsCancellationRequested)
             {
+                if (subscription is not null)
+                {
+                    await DrainOutputAsync(response, subscription, cancellation).ConfigureAwait(false);
+                }
+
                 // State first: the events read next include everything up to its revision.
                 state = await store.FindExecutionAsync(executionId, cancellation).ConfigureAwait(false);
                 if (state is null || state.Tenant.Value != tenant)
@@ -364,16 +384,71 @@ public static class ExecutionApi
                     position = item.Sequence;
                 }
 
+                if (subscription is not null)
+                {
+                    await DrainOutputAsync(response, subscription, cancellation).ConfigureAwait(false);
+                }
+
                 if (state.Phase.IsTerminal())
                 {
                     break;
                 }
 
-                await Task.Delay(StreamPollInterval, cancellation).ConfigureAwait(false);
+                if (subscription is not null)
+                {
+                    using var waitCts = CancellationTokenSource.CreateLinkedTokenSource(cancellation);
+                    waitCts.CancelAfter(StreamPollInterval);
+                    try
+                    {
+                        await subscription.Reader.WaitToReadAsync(waitCts.Token).ConfigureAwait(false);
+                    }
+                    catch (OperationCanceledException) when (!cancellation.IsCancellationRequested)
+                    {
+                    }
+                }
+                else
+                {
+                    await Task.Delay(StreamPollInterval, cancellation).ConfigureAwait(false);
+                }
             }
         }
         catch (OperationCanceledException) when (cancellation.IsCancellationRequested)
         {
+        }
+    }
+
+    private static async Task DrainOutputAsync(HttpResponse response, IModelOutputSubscription subscription, CancellationToken cancellation)
+    {
+        while (subscription.Reader.TryRead(out var chunk))
+        {
+            switch (chunk)
+            {
+                case ModelOutputPart part:
+                    // No 'id:' line so Last-Event-ID and 'after' keep counting execution events only (ADR-0057, decision 7).
+                    var partPayload = JsonSerializer.Serialize(new
+                    {
+                        workItemName = part.Call.WorkItemName,
+                        callKey = part.Call.CallKey,
+                        attempt = part.Call.Attempt,
+                        offset = part.Offset,
+                        text = part.Text,
+                    }, Json);
+                    await response.WriteAsync("event: output\n", cancellation).ConfigureAwait(false);
+                    await response.WriteAsync($"data: {partPayload}\n\n", cancellation).ConfigureAwait(false);
+                    await response.Body.FlushAsync(cancellation).ConfigureAwait(false);
+                    break;
+                case ModelOutputReset reset:
+                    var resetPayload = JsonSerializer.Serialize(new
+                    {
+                        workItemName = reset.Call.WorkItemName,
+                        callKey = reset.Call.CallKey,
+                        attempt = reset.Call.Attempt,
+                    }, Json);
+                    await response.WriteAsync("event: output-reset\n", cancellation).ConfigureAwait(false);
+                    await response.WriteAsync($"data: {resetPayload}\n\n", cancellation).ConfigureAwait(false);
+                    await response.Body.FlushAsync(cancellation).ConfigureAwait(false);
+                    break;
+            }
         }
     }
 

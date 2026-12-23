@@ -3,6 +3,9 @@ using System.Text.Json;
 
 namespace AgentOS.Client;
 
+/// <summary>One frame read from the SSE stream: an execution event, a live model output part, or a reset (ADR-0057).</summary>
+internal sealed record StreamItem(ExecutionEvent? Event = null, ModelOutputPart? Part = null, ModelOutputReset? Reset = null);
+
 /// <summary>One open connection to an execution's event stream. It hands out only whole events: one cut off half-way is never seen.</summary>
 internal sealed class EventStream : IAsyncDisposable
 {
@@ -26,8 +29,8 @@ internal sealed class EventStream : IAsyncDisposable
     /// <summary>Whether the connection was given up because the server stayed silent, and not because it failed.</summary>
     public bool WentIdle => _idle.IsCancellationRequested && !_caller.IsCancellationRequested;
 
-    /// <summary>The next event, or null when the server closed the stream.</summary>
-    public async ValueTask<ExecutionEvent?> NextAsync()
+    /// <summary>The next frame (execution event, live output part, or output reset), or null when the server closed the stream.</summary>
+    public async ValueTask<StreamItem?> NextItemAsync()
     {
         // The clock runs only while waiting for the server, not while the caller handles an event.
         _idle.CancelAfter(_idleTimeout);
@@ -37,10 +40,18 @@ internal sealed class EventStream : IAsyncDisposable
         }
 
         _idle.CancelAfter(Timeout.InfiniteTimeSpan);
+        var current = _items.Current;
         try
         {
-            return JsonSerializer.Deserialize<ExecutionEvent>(_items.Current.Data, Json)
-                ?? throw new AgentOsException("The server sent an empty event.");
+            return current.EventType switch
+            {
+                "output" => new StreamItem(Part: JsonSerializer.Deserialize<ModelOutputPart>(current.Data, Json)
+                    ?? throw new AgentOsException("The server sent an empty output part.")),
+                "output-reset" => new StreamItem(Reset: JsonSerializer.Deserialize<ModelOutputReset>(current.Data, Json)
+                    ?? throw new AgentOsException("The server sent an empty output reset.")),
+                _ => new StreamItem(Event: JsonSerializer.Deserialize<ExecutionEvent>(current.Data, Json)
+                    ?? throw new AgentOsException("The server sent an empty event.")),
+            };
         }
         catch (JsonException ex)
         {
