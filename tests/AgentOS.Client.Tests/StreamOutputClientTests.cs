@@ -6,6 +6,7 @@ using AgentOS.Kernel.Admission;
 using AgentOS.Kernel.State;
 using AgentOS.Runtime.Services;
 using Microsoft.AspNetCore.Builder;
+using ModelOutputBatcher = AgentOS.Agent.ModelOutputBatcher;
 
 namespace AgentOS.Client.Tests;
 
@@ -16,6 +17,8 @@ namespace AgentOS.Client.Tests;
 public class StreamOutputClientTests
 {
     private static readonly TenantId Acme = new("acme");
+    private static readonly string FirstPart = new('x', ModelOutputBatcher.MaxBatchChars);
+    private const string LastPart = "answer.";
 
     private const string SummarizeApp = """
         module demo.stream
@@ -40,9 +43,10 @@ public class StreamOutputClientTests
         """;
 
     [Fact]
-    public async Task FollowAsyncWithOutputHandlersReceivesPartsAndResetApartFromEvents()
+    public async Task AwaitAsyncWithOutputHandlersReceivesPartsSeparatelyFromEvents()
     {
-        var gateway = new StreamingTestGateway();
+        var receivedPart = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var gateway = new StreamingTestGateway(receivedPart);
         await using var host = await Host.StartAsync(gateway);
         var client = host.Client();
 
@@ -61,6 +65,7 @@ public class StreamOutputClientTests
                     sawPartBeforeComplete = true;
                 }
 
+                receivedPart.TrySetResult();
                 return ValueTask.CompletedTask;
             },
             OnReset: (reset, _) =>
@@ -77,22 +82,23 @@ public class StreamOutputClientTests
         Assert.True(outcome.Succeeded);
         Assert.True(sawPartBeforeComplete);
         Assert.NotEmpty(parts);
-        Assert.Equal("Streamed answer.", string.Concat(parts.Select(p => p.Text)));
+        Assert.Equal(FirstPart + LastPart, string.Concat(parts.Select(p => p.Text)));
         Assert.Empty(resets);
         Assert.Contains(events, e => e.Type == "Execution.Completed");
     }
 
-    private sealed class StreamingTestGateway : IInferenceGateway
+    private sealed class StreamingTestGateway(TaskCompletionSource receivedPart) : IInferenceGateway
     {
         public Task<InferenceResponse> CompleteAsync(InferenceRequest request, CancellationToken cancellationToken = default) =>
-            Task.FromResult(new InferenceResponse(request.OfferingId, "Streamed answer."));
+            Task.FromResult(new InferenceResponse(request.OfferingId, FirstPart + LastPart));
 
         public async Task<InferenceResponse> StreamAsync(InferenceRequest request, Action<string> onPart, CancellationToken cancellationToken = default)
         {
-            onPart("Streamed ");
-            await Task.Delay(120, cancellationToken).ConfigureAwait(false);
-            onPart("answer.");
-            return new InferenceResponse(request.OfferingId, "Streamed answer.");
+            // Flush by size, then keep the attempt open until the SDK actually receives live output.
+            onPart(FirstPart);
+            await receivedPart.Task.WaitAsync(TimeSpan.FromSeconds(15), cancellationToken).ConfigureAwait(false);
+            onPart(LastPart);
+            return new InferenceResponse(request.OfferingId, FirstPart + LastPart);
         }
     }
 
