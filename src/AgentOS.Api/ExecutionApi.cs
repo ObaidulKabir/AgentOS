@@ -49,7 +49,7 @@ public static class ExecutionApi
         IExecutionStore store, AdmissionPipeline pipeline, ApiAccess access, string[]? args = null, string? listenUrl = null,
         HostedApplication? application = null, IReadOnlyCollection<IPAddress>? trustedProxies = null,
         Func<CancellationToken, Task<bool>>? readinessCheck = null, ExternalDelegationFollower? externalDelegations = null,
-        IModelOutputRelay? outputRelay = null)
+        IModelOutputRelay? outputRelay = null, Func<TenantId, string, string, PrincipalId, bool>? holdsRole = null)
     {
         ArgumentNullException.ThrowIfNull(store);
         ArgumentNullException.ThrowIfNull(pipeline);
@@ -86,7 +86,8 @@ public static class ExecutionApi
                 services.GetRequiredService<HostedApplication>(),
                 services.GetRequiredService<AdmissionPipeline>(),
                 services.GetRequiredService<ILogger<ExecutionWorker>>(),
-                relay));
+                relay,
+                store as IQuestionResumeStore));
             builder.Services.AddHostedService(services => services.GetRequiredService<ExecutionWorker>());
             if (store is ITimerStore timers)
             {
@@ -148,6 +149,7 @@ public static class ExecutionApi
             StreamEventsAsync(context, id, after, output == true, access, pipeline, store, relay, cancellation));
         app.MapGet("/v1/executions/{id}/explanation", (string id, string? workItem, HttpRequest request, CancellationToken cancellation) =>
             ExplainStepAsync(id, workItem, request, access, pipeline, store, cancellation));
+        var roleCheck = holdsRole ?? (access.Registry is { } registry ? registry.HoldsRole : (_, _, _, _) => false);
         app.MapGet("/v1/executions/{id}/questions", (string id, string? state, HttpRequest request, CancellationToken cancellation) =>
             ListQuestionsAsync(id, state, request, access, pipeline, store, roleCheck, cancellation));
         app.MapPost("/v1/executions/{id}/questions/{questionId}/answer", (string id, string questionId, HttpRequest request, CancellationToken cancellation) =>
