@@ -86,3 +86,21 @@ public sealed record ExecutionOutcome(Execution Execution, ExecutionEvent? EndEv
 {
     public bool Succeeded => Execution.Succeeded;
 }
+
+/// <summary>A question an agent asked a person during an execution (ADR-0056, decisions 13 and 14).</summary>
+public sealed record ExecutionQuestion(
+    string Id,
+    string WorkItemName,
+    string Asker,
+    string Text,
+    IReadOnlyList<string> Choices,
+    string Role,
+    bool Answered,
+    string? Answer = null,
+    string? Answerer = null);
+
+/// <summary>The questions of an execution visible to the calling principal.</summary>
+public sealed record QuestionList(string ExecutionId, long Revision, IReadOnlyList<ExecutionQuestion> Questions);
+
+/// <summary>An admitted answer to a question. <see cref="Duplicate"/> means an earlier request with the same key already answered it.</summary>
+public sealed record AnswerQuestionResult(Execution Execution, bool Duplicate, string DecidingStage, string Rule, IReadOnlyList<AdmissionStageResult> Trace);

@@ -1,6 +1,7 @@
 <Project Sdk="Microsoft.NET.Sdk">
 
   <ItemGroup>
+    <ProjectReference Include="..\AgentOS.Client\AgentOS.Client.csproj" />
     <ProjectReference Include="..\AgentOS.Compiler\AgentOS.Compiler.csproj" />
     <ProjectReference Include="..\AgentOS.Gateways\AgentOS.Gateways.csproj" />
     <ProjectReference Include="..\AgentOS.Kernel\AgentOS.Kernel.csproj" />

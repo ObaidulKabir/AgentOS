@@ -85,6 +85,44 @@ public sealed class AgentOsClient
     }
 
     /// <summary>
+    /// Lists an execution's questions visible to the caller (ADR-0056, decisions 13 and 14). Only questions whose role
+    /// the caller holds are returned; questions for other roles are omitted by the server.
+    /// </summary>
+    /// <param name="executionId">The execution to inspect.</param>
+    /// <param name="state">Optional filter: <c>open</c> (default), <c>pending</c>, <c>answered</c>, or <c>all</c>.</param>
+    public async Task<QuestionList> ListQuestionsAsync(string executionId, string? state = null, CancellationToken cancellationToken = default)
+    {
+        var uri = ExecutionUri(executionId) + "/questions"
+            + (string.IsNullOrWhiteSpace(state) ? "" : "?state=" + Uri.EscapeDataString(state));
+        using var response = await SendAsync(
+            () => new HttpRequestMessage(HttpMethod.Get, uri), HttpCompletionOption.ResponseContentRead, cancellationToken).ConfigureAwait(false);
+        await ThrowIfRefusedAsync(response, cancellationToken).ConfigureAwait(false);
+        return await ReadAsync<QuestionList>(response, cancellationToken).ConfigureAwait(false);
+    }
+
+    /// <summary>
+    /// Answers an open question on an execution through admission as <c>AnswerQuestion</c> (ADR-0056, decisions 10 and 13).
+    /// </summary>
+    public async Task<AnswerQuestionResult> AnswerQuestionAsync(
+        string executionId, string questionId, string answer, string? idempotencyKey = null, CancellationToken cancellationToken = default)
+    {
+        ArgumentException.ThrowIfNullOrWhiteSpace(questionId);
+        ArgumentNullException.ThrowIfNull(answer);
+        var uri = ExecutionUri(executionId) + "/questions/" + Uri.EscapeDataString(questionId) + "/answer";
+        var key = string.IsNullOrWhiteSpace(idempotencyKey) ? $"answer:{executionId}:{questionId}:{Guid.NewGuid():n}" : idempotencyKey;
+        var payload = new { answer, idempotencyKey = key };
+        using var response = await SendAsync(
+            () => new HttpRequestMessage(HttpMethod.Post, uri) { Content = JsonContent.Create(payload, options: Json) },
+            HttpCompletionOption.ResponseContentRead,
+            cancellationToken).ConfigureAwait(false);
+        await ThrowIfRefusedAsync(response, cancellationToken).ConfigureAwait(false);
+        var reply = await ReadAsync<Answer>(response, cancellationToken).ConfigureAwait(false);
+        var execution = reply.Execution ?? throw new CommandRejectedException(
+            response.StatusCode, "Deduplication", "idempotency-key", "conflict", "The idempotency key was already used for another command.");
+        return new AnswerQuestionResult(execution, reply.Duplicate, reply.DecidingStage ?? "", reply.Rule ?? "", reply.Trace ?? []);
+    }
+
+    /// <summary>
     /// Follows an execution until it ends, whatever its outcome; a failed execution is a result here, not an exception.
     /// </summary>
     /// <param name="executionId">The execution to await.</param>
