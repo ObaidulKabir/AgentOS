@@ -1,10 +1,11 @@
 import fs from "node:fs";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
+import { escapeHtml } from "./html.mjs";
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const rootDir = path.resolve(__dirname, "..");
-const distDir = path.join(rootDir, "dist");
+const distDir = process.argv[2] ? path.resolve(process.argv[2]) : path.join(rootDir, "dist");
 const config = JSON.parse(fs.readFileSync(path.join(rootDir, "site.config.json"), "utf8"));
 
 const requiredRoutes = [
@@ -38,20 +39,25 @@ if (!fs.existsSync(sitemapPath)) {
 const sitemapContent = fs.existsSync(sitemapPath) ? fs.readFileSync(sitemapPath, "utf8") : "";
 
 function resolveInternalTarget(href) {
-  const clean = href.split("#")[0].split("?")[0];
-  if (clean === "/") return path.join(distDir, "index.html");
-  if (clean.endsWith("/")) return path.join(distDir, clean.slice(1), "index.html");
-  return path.join(distDir, clean.slice(1));
+  const clean = decodeURIComponent(new URL(href, config.domain).pathname);
+  const resolved = path.resolve(distDir, clean.slice(1), clean.endsWith("/") ? "index.html" : "");
+  return resolved.startsWith(`${distDir}${path.sep}`) ? resolved : null;
 }
 
-// 3. Verify every required page, metadata, links, and zero scripts/cookies/third-party trackers
-for (const route of requiredRoutes) {
-  const htmlPath = route === "/" ? path.join(distDir, "index.html") : path.join(distDir, route.replace(/^\/|\/$/g, ""), "index.html");
-  if (!fs.existsSync(htmlPath)) {
-    fail(`Missing required page: ${route} (${htmlPath})`);
-    continue;
-  }
+// Include every generated page, even ones that were not in the original site navigation.
+const htmlFiles = fs.existsSync(distDir) ? fs.readdirSync(distDir, { recursive: true })
+  .filter((file) => file.endsWith(".html")) : [];
+const htmlRoutes = new Map(htmlFiles.map((file) => {
+  const urlPath = file.split(path.sep).map(encodeURIComponent).join("/");
+  return [`/${urlPath.replace(/(^|\/)index\.html$/, "$1")}`, path.join(distDir, file)];
+}));
 
+for (const route of requiredRoutes) {
+  if (!htmlRoutes.has(route)) fail(`Missing required page: ${route}`);
+}
+
+const sitemapLocations = new Set(Array.from(sitemapContent.matchAll(/<loc>(.*?)<\/loc>/g), (match) => match[1]));
+for (const [route, htmlPath] of htmlRoutes) {
   const html = fs.readFileSync(htmlPath, "utf8");
 
   const titleMatch = html.match(/<title>([^<]+)<\/title>/i);
@@ -64,8 +70,8 @@ for (const route of requiredRoutes) {
     fail(`${route}: missing or empty <meta name="description">`);
   }
 
-  const expectedLoc = new URL(route, config.domain).toString();
-  if (!sitemapContent.includes(`<loc>${expectedLoc}</loc>`)) {
+  const expectedLoc = escapeHtml(new URL(route, config.domain).toString());
+  if (!sitemapLocations.delete(expectedLoc)) {
     fail(`sitemap.xml is missing entry for ${route} (${expectedLoc})`);
   }
 
@@ -77,14 +83,13 @@ for (const route of requiredRoutes) {
     fail(`${route}: references cookies.`);
   }
 
-  // Check every internal href/src link resolves inside dist/
-  const linkMatches = html.matchAll(/\b(?:href|src)="([^"]+)"/gi);
+  // Only actual HTML attributes matter; Markdown code examples can contain links as text.
+  const linkMatches = html.matchAll(/<[a-z][^>]*?\s(href|src)="([^"]+)"/gi);
   for (const match of linkMatches) {
-    const target = match[1];
-    if (target.startsWith("http://") || target.startsWith("https://") || target.startsWith("mailto:") || target.startsWith("#")) {
-      // Ensure no third-party stylesheet/asset links (only allow canonical/nav links to configured domain or GitHub repo)
-      if (match[0].toLowerCase().startsWith("src=")) {
-        fail(`${route}: external src asset is not allowed: ${target}`);
+    const [, attr, target] = match;
+    if (/^(https?:\/\/|mailto:|#|\/\/)/i.test(target)) {
+      if (attr.toLowerCase() === "src" || /^<link\b/i.test(match[0]) && !/^<link rel="canonical" /i.test(match[0])) {
+        fail(`${route}: external asset is not allowed: ${target}`);
       }
       continue;
     }
@@ -94,9 +99,11 @@ for (const route of requiredRoutes) {
       continue;
     }
 
-    const resolved = resolveInternalTarget(target);
-    if (!fs.existsSync(resolved)) {
-      fail(`${route}: broken internal link '${target}' (expected ${resolved})`);
+    try {
+      const resolved = resolveInternalTarget(target);
+      if (!resolved || !fs.existsSync(resolved)) fail(`${route}: broken internal link '${target}'`);
+    } catch {
+      fail(`${route}: malformed internal link '${target}'`);
     }
   }
 
@@ -106,10 +113,12 @@ for (const route of requiredRoutes) {
   }
 }
 
+for (const loc of sitemapLocations) fail(`sitemap.xml lists an unbuilt page: ${loc}`);
+
 if (errors.length > 0) {
   console.error("Website verification FAILED:");
   for (const err of errors) console.error(`  - ${err}`);
   process.exit(1);
 }
 
-console.log(`Website verification PASSED: ${requiredRoutes.length} pages, metadata, sitemap, internal links, and zero scripts/cookies verified.`);
+console.log(`Website verification PASSED: ${htmlRoutes.size} pages, metadata, sitemap, internal links, and zero scripts/cookies verified.`);

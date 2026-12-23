@@ -1,0 +1,166 @@
+import { execFileSync } from "node:child_process";
+import fs from "node:fs";
+import path from "node:path";
+import GithubSlugger from "github-slugger";
+import MarkdownIt from "markdown-it";
+import { escapeHtml } from "./html.mjs";
+
+export const quickstartArgs =
+  ["run", "--local", "summarize.aol", "--offering", "pinned-1", "--input", "hello world", "--recording", "pinned.txt"];
+const quickstartCommand = `aos ${quickstartArgs.map((arg) => arg.includes(" ") ? `"${arg}"` : arg).join(" ")}`;
+
+export function quickstartFiles(release) {
+  return ["summarize.aol", "pinned.txt"].map((file) => [file, release.read(`infra/smoke/${file}`)]);
+}
+
+const platforms = [
+  ["Windows x64", "win-x64.zip"],
+  ["Windows Arm64", "win-arm64.zip"],
+  ["macOS Intel", "osx-x64.tar.gz"],
+  ["macOS Apple silicon", "osx-arm64.tar.gz"],
+  ["Linux x64", "linux-x64.tar.gz"],
+  ["Linux Arm64", "linux-arm64.tar.gz"],
+];
+
+const encodePath = (file) => file.split("/").map(encodeURIComponent).join("/");
+
+export function loadRelease({ tag, metadata, repositoryUrl, cwd }) {
+  if (!tag && !metadata) return null;
+  if (!/^v\d+\.\d+\.\d+(?:-[0-9A-Za-z]+(?:[.-][0-9A-Za-z]+)*)?$/.test(tag ?? "") || !metadata) {
+    throw new Error("A release build needs AOS_RELEASE_TAG (vX.Y.Z or vX.Y.Z-prerelease) and AOS_RELEASE_METADATA.");
+  }
+
+  const release = JSON.parse(fs.readFileSync(metadata, "utf8"));
+  const releaseUrl = `${repositoryUrl}/releases/tag/${tag}`;
+  if (release?.tag_name !== tag || release.draft !== false || release.html_url !== releaseUrl || !Array.isArray(release.assets)) {
+    throw new Error(`Metadata must describe a published GitHub release for ${tag} in ${repositoryUrl}.`);
+  }
+
+  const version = tag.slice(1);
+  const tool = `AgentOS.Cli.${version}.nupkg`;
+  const binaries = platforms.map(([label, suffix]) => ({ label, file: `aos-${version}-${suffix}` }));
+  const assetUrl = (file) => `${repositoryUrl}/releases/download/${tag}/${encodeURIComponent(file)}`;
+  const required = [tool, "SHA256SUMS.txt", "compose.yaml", ...binaries.map(({ file }) => file)];
+  for (const file of required) {
+    if (!release.assets.some((asset) => asset?.name === file && asset.state === "uploaded" && asset.browser_download_url === assetUrl(file))) {
+      throw new Error(`Release ${tag} is missing the uploaded asset ${file}.`);
+    }
+  }
+
+  const git = (...args) => execFileSync("git", args, { cwd, encoding: "utf8", maxBuffer: 8 * 1024 * 1024 });
+  const commit = git("rev-parse", "--verify", `refs/tags/${tag}^{commit}`).trim();
+  const read = (file) => git("show", `${commit}:${file}`);
+  const files = git("ls-tree", "-r", "-z", commit, "--", "docs").split("\0").flatMap((entry) => {
+    const match = /^100(?:644|755) blob [0-9a-f]+\t(docs\/.+\.md)$/s.exec(entry);
+    return match ? [match[1]] : [];
+  });
+  const routes = new Map(files.map((file) => {
+    const stem = file.slice("docs/".length, -".md".length);
+    if (stem.split("/").some((part) => !part || /[. ]$|[\\:]/.test(part))) {
+      throw new Error(`Unsupported documentation path: ${file}`);
+    }
+    return [file, `/documentation/${stem === "README" ? "" : stem.endsWith("/README")
+      ? `${encodePath(stem.slice(0, -"/README".length))}/`
+      : `${encodePath(stem)}/`}`];
+  }));
+  if (!routes.has("docs/README.md") || new Set(Array.from(routes.values(), (route) => route.toLowerCase())).size !== routes.size) {
+    throw new Error("Release documentation must have docs/README.md and unique page paths.");
+  }
+
+  return {
+    version, tag, commit, releaseUrl, tool, binaries, assetUrl, read, routes,
+    image: `ghcr.io/${new URL(repositoryUrl).pathname.split("/")[1].toLowerCase()}/agentos-api:${version}`,
+    repositoryUrl,
+  };
+}
+
+export function renderDocs(release) {
+  const md = new MarkdownIt({ html: false });
+  md.renderer.rules.image = (tokens, index) => escapeHtml(tokens[index].content);
+  const headingText = (token) => token.children
+    .filter(({ type }) => ["text", "code_inline", "image"].includes(type))
+    .map(({ content }) => content).join("");
+  md.core.ruler.push("tagged-links-and-headings", (state) => {
+    const slugger = new GithubSlugger();
+    for (const [index, token] of state.tokens.entries()) {
+      const next = state.tokens[index + 1];
+      if (token.type === "heading_open" && next?.type === "inline") {
+        token.attrSet("id", slugger.slug(headingText(next)));
+      }
+
+      for (const child of token.children ?? []) {
+        if (child.type === "link_open") child.attrSet("href", resolveLink(release, state.env.file, child.attrGet("href")));
+      }
+    }
+  });
+
+  return Array.from(release.routes, ([file, route]) => {
+    const markdown = release.read(file);
+    const env = { file };
+    const tokens = md.parse(markdown, env);
+    const h1 = tokens.findIndex((token) => token.type === "heading_open" && token.tag === "h1");
+    const title = (h1 < 0 ? "" : headingText(tokens[h1 + 1])) || path.posix.basename(file, ".md");
+    return {
+      route,
+      title,
+      description: `${title} — Agent OS ${release.tag} documentation.`,
+      body: `<p class="notice">Documentation for <a href="${escapeHtml(release.releaseUrl)}">${release.tag}</a> · <a href="/documentation/">Documentation index</a></p>
+        <article>${md.renderer.render(tokens, md.options, env)}</article>`,
+    };
+  });
+}
+
+function resolveLink(release, from, href) {
+  if (!href || href.startsWith("#") || /^[a-z][a-z0-9+.-]*:|^\/\//i.test(href)) return href;
+  const [, file, suffix] = /^([^?#]*)(.*)$/.exec(href);
+  if (!file) return `${release.routes.get(from)}${suffix}`;
+  let decoded;
+  try {
+    decoded = decodeURIComponent(file);
+  } catch {
+    return "#";
+  }
+  const target = path.posix.resolve("/", path.posix.dirname(from), decoded).slice(1);
+  const route = release.routes.get(target) ?? release.routes.get(`${target}/README.md`);
+  return route ? `${route}${suffix}` : `${release.repositoryUrl}/blob/${release.commit}/${encodePath(target)}${suffix}`;
+}
+
+export function getStarted(release) {
+  if (!release) return `<p class="notice">The no-clone quickstart will be available after the first published release. See <a href="/download/">Download</a> for release status.</p>`;
+  const { version, tag, tool, assetUrl } = release;
+  return `
+    <h2>1. Install <code>aos</code> ${version}</h2>
+    <p>Download and extract your platform's <a href="/download/#binaries">self-contained archive</a>. Add the extracted directory to
+      your PATH, or replace <code>aos</code> below with the path to the executable.</p>
+    <p>If you have the .NET 10 SDK, install the pinned tool from NuGet when available:</p>
+    <pre><code>dotnet tool install --global AgentOS.Cli --version ${version}</code></pre>
+    <p>If the version is not on NuGet, download <a href="${escapeHtml(assetUrl(tool))}">${tool}</a> into an empty <code>packages</code> directory,
+      then install it from there:</p>
+    <pre><code>dotnet tool install --global AgentOS.Cli --version ${version} --add-source ./packages</code></pre>
+    <p>Run <code>aos --version</code> and check that it reports ${version}.</p>
+    <h2>2. Run the recorded sample</h2>
+    <p>In an empty directory, save these two files from ${tag}. No repository clone, model account, or API key is needed.</p>
+    ${quickstartFiles(release).map(([file, text]) => `<h3><code>${file}</code></h3>\n    <pre><code>${escapeHtml(text)}</code></pre>`).join("\n    ")}
+    <pre><code>${escapeHtml(quickstartCommand)}</code></pre>
+    <p>The output includes the recorded answer and <code>Execution.Completed</code>. No model calls are sent or billed.</p>`;
+}
+
+export function downloads(release, repositoryUrl) {
+  if (!release) return `<p class="notice">No release is configured for this build. Check <a href="${escapeHtml(repositoryUrl)}/releases">GitHub Releases</a> for published versions.</p>`;
+  const { tag, version, assetUrl, releaseUrl, tool, binaries, image } = release;
+  const link = (file) => escapeHtml(assetUrl(file));
+  return `
+    <p class="lead">Install from <a href="${escapeHtml(releaseUrl)}">Agent OS ${tag} on GitHub Releases</a>.</p>
+    <h2>.NET 10 tool</h2>
+    <p><a href="https://www.nuget.org/packages/AgentOS.Cli/${version}">AgentOS.Cli ${version} on NuGet</a> (if published there), or
+      <a href="${link(tool)}">download the .nupkg from GitHub</a>. See <a href="/get-started/">Get started</a> for installation.</p>
+    <h2 id="binaries">Self-contained programs</h2>
+    <ul>${binaries.map(({ label, file }) => `<li><a href="${link(file)}">${label}</a></li>`).join("")}</ul>
+    <h2>Server image</h2>
+    <p>Pull <a href="${escapeHtml(repositoryUrl)}/pkgs/container/agentos-api">the image from GitHub Container Registry</a>
+      (Linux x64 or Arm64). The <a href="${link("compose.yaml")}">matching Compose file</a> is on the release.</p>
+    <pre><code>docker pull ${escapeHtml(image)}</code></pre>
+    <h2>Verify before running</h2>
+    <p><a href="${link("SHA256SUMS.txt")}">Download SHA256SUMS.txt</a> for the packages, programs, Compose file and image digest.
+      The <a href="${escapeHtml(releaseUrl)}#how-to-verify">release verification instructions</a> cover checksums, signatures, and SBOMs.</p>`;
+}
