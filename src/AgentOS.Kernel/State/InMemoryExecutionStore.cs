@@ -414,12 +414,18 @@ public sealed class InMemoryExecutionStore : IExecutionStore, ITimerStore, IExte
                         || parking.Tenant != parkCommit.Tenant
                         || parking.Revision != parkCommit.ExpectedRevision
                         || parking.Phase != ExecutionPhase.Running
-                        || parking.ApprovalNamed(parkCommit.Approval.Id) is not null)
+                        || parking.ApprovalNamed(parkCommit.Approval.Id) is not null
+                        || parking.TimerNamed(parkCommit.Deadline.Name) is not null)
                     {
                         return new CommitOutcome(CommitOutcomeKind.Conflict, null, null);
                     }
 
-                    var withApproval = parking with { Approvals = (parking.Approvals ?? []).Append(parkCommit.Approval).ToArray(), Revision = parking.Revision + 1 };
+                    var withApproval = parking with
+                    {
+                        Approvals = (parking.Approvals ?? []).Append(parkCommit.Approval).ToArray(),
+                        Timers = (parking.Timers ?? []).Append(parkCommit.Deadline).ToArray(),
+                        Revision = parking.Revision + 1,
+                    };
                     AppendExecution(withApproval, parkCommit.Event, withApproval.Revision);
                     _executions[withApproval.Id] = withApproval;
                     _idempotency[idemKey] = parkCommit.Idempotency;
@@ -430,7 +436,8 @@ public sealed class InMemoryExecutionStore : IExecutionStore, ITimerStore, IExte
                         || deciding.Tenant != decideCommit.Tenant
                         || deciding.Revision != decideCommit.ExpectedRevision
                         || deciding.Phase != ExecutionPhase.Running
-                        || deciding.ApprovalNamed(decideCommit.ApprovalId) is not { IsPending: true })
+                        || deciding.ApprovalNamed(decideCommit.ApprovalId) is not { IsPending: true } pendingApproval
+                        || pendingApproval.Deadline <= decideCommit.Event.OccurredAt)
                     {
                         return new CommitOutcome(CommitOutcomeKind.Conflict, null, null);
                     }
@@ -440,7 +447,13 @@ public sealed class InMemoryExecutionStore : IExecutionStore, ITimerStore, IExte
                             ? approval with { Status = decideCommit.Status, Decider = decideCommit.Decider, Reason = decideCommit.Reason, Used = decideCommit.Used }
                             : approval)
                         .ToArray();
-                    var withDecision = deciding with { Approvals = approvals, Revision = deciding.Revision + 1 };
+                    var withDecision = deciding with
+                    {
+                        Approvals = approvals,
+                        Timers = deciding.Timers?.Select(timer => timer.Name == pendingApproval.DeadlineTimerName
+                            && timer.Purpose == TimerPurposes.ApprovalExpiry ? timer with { Status = TimerStatus.Cancelled } : timer).ToArray(),
+                        Revision = deciding.Revision + 1,
+                    };
                     AppendExecution(withDecision, decideCommit.Event, withDecision.Revision);
                     _executions[withDecision.Id] = withDecision;
                     _idempotency[idemKey] = decideCommit.Idempotency;
@@ -742,7 +755,8 @@ public sealed class InMemoryExecutionStore : IExecutionStore, ITimerStore, IExte
                         || waiting.Tenant != endTimer.Tenant
                         || waiting.Revision != endTimer.ExpectedRevision
                         || waiting.Phase != ExecutionPhase.Running
-                        || waiting.TimerNamed(endTimer.TimerName) is not { Status: TimerStatus.Set })
+                        || waiting.TimerNamed(endTimer.TimerName) is not { Status: TimerStatus.Set }
+                        || (endTimer.Expiry is { } expiring && waiting.ApprovalNamed(expiring.ApprovalId) is not { IsPending: true }))
                     {
                         return new CommitOutcome(CommitOutcomeKind.Conflict, null, null);
                     }
@@ -754,6 +768,18 @@ public sealed class InMemoryExecutionStore : IExecutionStore, ITimerStore, IExte
                         Revision = waiting.Revision + 1,
                     };
                     AppendExecution(ended, endTimer.Event, ended.Revision);
+                    if (endTimer.Expiry is { } expiry)
+                    {
+                        ended = ended with
+                        {
+                            Approvals = ended.Approvals!.Select(approval => approval.Id == expiry.ApprovalId
+                                ? approval with { Status = ApprovalStatus.Expired, Reason = expiry.Refusal.Message } : approval).ToArray(),
+                            Revision = ended.Revision + 1,
+                        };
+                        AppendExecution(ended, expiry.Event, ended.Revision);
+                        _idempotency[(expiry.Refusal.Tenant, expiry.Refusal.Key)] = expiry.Refusal;
+                    }
+
                     if (endTimer.Ending is { } ending)
                     {
                         ended = ended with { Phase = ending.Phase, Revision = ended.Revision + 1 };

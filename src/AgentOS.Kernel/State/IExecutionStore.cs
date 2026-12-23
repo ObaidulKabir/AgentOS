@@ -48,7 +48,7 @@ public interface ITimerStore
         TenantId tenant, string applicationName, DateTimeOffset now, int limit, CancellationToken cancellationToken = default);
 }
 
-/// <summary>Delivery of answered or expired questions to the host. Acknowledging delivery never changes execution state.</summary>
+/// <summary>Delivery of resolved human waits to the host. Acknowledging delivery never changes execution state.</summary>
 public interface IQuestionResumeStore
 {
     Task<IReadOnlyList<QuestionResume>> PendingQuestionResumesAsync(
@@ -60,6 +60,14 @@ public interface IQuestionResumeStore
 
 public sealed record QuestionResume(
     ExecutionId ExecutionId, long Revision, string Input, Principal Issuer, string StartKey, string CommandId, CorrelationId CorrelationId);
+
+public interface IApprovalRecoveryStore
+{
+    Task<IReadOnlyList<PendingApprovalResolution>> PendingApprovalResolutionsAsync(
+        TenantId tenant, string applicationName, PackageRef? package, int limit, CancellationToken cancellationToken = default);
+}
+
+public sealed record PendingApprovalResolution(ExecutionId ExecutionId, string ApprovalId);
 
 public sealed record DueTimer(ExecutionId ExecutionId, DurableTimer Timer);
 
@@ -249,7 +257,8 @@ public sealed record ParkApprovalCommit(
     IdempotencyRecord Idempotency,
     PendingEvent Event,
     long ExpectedRevision,
-    ApprovalRequest Approval) : CommitRequest(Tenant, ExecutionId, Idempotency, Event);
+    ApprovalRequest Approval,
+    DurableTimer Deadline) : CommitRequest(Tenant, ExecutionId, Idempotency, Event);
 
 /// <summary>Records the first decision on a pending approval (ADR-0056, decision 3). A second decision conflicts.</summary>
 public sealed record DecideApprovalCommit(
@@ -345,9 +354,12 @@ public sealed record EndTimerCommit(
     string TimerName,
     TimerStatus Status,
     ExecutionEnding? Ending = null,
-    CapabilityCallJournal? TimeoutResult = null) : CommitRequest(Tenant, ExecutionId, Idempotency, Event);
+    CapabilityCallJournal? TimeoutResult = null,
+    ApprovalExpiry? Expiry = null) : CommitRequest(Tenant, ExecutionId, Idempotency, Event);
 
 public sealed record ExecutionEnding(ExecutionPhase Phase, PendingEvent Event);
+
+public sealed record ApprovalExpiry(string ApprovalId, IdempotencyRecord Refusal, PendingEvent Event);
 
 public sealed record ApplyTransitionCommit(
     TenantId Tenant,

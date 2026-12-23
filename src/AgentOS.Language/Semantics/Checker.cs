@@ -359,13 +359,21 @@ public sealed class Checker
         foreach (var rule in rules)
         {
             var words = rule.Action.Split(' ', StringSplitOptions.RemoveEmptyEntries);
+            if (rule.Verdict == AutonomyVerdict.RequireApproval)
+            {
+                if (!TryReadApprovalRule(rule.Action, out var action, out _, out _))
+                    _diagnostics.ReportError("AOL3033", $"The rule 'require approval {rule.Action}' of {owner} needs an action and, if specified, a positive deadline such as 'within 30m'", rule.Span);
+                else if (words is ["ask", ..] && action != "ask")
+                    _diagnostics.ReportError("AOL3032", $"The rule 'require approval {rule.Action}' of {owner} has an unsupported ask qualifier", rule.Span);
+                continue;
+            }
+
             if (words.Length == 0 || words[0] != "ask")
                 continue;
 
             var spoken = rule.Verdict switch
             {
                 AutonomyVerdict.Deny => "deny",
-                AutonomyVerdict.RequireApproval => "require approval",
                 _ => "allow",
             };
             if (words is ["ask"] && rule.Verdict != AutonomyVerdict.Allow)
@@ -391,14 +399,55 @@ public sealed class Checker
         if (words is not ["ask", "by", "role", _, "within", _, ..] || words.Length is not (6 or 7))
             return false;
 
-        // The lexer keeps the original text of "30m", but separates some units ("30 h") into two tokens.
-        var amountText = words[5].AsSpan();
-        var unitAt = amountText.IndexOfAnyExceptInRange('0', '9');
-        if (words.Length == 6 && unitAt <= 0)
+        if (!TryReadRuleDuration(words.AsSpan(5), out var duration))
+            return false;
+        role = words[3];
+        timeout = duration;
+        return true;
+    }
+
+    /// <summary>Separates optional approval role and deadline from the action's own qualifiers.</summary>
+    public static bool TryReadApprovalRule(string source, out string action, out string? role, out TimeSpan? timeout)
+    {
+        var words = source.Split(' ', StringSplitOptions.RemoveEmptyEntries);
+        role = null;
+        timeout = null;
+        var end = words.Length;
+        var within = Array.IndexOf(words, "within");
+        if (within >= 0)
+        {
+            end = within;
+            if (!TryReadRuleDuration(words.AsSpan(within + 1), out var duration))
+            {
+                action = "";
+                return false;
+            }
+            timeout = duration;
+        }
+
+        if (end >= 4 && words[end - 3] == "by" && words[end - 2] == "role")
+        {
+            role = words[end - 1];
+            end -= 3;
+        }
+        action = string.Join(' ', words, 0, end);
+        return end > 0;
+    }
+
+    private static bool TryReadRuleDuration(ReadOnlySpan<string> words, out TimeSpan duration)
+    {
+        duration = default;
+        if (words.Length is not (1 or 2))
             return false;
 
-        var unit = words.Length == 7 ? words[6].AsSpan() : amountText[unitAt..];
-        if (words.Length == 6)
+        // The lexer keeps the original text of "30m", but separates some units ("30 h") into two tokens.
+        var amountText = words[0].AsSpan();
+        var unitAt = amountText.IndexOfAnyExceptInRange('0', '9');
+        if (words.Length == 1 && unitAt <= 0)
+            return false;
+
+        var unit = words.Length == 2 ? words[1].AsSpan() : amountText[unitAt..];
+        if (words.Length == 1)
             amountText = amountText[..unitAt];
         if (!long.TryParse(amountText, NumberStyles.None, CultureInfo.InvariantCulture, out var amount) || amount <= 0)
             return false;
@@ -415,8 +464,7 @@ public sealed class Checker
         if (ticksPerUnit == 0 || amount > long.MaxValue / ticksPerUnit)
             return false;
 
-        role = words[3];
-        timeout = TimeSpan.FromTicks(amount * ticksPerUnit);
+        duration = TimeSpan.FromTicks(amount * ticksPerUnit);
         return true;
     }
 
@@ -429,6 +477,9 @@ public sealed class Checker
 
     private void CheckApplication(ApplicationDecl app)
     {
+        foreach (var policy in app.Policies)
+            CheckAskRules($"policy '{policy.Name}'", policy.Rules.Where(rule => rule.Verdict == AutonomyVerdict.RequireApproval).ToArray());
+
         foreach (var r in app.Requires)
             if (r.Type is not null) Binder.Resolve(r.Type);
 

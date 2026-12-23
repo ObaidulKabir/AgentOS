@@ -10,7 +10,8 @@ namespace AgentOS.Runtime.Services;
 /// host that was down fires what came due meanwhile. Every host fires a timer under the same key, so it has one effect however
 /// many hosts fire it, or how often.
 /// </summary>
-public sealed class TimerService(AdmissionPipeline pipeline, ITimerStore timers, TenantId tenant, string applicationName, Principal issuer)
+public sealed class TimerService(
+    AdmissionPipeline pipeline, ITimerStore timers, TenantId tenant, string applicationName, Principal issuer, PackageRef? package = null)
 {
     public const int BatchSize = 100;
 
@@ -32,6 +33,12 @@ public sealed class TimerService(AdmissionPipeline pipeline, ITimerStore timers,
             var started = (await pipeline.ExecutionEventsAsync(due.ExecutionId, cancellationToken: cancellationToken).ConfigureAwait(false))[0];
             var result = await _sender.SendAsync(Fire(tenant, issuer, due.ExecutionId, started.CorrelationId, due.Timer.Name, state.Revision), cancellationToken).ConfigureAwait(false);
             fired += result is { Accepted: true, Duplicate: false } ? 1 : 0;
+        }
+
+        if (timers is IApprovalRecoveryStore approvals)
+        {
+            foreach (var pending in await approvals.PendingApprovalResolutionsAsync(tenant, applicationName, package, BatchSize, cancellationToken).ConfigureAwait(false))
+                await pipeline.RecoverApprovalResolutionAsync(tenant, pending, cancellationToken).ConfigureAwait(false);
         }
 
         return fired;

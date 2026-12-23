@@ -96,6 +96,9 @@
     <EmbeddedResource Include="..\..\db\migrations\0029_question_deadlines.sql">
       <LogicalName>AgentOS.Persistence.0029_question_deadlines.sql</LogicalName>
     </EmbeddedResource>
+    <EmbeddedResource Include="..\..\db\migrations\0030_parked_approvals.sql">
+      <LogicalName>AgentOS.Persistence.0030_parked_approvals.sql</LogicalName>
+    </EmbeddedResource>
   </ItemGroup>
 
 </Project>

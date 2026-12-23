@@ -194,6 +194,14 @@ public sealed record ApprovalRequest(
     DateTimeOffset? Deadline = null)
 {
     public bool IsPending => Status == ApprovalStatus.Pending;
+
+    public const string DeadlinePrefix = "approval-expiry:";
+
+    public string DeadlineTimerName => DeadlinePrefix + Id;
+
+    public const string ResolutionKeyPrefix = "approval-result:";
+
+    public string ResolutionKey => ResolutionKeyPrefix + Command.ExecutionId.Value + ":" + Id;
 }
 
 /// <summary>SHA-256 of a parked command's identity and payload, so an approval covers only that exact command (ADR-0056, decision 4).</summary>

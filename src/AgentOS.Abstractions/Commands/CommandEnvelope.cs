@@ -290,7 +290,10 @@ public static class TimerPurposes
     /// <summary>Firing supplies a timeout result to the waiting tool. Only asking a question sets this timer.</summary>
     public const string QuestionExpiry = "question-expiry";
 
-    public static bool IsKnown(string? purpose) => purpose is Deadline or Wake or QuestionExpiry;
+    /// <summary>Firing refuses the parked command. Only parking an approval sets this timer.</summary>
+    public const string ApprovalExpiry = "approval-expiry";
+
+    public static bool IsKnown(string? purpose) => purpose is Deadline or Wake or QuestionExpiry or ApprovalExpiry;
 }
 
 /// <summary>Sets a durable timer on a running execution (ADR-0014 rule 6). A name is used once per execution.</summary>
