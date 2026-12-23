@@ -87,20 +87,13 @@ public sealed record ExecutionOutcome(Execution Execution, ExecutionEvent? EndEv
     public bool Succeeded => Execution.Succeeded;
 }
 
-/// <summary>A question an agent asked a person during an execution (ADR-0056, decisions 13 and 14).</summary>
-public sealed record ExecutionQuestion(
-    string Id,
-    string WorkItemName,
-    string Asker,
-    string Text,
-    IReadOnlyList<string> Choices,
-    string Role,
-    bool Answered,
-    string? Answer = null,
-    string? Answerer = null);
+/// <summary>One live part of a model's answer as it is written (ADR-0057, decision 7). Preview only, never journaled.</summary>
+public sealed record ModelOutputPart(string WorkItemName, string CallKey, int Attempt, int Offset, string Text);
 
-/// <summary>The questions of an execution visible to the calling principal.</summary>
-public sealed record QuestionList(string ExecutionId, long Revision, IReadOnlyList<ExecutionQuestion> Questions);
+/// <summary>A streamed attempt broke before finishing; drop any text received for that attempt (ADR-0057, decision 6).</summary>
+public sealed record ModelOutputReset(string WorkItemName, string CallKey, int Attempt);
 
-/// <summary>An admitted answer to a question. <see cref="Duplicate"/> means an earlier request with the same key already answered it.</summary>
-public sealed record AnswerQuestionResult(Execution Execution, bool Duplicate, string DecidingStage, string Rule, IReadOnlyList<AdmissionStageResult> Trace);
+/// <summary>Callbacks for live model output when opting in with <c>?output=true</c> (ADR-0057, decision 7).</summary>
+public sealed record OutputHandlers(
+    Func<ModelOutputPart, CancellationToken, ValueTask>? OnPart = null,
+    Func<ModelOutputReset, CancellationToken, ValueTask>? OnReset = null);

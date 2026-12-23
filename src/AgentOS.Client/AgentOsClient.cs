@@ -132,11 +132,12 @@ public sealed class AgentOsClient
     /// <exception cref="AgentOsApiException">The execution was not found, or may not be read.</exception>
     /// <exception cref="AgentOsConnectionException">The connection kept failing.</exception>
     public async Task<ExecutionOutcome> AwaitAsync(
-        string executionId, Func<ExecutionEvent, CancellationToken, ValueTask>? onEvent = null, long after = 0, CancellationToken cancellationToken = default)
+        string executionId, Func<ExecutionEvent, CancellationToken, ValueTask>? onEvent = null, long after = 0, CancellationToken cancellationToken = default,
+        OutputHandlers? output = null)
     {
         ExecutionEvent? end = null;
         var last = after;
-        await foreach (var item in FollowAsync(executionId, after, cancellationToken).ConfigureAwait(false))
+        await foreach (var item in FollowAsync(executionId, after, cancellationToken, output).ConfigureAwait(false))
         {
             if (onEvent is not null)
             {
@@ -165,12 +166,14 @@ public sealed class AgentOsClient
 
     /// <summary>
     /// The execution's events in order, from after <paramref name="after"/> until the event that ends it. A dropped
-    /// connection is opened again from the last event received, so none is missed or repeated.
+    /// connection is opened again from the last event received, so none is missed or repeated. When <paramref name="output"/>
+    /// is supplied, the stream opts in with <c>?output=true</c> and raises live model output parts and resets apart from events
+    /// (ADR-0057, decision 7).
     /// </summary>
     /// <exception cref="AgentOsApiException">The execution was not found, or may not be read.</exception>
     /// <exception cref="AgentOsConnectionException">The connection kept failing.</exception>
     public async IAsyncEnumerable<ExecutionEvent> FollowAsync(
-        string executionId, long after = 0, [EnumeratorCancellation] CancellationToken cancellationToken = default)
+        string executionId, long after = 0, [EnumeratorCancellation] CancellationToken cancellationToken = default, OutputHandlers? output = null)
     {
         ArgumentOutOfRangeException.ThrowIfNegative(after);
         var last = after;
@@ -189,7 +192,7 @@ public sealed class AgentOsClient
                 }
 
                 opening = true;
-                stream = await OpenAsync(executionId, last, cancellationToken).ConfigureAwait(false);
+                stream = await OpenAsync(executionId, last, includeOutput: output is not null, cancellationToken).ConfigureAwait(false);
             }
             catch (Exception ex) when (Transient.IsTransient(ex, cancellationToken))
             {
@@ -207,10 +210,10 @@ public sealed class AgentOsClient
                 {
                     while (fault is null)
                     {
-                        ExecutionEvent? item = null;
+                        StreamItem? frame = null;
                         try
                         {
-                            item = await stream.NextAsync().ConfigureAwait(false);
+                            frame = await stream.NextItemAsync().ConfigureAwait(false);
                         }
                         catch (Exception ex) when (Transient.IsTransient(ex, cancellationToken))
                         {
@@ -224,11 +227,34 @@ public sealed class AgentOsClient
                             continue;
                         }
 
-                        if (item is null)
+                        if (frame is null)
                         {
                             break;
                         }
 
+                        if (frame.Part is { } part)
+                        {
+                            failures = 0;
+                            if (output?.OnPart is { } onPart)
+                            {
+                                await onPart(part, cancellationToken).ConfigureAwait(false);
+                            }
+
+                            continue;
+                        }
+
+                        if (frame.Reset is { } reset)
+                        {
+                            failures = 0;
+                            if (output?.OnReset is { } onReset)
+                            {
+                                await onReset(reset, cancellationToken).ConfigureAwait(false);
+                            }
+
+                            continue;
+                        }
+
+                        var item = frame.Event!;
                         if (item.Sequence <= last)
                         {
                             continue;
@@ -263,9 +289,9 @@ public sealed class AgentOsClient
         await Task.Delay(delay * (0.5 + (Random.Shared.NextDouble() / 2)), cancellationToken).ConfigureAwait(false);
     }
 
-    private async Task<EventStream> OpenAsync(string executionId, long last, CancellationToken cancellationToken)
+    private async Task<EventStream> OpenAsync(string executionId, long last, bool includeOutput, CancellationToken cancellationToken)
     {
-        var uri = ExecutionUri(executionId) + "/events/stream";
+        var uri = ExecutionUri(executionId) + "/events/stream" + (includeOutput ? "?output=true" : "");
         using var idle = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
         idle.CancelAfter(_options.IdleTimeout);
         var response = await SendAsync(

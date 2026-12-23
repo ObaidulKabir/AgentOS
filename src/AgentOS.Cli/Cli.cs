@@ -57,10 +57,8 @@ public static class Cli
                                          the execution after the process exits. A .aopkg is checked
                                          against its lock and run from its CSM; an altered package
                                          is refused before anything runs.
-          aos questions <execution> [--state open|answered|all] [--api <url>] [--token <token>] [--tenant <id>] [--principal <id>]
-                                             List open questions on an execution visible to the caller.
-          aos answer <execution> <question-id> <text> [--api <url>] [--token <token>] [--tenant <id>] [--principal <id>]
-                                             Answer an open question on an execution.
+          aos follow <execution> [--output] [--after <seq>] [--api <url>] [--token <token>] [--tenant <id>] [--principal <id>]
+                                             Follow an execution's event stream; --output prints model text as it arrives.
           aos --version                     Show the CLI version.
           aos --help                        Show this message.
 
@@ -96,8 +94,7 @@ public static class Cli
             "calibrate" => await CalibrateCommand.RunAsync(rest, stdout, stderr, cancellationToken).ConfigureAwait(false),
             "run" => await RunLocalAsync(rest, stdout, stderr, store, cancellationToken).ConfigureAwait(false),
             "offerings" => await PullOfferingsAsync(rest, stdout, stderr, cancellationToken).ConfigureAwait(false),
-            "questions" => await QuestionsCommand.RunListAsync(rest, stdout, stderr, cancellationToken: cancellationToken).ConfigureAwait(false),
-            "answer" => await QuestionsCommand.RunAnswerAsync(rest, stdout, stderr, cancellationToken: cancellationToken).ConfigureAwait(false),
+            "follow" => await FollowCommand.RunAsync(rest, stdout, stderr, cancellationToken: cancellationToken).ConfigureAwait(false),
             var other => Unknown(other, stderr),
         };
     }
