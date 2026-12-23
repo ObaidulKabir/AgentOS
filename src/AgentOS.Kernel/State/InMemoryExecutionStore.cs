@@ -324,6 +324,42 @@ public sealed class InMemoryExecutionStore : IExecutionStore, ITimerStore, IExte
                     _idempotency[idemKey] = recorded.Idempotency;
                     return new CommitOutcome(CommitOutcomeKind.Committed, recorded.Idempotency, followed);
 
+                case AskQuestionCommit asked:
+                    if (!_executions.TryGetValue(asked.ExecutionId, out var asking)
+                        || asking.Tenant != asked.Tenant
+                        || asking.Revision != asked.ExpectedRevision
+                        || asking.Phase != ExecutionPhase.Running
+                        || asking.QuestionNamed(asked.Question.Id) is not null
+                        || asking.QuestionOf(asked.Question.WorkItemName, asked.Question.CallKey) is not null)
+                    {
+                        return new CommitOutcome(CommitOutcomeKind.Conflict, null, null);
+                    }
+
+                    var withQuestion = asking with { Questions = (asking.Questions ?? []).Append(asked.Question).ToArray(), Revision = asking.Revision + 1 };
+                    AppendExecution(withQuestion, asked.Event, withQuestion.Revision);
+                    _executions[withQuestion.Id] = withQuestion;
+                    _idempotency[idemKey] = asked.Idempotency;
+                    return new CommitOutcome(CommitOutcomeKind.Committed, asked.Idempotency, withQuestion);
+
+                case AnswerQuestionCommit answerCommit:
+                    if (!_executions.TryGetValue(answerCommit.ExecutionId, out var questioned)
+                        || questioned.Tenant != answerCommit.Tenant
+                        || questioned.Revision != answerCommit.ExpectedRevision
+                        || questioned.Phase != ExecutionPhase.Running
+                        || questioned.QuestionNamed(answerCommit.QuestionId) is not { IsAnswered: false })
+                    {
+                        return new CommitOutcome(CommitOutcomeKind.Conflict, null, null);
+                    }
+
+                    var questions = questioned.Questions!
+                        .Select(question => question.Id == answerCommit.QuestionId ? question with { Answer = answerCommit.Answer, Answerer = answerCommit.Answerer } : question)
+                        .ToArray();
+                    var withAnswer = questioned with { Questions = questions, Revision = questioned.Revision + 1 };
+                    AppendExecution(withAnswer, answerCommit.Event, withAnswer.Revision);
+                    _executions[withAnswer.Id] = withAnswer;
+                    _idempotency[idemKey] = answerCommit.Idempotency;
+                    return new CommitOutcome(CommitOutcomeKind.Committed, answerCommit.Idempotency, withAnswer);
+
                 case AcceptDelegationCommit acceptCommit:
                     if (!_executions.TryGetValue(acceptCommit.ExecutionId, out var accepting)
                         || accepting.Tenant != acceptCommit.Tenant

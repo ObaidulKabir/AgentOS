@@ -2,7 +2,7 @@
 
 | Field | Value |
 |---|---|
-| Status | Proposed (2026-12-22). The owner agreed the design and the answers to its four questions on 2026-12-22; a person accepts it in DevWeave. Not built |
+| Status | Proposed (2026-12-22). The owner agreed the design and the answers to its four questions on 2026-12-22; a person accepts it in DevWeave. Questions to people: first slice built (2026-12-23, AOS-W-ASK-A-PERSON-TOOL). Approvals: not built |
 | Date | 2026-12-22 |
 | Affects | Runtime §4.1 stage 9 (approval routing) and open question Q9; Domain Model §11.4 (Approval), §13 (`RequestApproval`, `Decide`); AOL §4 autonomy and policy rules; ADR-0037 action vocabulary |
 | Builds on | [ADR-0004](0004-admission-of-all-state-changes.md) (every change is admitted), [ADR-0034](0034-human-review-resource-pools.md) (people are governed resources; never approve by default), [ADR-0039](0039-tool-gateway-and-capability-invocation.md) (tool rounds), [ADR-0046](0046-authenticating-api-callers.md) (callers, roles), [ADR-0050](0050-durable-timers.md) (durable timers) |
@@ -126,3 +126,14 @@ Questions (`AOS-REQ-ASK-A-PERSON`):
 Both:
 
 - **AC-10** Given pending requests, when a caller lists them through the API or `aos`, then the caller sees only the requests it may decide, and the event stream shows each request and decision.
+
+## First slice: asking a person (AOS-W-ASK-A-PERSON-TOOL)
+
+Built on 2026-12-23. It covers AC-1, AC-2, AC-4 and AC-5 of `AOS-REQ-ASK-A-PERSON` (AC-7 and AC-8 above), in the language, the kernel and the in-memory store.
+
+- **AOL.** `ask` resolves to `human.ask` in the ADR-0037 table. `allow ask by role <role>` installs an autonomy constraint that carries the role. The checker refuses an `allow ask` without `by role <role>`, naming the rule (AOL3032), and so does any other qualifier after `ask`. `deny ask` and `require approval ask` need no role. A deployment that is given an `allow ask` without a role anyway (from a lowered module) reports it and installs nothing.
+- **Commands.** `AskQuestion` (work item, call key, question, optional choices) is admitted under `human.ask`: only the agent working on the open step may ask, once per tool call. The role comes from the agent's rule, never from the payload, so a model cannot choose who answers. `AnswerQuestion` (question id, answer) is admitted under `human.answer`, which a deployment grants its declared callers. The issuer must be a person bound to the role in the access registry; a role held only through a group does not count yet, because a command's issuer carries no groups. An unknown question and a role not held are refused alike (`question-not-answerable`), so a caller without the role learns nothing. A second answer is refused (`question-answered`). Limits: 2,000 characters for a question, 10 choices of up to 200 characters, 16,000 for an answer.
+- **State and events.** A `Question` (id `question-<n>`, work item, call key, asker, text, choices, role, answer, answerer) is kept on the execution. `Question.Asked` names the question, the asker and the role. `Question.Answered` names the answerer and the answer's length, not its text, because the event stream is read more widely than the role (decision 14).
+- **Tool round.** The tool is offered when the agent's autonomy allows `human.ask`. A model that calls `ask_person` anyway is still sent through admission, so an agent without an ask rule is refused at the autonomy stage (`default-deny`) and the refusal is the tool's answer. While the question is open, the step returns waiting (`QuestionPending`), the execution stays running, and running it again asks nothing twice. Once answered, the runtime records the answer as the tool's result (`RecordToolAnswer`, which is refused with `question-open` before an answer exists). The model sees it inside an `<untrusted-data>` segment headed as a person's answer, with those tags removed from the answer, cut to 2,000 characters with the cut noted.
+
+Not in this slice: the deadline and "no answer" (AC-9), PostgreSQL storage (the PostgreSQL store refuses the new commits as unknown, so an application with an ask rule runs in memory only for now), a host that resumes a waiting step when the answer arrives, and the API, SDK and `aos` answer commands (AC-10).

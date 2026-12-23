@@ -522,6 +522,8 @@ agent Researcher {
 }
 ```
 
+An agent may ask a person a question while it works. Write `allow ask by role <role>`, where the role is one the application declares with `requires role` and the access registry binds to people. The agent is then offered a built-in tool, `ask_person`, with a `question` and optional `choices`. Its tool round waits until a person holding the role answers, and the answer comes back to the model as the tool's result, marked as a person's answer and as data, not instructions. Only the first answer counts. An `allow ask` that does not name a role is a compile error (AOL3032), because no one could answer. `deny ask` and `require approval ask` need no role. Without an `ask` rule, the agent may not ask. Questions are kept by the in-memory store only for now, have no deadline yet, and are answered with the `AnswerQuestion` command; the API, SDK and `aos` commands for answering come later ([ADR-0056](../architecture/decisions/0056-approvals-and-questions-to-people.md)).
+
 `agent Senior extends Researcher` names a base agent. The child's effective autonomy is the more restrictive of the two. `extends` does not copy `provides`.
 
 ## Traits

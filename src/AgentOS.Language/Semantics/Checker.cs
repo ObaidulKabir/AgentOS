@@ -37,7 +37,7 @@ public sealed class Checker
                 case AgentDecl a: CheckAgent(a); break;
                 case ContractDecl c: CheckContract(c); break;
                 case EvaluatorDecl e: CheckEvaluator(e); break;
-                case TraitDecl: break; // structural only; nothing further to resolve
+                case TraitDecl t: CheckAskRules($"trait '{t.Name}'", t.Autonomy); break;
                 case UnionDecl u: CheckUnion(u); break;
                 case TestDecl t: CheckTestDecl(t); break;
                 case ApplicationDecl a: CheckApplication(a); break;
@@ -312,6 +312,10 @@ public sealed class Checker
                     "(cross-module capability resolution is not implemented yet)", agent.Span);
         }
 
+        CheckAskRules($"agent '{agent.Name}'", agent.Autonomy);
+        foreach (var profile in agent.Profiles)
+            CheckAskRules($"profile '{profile.Name}' of agent '{agent.Name}'", profile.Autonomy);
+
         var seenProfiles = new HashSet<string>();
         foreach (var profile in agent.Profiles)
             if (!seenProfiles.Add(profile.Name))
@@ -343,6 +347,33 @@ public sealed class Checker
                 _diagnostics.ReportError("AOL3027",
                     $"Profile '{profile.Name}' on agent '{agent.Name}' would widen action '{key}' from '{baseRule.Verdict}' to '{wideningRule.Verdict}' (ADR-0005: profiles never widen autonomy)",
                     wideningRule.Span);
+    }
+
+    /// <summary>
+    /// An agent asks a person only when its rule names who may answer: <c>allow ask by role &lt;role&gt;</c> (ADR-0056, decision 8 and
+    /// question 4). An allow without a role would ask no one, so it is refused. Deny and require approval need no role.
+    /// </summary>
+    private void CheckAskRules(string owner, IReadOnlyList<AutonomyRule> rules)
+    {
+        foreach (var rule in rules)
+        {
+            var words = rule.Action.Split(' ', StringSplitOptions.RemoveEmptyEntries);
+            if (words.Length == 0 || words[0] != "ask")
+                continue;
+
+            var spoken = rule.Verdict switch
+            {
+                AutonomyVerdict.Deny => "deny",
+                AutonomyVerdict.RequireApproval => "require approval",
+                _ => "allow",
+            };
+            if (words is ["ask"] && rule.Verdict != AutonomyVerdict.Allow)
+                continue;
+
+            if (words is not ["ask", "by", "role", _])
+                _diagnostics.ReportError("AOL3032",
+                    $"The rule '{spoken} {rule.Action}' of {owner} must name who answers, written '{spoken} ask by role <role>'", rule.Span);
+        }
     }
 
     private static readonly HashSet<string> KnownEventFamilies =

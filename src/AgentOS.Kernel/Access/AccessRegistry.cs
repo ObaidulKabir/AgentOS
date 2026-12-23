@@ -225,6 +225,13 @@ public sealed class AccessRegistry : IDisposable, IAsyncDisposable
         Records.Grants.Where(grant => grant.Tenant == tenant && grant.Principal == principal);
 
     /// <summary>The roles an application's role bindings cover in a tenant.</summary>
+    /// <summary>
+    /// Whether the principal is named in the binding of <paramref name="role"/> on <paramref name="application"/>. A command's issuer
+    /// carries no groups, so a role held only through a group does not count here.
+    /// </summary>
+    public bool HoldsRole(TenantId tenant, string application, string role, PrincipalId principal) =>
+        Records.Roles.Any(binding => binding.Tenant == tenant && binding.Application == application && binding.Role == role && binding.Principals.Contains(principal));
+
     public IReadOnlySet<string> BoundRoles(TenantId tenant, string application) =>
         Records.Roles.Where(role => role.Tenant == tenant && role.Application == application).Select(role => role.Role).ToHashSet(StringComparer.Ordinal);
 

@@ -129,9 +129,10 @@ public static class ResourcePattern
 /// </summary>
 /// <summary>
 /// One autonomy rule for an agent. <see cref="Limit"/> is a bound the rule carries, such as the depth in
-/// <c>allow split depth &lt;= 1</c> (ADR-0043); a rule without one means what it always meant.
+/// <c>allow split depth &lt;= 1</c> (ADR-0043); a rule without one means what it always meant. <see cref="Role"/> is the role an
+/// <c>allow ask by role</c> rule names: who may answer the agent's questions (ADR-0056, decision 8).
 /// </summary>
-public sealed record AutonomyConstraint(PrincipalId Agent, string ActionKey, AutonomyVerdict Verdict, int? Limit = null);
+public sealed record AutonomyConstraint(PrincipalId Agent, string ActionKey, AutonomyVerdict Verdict, int? Limit = null, string? Role = null);
 
 /// <summary>How large splits may grow (ADR-0043 decision 10). Catalog values, so a deployment can change them.</summary>
 public sealed record SplitLimits(int MaxItemsPerSplit = 10, int MaxItemsPerExecution = 50)
@@ -144,7 +145,10 @@ public static class BuiltInTools
 {
     public const string Split = "split";
 
-    public static bool AnswersByRecord(string tool) => tool == Split;
+    /// <summary>Asks a person a question; its effect is an admitted <c>AskQuestion</c> (ADR-0056, decision 8).</summary>
+    public const string AskPerson = "ask_person";
+
+    public static bool AnswersByRecord(string tool) => tool is Split or AskPerson;
 }
 
 /// <summary>
@@ -230,6 +234,11 @@ public static class AdmissionActions
     public const string QualityVerdict = "quality.verdict";
     /// <summary>The bare action for posting an interaction: a grant to post at all (ADR-0042).</summary>
     public const string Message = "coordination.message";
+
+    /// <summary>An agent asking a person a question (ADR-0056, decision 8). AOL writes it <c>allow ask by role &lt;role&gt;</c>.</summary>
+    public const string Ask = "human.ask";
+    /// <summary>A person answering an agent's question (ADR-0056, decision 10).</summary>
+    public const string Answer = "human.answer";
 
     /// <summary>The autonomy action for messaging one recipient. Autonomy is checked per recipient (ADR-0042).</summary>
     public static string MessageTo(string recipient) => Message + ":" + recipient;
@@ -366,6 +375,20 @@ public sealed class AdmissionCatalog
             .Where(rule => rule.Agent == agent && rule.ActionKey == actionKey && rule.Verdict == AutonomyVerdict.Allow && rule.Limit is not null)
             .Select(rule => rule.Limit)
             .Min();
+
+    /// <summary>
+    /// The role that may answer an agent's questions: the one its <c>allow ask by role</c> rule names, or null when it may not ask
+    /// (ADR-0056, decision 8). When rules name more than one role, the first in ordinal order is used, so the choice never varies.
+    /// </summary>
+    public string? AskRoleFor(PrincipalId agent) =>
+        AutonomyFor(agent, AdmissionActions.Ask) != AutonomyDecision.Allow
+            ? null
+            : _autonomy.Where(rule => rule.Agent == agent && rule.ActionKey == AdmissionActions.Ask && rule.Verdict == AutonomyVerdict.Allow && rule.Role is not null)
+                .Select(rule => rule.Role!).Order(StringComparer.Ordinal).FirstOrDefault();
+
+    /// <summary>Whether <paramref name="principal"/> is bound to <paramref name="role"/> of <paramref name="application"/> in the access registry (ADR-0046).</summary>
+    public bool HoldsRole(TenantId tenant, string application, string role, PrincipalId principal) =>
+        _access?.HoldsRole(tenant, application, role, principal) == true;
 
     /// <summary>A principal the deployment declared, or one registered in the tenant (ADR-0046).</summary>
     public bool IsKnown(TenantId tenant, PrincipalId principal) =>

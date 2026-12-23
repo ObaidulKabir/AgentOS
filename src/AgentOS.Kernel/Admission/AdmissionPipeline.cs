@@ -16,6 +16,12 @@ public sealed class AdmissionPipeline
     public const int MaxNameLength = 256;
     public const int MaxReasonLength = 1024;
     public const int MaxPayloadChars = 65_536;
+    /// <summary>The longest question an agent may ask, and the most choices it may offer, each at most <see cref="MaxChoiceChars"/> (ADR-0056).</summary>
+    public const int MaxQuestionChars = 2_000;
+    public const int MaxChoices = 10;
+    public const int MaxChoiceChars = 200;
+    /// <summary>The longest answer a person may give. The runtime shows the model a shorter cut of it (ADR-0056, decision 11).</summary>
+    public const int MaxAnswerChars = 16_000;
     public const int SupportedTypeVersion = 1;
 
     private readonly IExecutionStore _store;
@@ -146,6 +152,13 @@ public sealed class AdmissionPipeline
                     rule = "delegate-denied";
                 }
                 return await RejectAsync(epoch, command, AdmissionStage.Autonomy, rule, "autonomy", message, trace, appendToExecution: true, cancellationToken).ConfigureAwait(false);
+            }
+
+            // A question needs someone who may answer it: an allow without a role asks no one (ADR-0056, decision 8).
+            if (command.Payload is AskQuestionPayload && _catalog.AskRoleFor(command.Issuer.Id) is null)
+            {
+                return await RejectAsync(epoch, command, AdmissionStage.Autonomy, "ask-no-role", "autonomy",
+                    "The agent's ask rule names no role, so no one may answer.", trace, appendToExecution: true, cancellationToken).ConfigureAwait(false);
             }
 
             // A split is also bounded by the depth its agent's rule allows (ADR-0043 decision 3).
@@ -521,6 +534,23 @@ public sealed class AdmissionPipeline
                 })),
                 command.ExpectedRevision ?? throw new InvalidOperationException("State stage requires a revision."),
                 splitItems),
+            AskQuestionPayload asked => AskCommitFor(command, record, visible!, asked),
+            AnswerQuestionPayload answered => new AnswerQuestionCommit(
+                command.Tenant,
+                command.ExecutionId,
+                record,
+                // The answer is kept in state, not in the event: the stream is read more widely than the role (ADR-0056, decision 14).
+                EventFor(command, EventTypes.QuestionAnswered, JsonSerializer.Serialize(new
+                {
+                    questionId = answered.QuestionId,
+                    workItem = visible!.QuestionNamed(answered.QuestionId)!.WorkItemName,
+                    answerer = command.Issuer!.Id.Value,
+                    answerChars = answered.Answer.Length,
+                })),
+                command.ExpectedRevision ?? throw new InvalidOperationException("State stage requires a revision."),
+                answered.QuestionId,
+                answered.Answer,
+                command.Issuer!.Id.Value),
             RecordToolAnswerPayload answer => new InvokeCapabilityCommit(
                 command.Tenant,
                 command.ExecutionId,
@@ -930,6 +960,14 @@ public sealed class AdmissionPipeline
                     && CheckText(answered.Tool, "tool", "Tool", MaxNameLength, out problem)
                     && CheckText(answered.CallKey, "call-key", "Call key", MaxIdempotencyKeyLength, out problem)
                     && CheckText(answered.Body, "body", "Answer body", MaxPayloadChars, out problem);
+            case CommandTypes.AskQuestion when command.Payload is AskQuestionPayload asked:
+                return CheckText(asked.WorkItemName, "work-item-name", "Work item name", MaxNameLength, out problem)
+                    && CheckText(asked.CallKey, "call-key", "Call key", MaxIdempotencyKeyLength, out problem)
+                    && CheckText(asked.Question, "question", "Question", MaxQuestionChars, out problem)
+                    && TryCheckChoices(asked.Choices, out problem);
+            case CommandTypes.AnswerQuestion when command.Payload is AnswerQuestionPayload answer:
+                return CheckText(answer.QuestionId, "question-id", "Question id", MaxNameLength, out problem)
+                    && CheckText(answer.Answer, "answer", "Answer", MaxAnswerChars, out problem);
             case CommandTypes.RecordArtifactIntegrityFailure when command.Payload is RecordArtifactIntegrityFailurePayload integrity:
                 if (integrity.Version < 1)
                 {
@@ -1115,6 +1153,8 @@ public sealed class AdmissionPipeline
             case CommandTypes.DelegateExternal:
             case CommandTypes.RecordExternalDelegation:
             case CommandTypes.RecordToolAnswer:
+            case CommandTypes.AskQuestion:
+            case CommandTypes.AnswerQuestion:
                 problem = new CheckProblem("payload-type-mismatch", "Payload does not match the command type.");
                 return false;
             default:
@@ -1301,6 +1341,109 @@ public sealed class AdmissionPipeline
         if (visible.CapabilityCallOf(answer.WorkItemName, answer.CallKey) is not null)
         {
             problem = new CheckProblem("tool-answer-exists", "This tool call already has a recorded answer.");
+            return false;
+        }
+
+        // An asked question answers its tool call only once a person has answered it (ADR-0056, decision 10).
+        if (answer.Tool == BuiltInTools.AskPerson && visible.QuestionOf(answer.WorkItemName, answer.CallKey) is { IsAnswered: false })
+        {
+            problem = new CheckProblem("question-open", "The question this tool call asked has no answer yet.");
+            return false;
+        }
+
+        return true;
+    }
+
+    private static bool TryCheckChoices(IReadOnlyList<string>? choices, out CheckProblem problem)
+    {
+        problem = default;
+        if (choices is null)
+        {
+            return true;
+        }
+
+        if (choices.Count > MaxChoices)
+        {
+            problem = new CheckProblem("choices", $"A question offers at most {MaxChoices} choices.");
+            return false;
+        }
+
+        foreach (var choice in choices)
+        {
+            if (!CheckText(choice, "choices", "A choice", MaxChoiceChars, out problem))
+            {
+                return false;
+            }
+        }
+
+        if (choices.Distinct(StringComparer.Ordinal).Count() != choices.Count)
+        {
+            problem = new CheckProblem("choices", "A question's choices are all different.");
+            return false;
+        }
+
+        return true;
+    }
+
+    /// <summary>An agent asks only from the open step of a work item it is working on, once per tool call (ADR-0056, decision 9).</summary>
+    private static bool TryCheckAsk(CommandEnvelope command, ExecutionState? visible, AskQuestionPayload asked, out CheckProblem problem)
+    {
+        problem = default;
+        if (!TryCheckRunning(command, visible, out problem))
+        {
+            return false;
+        }
+
+        var step = visible!.Steps.FirstOrDefault(journal => journal.WorkItemName == asked.WorkItemName && journal.Outcome is null);
+        if (step is null)
+        {
+            problem = new CheckProblem("step-not-open", "A question is asked from an open step.");
+            return false;
+        }
+
+        if (step.Agent is null || step.Agent != command.Issuer!.Id.Value)
+        {
+            problem = new CheckProblem("ask-not-assignee", "Only the agent working on a work item may ask from it.");
+            return false;
+        }
+
+        if (visible.QuestionOf(asked.WorkItemName, asked.CallKey) is not null || visible.CapabilityCallOf(asked.WorkItemName, asked.CallKey) is not null)
+        {
+            problem = new CheckProblem("question-exists", "This tool call already asked its question or has an answer.");
+            return false;
+        }
+
+        return true;
+    }
+
+    /// <summary>
+    /// A person holding the question's role answers it once (ADR-0056, decision 10). A caller without the role learns nothing,
+    /// not even that the question exists, so an unknown question and a role not held are refused alike (ADR-0056, decision 14).
+    /// </summary>
+    private bool TryCheckAnswer(CommandEnvelope command, ExecutionState? visible, AnswerQuestionPayload answer, out CheckProblem problem)
+    {
+        problem = default;
+        if (command.Issuer!.Origin == CommandOrigin.Agent)
+        {
+            problem = new CheckProblem("question-answer-by-agent", "An agent never answers a question; a person does.");
+            return false;
+        }
+
+        if (!TryCheckRunning(command, visible, out problem))
+        {
+            return false;
+        }
+
+        if (visible!.QuestionNamed(answer.QuestionId) is not { } question
+            || !_catalog.HoldsRole(command.Tenant, visible.ApplicationName, question.Role, command.Issuer.Id))
+        {
+            problem = new CheckProblem("question-not-answerable", "There is no question with this id that the issuer may answer.");
+            return false;
+        }
+
+        if (question.IsAnswered)
+        {
+            problem = new CheckProblem("question-answered", "This question already has an answer; the first one stands.");
             return false;
         }
 
@@ -1890,6 +2033,16 @@ public sealed class AdmissionPipeline
             return TryCheckToolAnswer(command, visible, toolAnswer, out problem);
         }
 
+        if (command.Payload is AskQuestionPayload asked)
+        {
+            return TryCheckAsk(command, visible, asked, out problem);
+        }
+
+        if (command.Payload is AnswerQuestionPayload answered)
+        {
+            return TryCheckAnswer(command, visible, answered, out problem);
+        }
+
         if (command.Payload is RecordArtifactIntegrityFailurePayload integrity)
         {
             return TryCheckIntegrity(command, visible, integrity, out problem);
@@ -2071,6 +2224,32 @@ public sealed class AdmissionPipeline
         string message) =>
         new(command.Tenant, command.IdempotencyKey, accepted, stage, rule, rejectionCode, message, command.ExecutionId);
 
+    private AskQuestionCommit AskCommitFor(CommandEnvelope command, IdempotencyRecord record, ExecutionState visible, AskQuestionPayload asked)
+    {
+        var question = new Question(
+            "question-" + ((visible.Questions?.Count ?? 0) + 1).ToString(System.Globalization.CultureInfo.InvariantCulture),
+            asked.WorkItemName,
+            asked.CallKey,
+            command.Issuer!.Id.Value,
+            asked.Question,
+            asked.Choices ?? [],
+            _catalog.AskRoleFor(command.Issuer.Id) ?? throw new InvalidOperationException("Autonomy admits a question only with a role."));
+        return new AskQuestionCommit(
+            command.Tenant,
+            command.ExecutionId,
+            record,
+            EventFor(command, EventTypes.QuestionAsked, JsonSerializer.Serialize(new
+            {
+                questionId = question.Id,
+                workItem = question.WorkItemName,
+                callKey = question.CallKey,
+                asker = question.Asker,
+                role = question.Role,
+            })),
+            command.ExpectedRevision ?? throw new InvalidOperationException("State stage requires a revision."),
+            question);
+    }
+
     private RecordExternalDelegationCommit RecordExternalCommitFor(
         CommandEnvelope command, IdempotencyRecord record, ExecutionState visible, RecordExternalDelegationPayload recorded)
     {
@@ -2187,6 +2366,8 @@ public sealed class AdmissionPipeline
         CommandTypes.DelegateExternal => AdmissionActions.Delegate,
         CommandTypes.RecordExternalDelegation => AdmissionActions.RecordStep,
         CommandTypes.RecordToolAnswer => AdmissionActions.RecordStep,
+        CommandTypes.AskQuestion => AdmissionActions.Ask,
+        CommandTypes.AnswerQuestion => AdmissionActions.Answer,
         CommandTypes.SetTimer => AdmissionActions.SetTimer,
         CommandTypes.CancelTimer => AdmissionActions.SetTimer,
         CommandTypes.FireTimer => AdmissionActions.FireTimer,
