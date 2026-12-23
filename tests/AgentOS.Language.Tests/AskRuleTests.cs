@@ -31,6 +31,8 @@ public class AskRuleTests
 
     [Theory]
     [InlineData("allow ask by role developer")]
+    [InlineData("allow ask by role developer within 30m")]
+    [InlineData("allow ask by role developer within 2h")]
     [InlineData("deny ask")]
     [InlineData("require approval ask")]
     [InlineData("require approval ask by role lead")]
@@ -55,4 +57,14 @@ public class AskRuleTests
         var error = Assert.Single(Check("allow ask", where: "trait").Diagnostics, x => x.Code == "AOL3032");
         Assert.Contains("of trait 'Careful'", error.Message);
     }
+
+    [Theory]
+    [InlineData("0m")]
+    [InlineData("-5m")]
+    [InlineData("30w")]
+    [InlineData("1 2m")]
+    [InlineData("999999999d")]
+    public void AnInvalidQuestionDeadlineIsRefused(string duration) =>
+        Assert.Contains(Check("allow ask by role developer within " + duration).Diagnostics,
+            diagnostic => diagnostic.Code == "AOL3032" && diagnostic.Severity == DiagnosticSeverity.Error);
 }

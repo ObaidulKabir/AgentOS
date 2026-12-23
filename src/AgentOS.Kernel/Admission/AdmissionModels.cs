@@ -132,7 +132,8 @@ public static class ResourcePattern
 /// <c>allow split depth &lt;= 1</c> (ADR-0043); a rule without one means what it always meant. <see cref="Role"/> is the role an
 /// <c>allow ask by role</c> rule names: who may answer the agent's questions (ADR-0056, decision 8).
 /// </summary>
-public sealed record AutonomyConstraint(PrincipalId Agent, string ActionKey, AutonomyVerdict Verdict, int? Limit = null, string? Role = null);
+public sealed record AutonomyConstraint(
+    PrincipalId Agent, string ActionKey, AutonomyVerdict Verdict, int? Limit = null, string? Role = null, TimeSpan? AskTimeout = null);
 
 /// <summary>How large splits may grow (ADR-0043 decision 10). Catalog values, so a deployment can change them.</summary>
 public sealed record SplitLimits(int MaxItemsPerSplit = 10, int MaxItemsPerExecution = 50)
@@ -291,7 +292,8 @@ public sealed class AdmissionCatalog
         SplitLimits? splits = null,
         AccessRegistry? access = null,
         IEnumerable<TokenBudgetRule>? tokens = null,
-        IEnumerable<DeclaredExternalAgent>? externalAgents = null)
+        IEnumerable<DeclaredExternalAgent>? externalAgents = null,
+        TimeSpan? questionTimeout = null)
     {
         ArgumentNullException.ThrowIfNull(knownPrincipals);
         ArgumentNullException.ThrowIfNull(grants);
@@ -307,23 +309,28 @@ public sealed class AdmissionCatalog
         Splits = splits ?? SplitLimits.Default;
         _access = access;
         _externalAgents = (externalAgents ?? []).ToDictionary(agent => agent.Name, StringComparer.Ordinal);
+        QuestionTimeout = questionTimeout ?? TimeSpan.FromHours(1);
+        ArgumentOutOfRangeException.ThrowIfLessThan(QuestionTimeout, TimeSpan.FromMilliseconds(1), nameof(questionTimeout));
     }
 
     /// <summary>This catalog, with callers registered in <paramref name="access"/> known and granted as it says (ADR-0046).</summary>
     public AdmissionCatalog WithAccess(AccessRegistry access) =>
         new(_known, _grants, _autonomy, _policies, _modelCalls, _money, _warnAt, _profiles, Splits, access ?? throw new ArgumentNullException(nameof(access)), _tokens,
-            _externalAgents.Values);
+            _externalAgents.Values, QuestionTimeout);
 
     /// <summary>This catalog, with the external agents the deployment's agents file names (ADR-0055).</summary>
     public AdmissionCatalog WithExternalAgents(IEnumerable<DeclaredExternalAgent> agents) =>
         new(_known, _grants, _autonomy, _policies, _modelCalls, _money, _warnAt, _profiles, Splits, _access, _tokens,
-            agents ?? throw new ArgumentNullException(nameof(agents)));
+            agents ?? throw new ArgumentNullException(nameof(agents)), QuestionTimeout);
 
     /// <summary>The declared external agent with this name, or null when the deployment names none (ADR-0055).</summary>
     public DeclaredExternalAgent? ExternalAgent(string name) => _externalAgents.GetValueOrDefault(name);
 
     /// <summary>How large splits may grow in this deployment (ADR-0043).</summary>
     public SplitLimits Splits { get; }
+
+    /// <summary>The deployment's question deadline when its ask rule does not specify one (ADR-0056).</summary>
+    public TimeSpan QuestionTimeout { get; }
 
     /// <summary>
     /// The deepest level an agent's splits may reach (ADR-0043 decision 4): 0 unless its autonomy allows <c>work.split</c>.
@@ -385,6 +392,11 @@ public sealed class AdmissionCatalog
             ? null
             : _autonomy.Where(rule => rule.Agent == agent && rule.ActionKey == AdmissionActions.Ask && rule.Verdict == AutonomyVerdict.Allow && rule.Role is not null)
                 .Select(rule => rule.Role!).Order(StringComparer.Ordinal).FirstOrDefault();
+
+    /// <summary>For the selected role, the shortest matching question deadline wins.</summary>
+    public TimeSpan AskTimeoutFor(PrincipalId agent, string role) =>
+        _autonomy.Where(rule => rule.Agent == agent && rule.ActionKey == AdmissionActions.Ask && rule.Verdict == AutonomyVerdict.Allow && rule.Role == role)
+            .Select(rule => rule.AskTimeout ?? QuestionTimeout).DefaultIfEmpty(QuestionTimeout).Min();
 
     /// <summary>Whether <paramref name="principal"/> is bound to <paramref name="role"/> of <paramref name="application"/> in the access registry (ADR-0046).</summary>
     public bool HoldsRole(TenantId tenant, string application, string role, PrincipalId principal) =>

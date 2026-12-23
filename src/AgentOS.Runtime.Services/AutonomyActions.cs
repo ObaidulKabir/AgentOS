@@ -1,5 +1,6 @@
 using System.Globalization;
 using AgentOS.Kernel.Admission;
+using AgentOS.Language.Semantics;
 
 namespace AgentOS.Runtime.Services;
 
@@ -26,7 +27,8 @@ public enum VerbEnforcement
 /// <param name="Limit">Why a rule is not enforced, when it is not.</param>
 /// <param name="Bound">A numeric bound the rule carries, such as the depth of <c>split depth &lt;= 1</c> (ADR-0043).</param>
 /// <param name="Role">The role an <c>ask by role &lt;role&gt;</c> rule names: who may answer (ADR-0056).</param>
-public sealed record AutonomyAction(string Verb, string? Key, VerbEnforcement Enforcement, string? Limit = null, int? Bound = null, string? Role = null);
+public sealed record AutonomyAction(
+    string Verb, string? Key, VerbEnforcement Enforcement, string? Limit = null, int? Bound = null, string? Role = null, TimeSpan? AskTimeout = null);
 
 /// <summary>
 /// The ADR-0037 table: the admission action key each AOL autonomy and policy verb is checked
@@ -99,9 +101,9 @@ public static class AutonomyActions
         // An ask rule reads 'ask by role <role>' (ADR-0056, decision 8); the role is who may answer. A bare 'ask' names none.
         if (verb == "ask" && words.Length > 1)
         {
-            return words is [_, "by", "role", var role]
-                ? new AutonomyAction(verb, AdmissionActions.Ask, VerbEnforcement.Admission, Role: role)
-                : new AutonomyAction(verb, AdmissionActions.Ask, VerbEnforcement.NotYet, "an ask rule reads 'ask by role <role>'");
+            return Checker.TryReadAskRule(words, out var role, out var timeout)
+                ? new AutonomyAction(verb, AdmissionActions.Ask, VerbEnforcement.Admission, Role: role, AskTimeout: timeout)
+                : new AutonomyAction(verb, AdmissionActions.Ask, VerbEnforcement.NotYet, "an ask rule reads 'ask by role <role>' with an optional positive 'within 30m'");
         }
 
         if (verb == "call" && words.Length > 1)

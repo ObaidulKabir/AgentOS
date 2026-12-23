@@ -160,6 +160,10 @@ public sealed record Question(
     string? Answer = null, string? Answerer = null)
 {
     public bool IsAnswered => Answer is not null;
+
+    public const string DeadlinePrefix = "question-expiry:";
+
+    public string DeadlineTimerName => DeadlinePrefix + Id;
 }
 
 public enum TimerStatus

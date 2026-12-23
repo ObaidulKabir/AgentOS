@@ -262,13 +262,18 @@ public class PostgresExecutionStoreTests : IAsyncLifetime
             (await reopened.ExecutionEventsAsync(execution)).Select(e => e.Type).ToArray());
     }
 
-    [Fact]
-    public async Task AQuestionSurvivesReopeningAndItsFirstAnswerResumesTheJournaledTurn()
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task AQuestionSurvivesReopeningAndItsOutcomeResumesTheJournaledTurn(bool expires)
     {
         var execution = new ExecutionId("exec-question");
         var correlation = new CorrelationId("corr-question");
         var human = new Principal(new PrincipalId("reviewer"), CommandOrigin.Human);
-        var compiled = Deployment.Compile("""
+        var intruder = new Principal(new PrincipalId("another-person"), CommandOrigin.Human);
+        var now = new DateTimeOffset(2026, 12, 23, 12, 0, 0, TimeSpan.Zero);
+        var dueAt = now.AddMinutes(expires ? 30 : 60);
+        var compiled = Deployment.Compile($$"""
             module demo.summarize
             capability Summarize(text: Text) -> Text { effects none }
             agent Summarizer {
@@ -277,7 +282,7 @@ public class PostgresExecutionStoreTests : IAsyncLifetime
               autonomy {
                 allow call
                 allow publish
-                allow ask by role editor
+                allow ask by role editor{{(expires ? " within 30m" : "")}}
               }
             }
             application SummarizeOnce {
@@ -287,15 +292,15 @@ public class PostgresExecutionStoreTests : IAsyncLifetime
                 work summarize = Summarize(text) by Summarizer
               }
             }
-            """, Acme, Operator, callers: [human.Id]);
+            """, Acme, Operator, callers: [human.Id, intruder.Id]);
         Assert.True(compiled.Error is null, compiled.Error + ": " + string.Join("; ", compiled.Diagnostics.Diagnostics));
         var deployment = compiled.Deployment!;
         await using var accessStore = await PostgresAccessStore.OpenAsync(ConnectionString);
         var registry = await AccessRegistry.OpenAsync(accessStore);
         await registry.ApplyAsync(new AccessRecords(
             [new AccessTenant(Acme, ["corp"])],
-            [new AccessPrincipal(Acme, human.Id, PrincipalKind.Human)], [],
-            [new RoleBinding(Acme, "SummarizeOnce", "editor", [human.Id], [])]), DateTimeOffset.UtcNow);
+            [new AccessPrincipal(Acme, human.Id, PrincipalKind.Human), new AccessPrincipal(Acme, intruder.Id, PrincipalKind.Human)], [],
+            [new RoleBinding(Acme, "SummarizeOnce", "editor", [human.Id], [])]), now);
 
         var plan = deployment.PlanWith("pinned-1");
         var firstGateway = new ScriptedTurnGateway(new Dictionary<string, IEnumerable<TurnResponse>>
@@ -306,16 +311,18 @@ public class PostgresExecutionStoreTests : IAsyncLifetime
         string questionId;
         using (var store = await PostgresExecutionStore.OpenAsync(ConnectionString))
         {
-            var before = new AdmissionPipeline(store, deployment.Catalog.WithAccess(registry));
+            var before = new AdmissionPipeline(store, deployment.Catalog.WithAccess(registry), new FixedClock(now));
             var pending = await new LocalWorkRunner(before, firstGateway).RunPlanAsync(Acme, Operator, execution, correlation, plan, "hello");
             Assert.True(pending.QuestionPending, pending.Failure);
             questionId = Assert.Single((await store.FindExecutionAsync(execution))!.Questions!).Id;
             Assert.Single(firstGateway.Requests);
+            Assert.Empty(await store.PendingQuestionResumesAsync(Acme, deployment.ApplicationName, null, null, 10));
         }
 
         using (var store = await PostgresExecutionStore.OpenAsync(ConnectionString))
         {
-            var after = new AdmissionPipeline(store, deployment.Catalog.WithAccess(await AccessRegistry.OpenAsync(accessStore)));
+            var catalog = deployment.Catalog.WithAccess(await AccessRegistry.OpenAsync(accessStore));
+            var after = new AdmissionPipeline(store, catalog, new FixedClock(expires ? dueAt : now));
             var state = (await after.FindExecutionAsync(execution))!;
             var question = Assert.Single(state.Questions!);
             Assert.Equal(questionId, question.Id);
@@ -323,46 +330,88 @@ public class PostgresExecutionStoreTests : IAsyncLifetime
             Assert.Equal(["formal", "casual"], question.Choices);
             Assert.Equal("editor", question.Role);
             Assert.False(question.IsAnswered);
+            Assert.Equal(new DurableTimer(question.DeadlineTimerName, TimerPurposes.QuestionExpiry, dueAt), Assert.Single(state.Timers!));
+            var early = new TimerService(new AdmissionPipeline(store, catalog, new FixedClock(dueAt.AddMilliseconds(-1))),
+                store, Acme, deployment.ApplicationName, Operator);
+            Assert.Equal(0, await early.FireDueAsync());
 
             var command = new CommandEnvelope(new CommandId("answer-first"), "answer-first", CommandTypes.AnswerQuestion, 1,
                 new SubjectRef(SubjectKinds.Execution, execution.Value), state.Revision, human, Acme, execution, correlation, null,
                 new AnswerQuestionPayload(questionId, "formal please"));
+            var refused = await after.SubmitAsync(command with
+            {
+                Id = new CommandId("answer-by-intruder"),
+                IdempotencyKey = "answer-by-intruder",
+                Issuer = intruder,
+            });
+            Assert.False(refused.Accepted);
+            command = command with { ExpectedRevision = (await after.FindExecutionAsync(execution))!.Revision };
+
+            var timer = new TimerService(new AdmissionPipeline(store, catalog, new FixedClock(dueAt)), store, Acme, deployment.ApplicationName, Operator);
             var answer = await after.SubmitAsync(command);
-            Assert.True(answer.Accepted, answer.Message);
-            Assert.True((await after.SubmitAsync(command)).Accepted);
-            var answered = (await after.FindExecutionAsync(execution))!;
+            if (expires)
+            {
+                Assert.False(answer.Accepted);
+                Assert.Equal("question-expired", answer.Rule);
+                Assert.Equal(1, await timer.FireDueAsync());
+                Assert.Equal(0, await timer.FireDueAsync());
+            }
+            else
+            {
+                Assert.True(answer.Accepted, answer.Message);
+                Assert.True((await after.SubmitAsync(command)).Accepted);
+                Assert.Equal(0, await timer.FireDueAsync());
+            }
+
+            var resolved = (await after.FindExecutionAsync(execution))!;
             var second = await after.SubmitAsync(command with
             {
-                Id = new CommandId("answer-second"),
-                IdempotencyKey = "answer-second",
-                ExpectedRevision = answered.Revision,
+                Id = new CommandId("answer-second"), IdempotencyKey = "answer-second", ExpectedRevision = resolved.Revision,
                 Payload = new AnswerQuestionPayload(questionId, "casual instead"),
             });
             Assert.False(second.Accepted);
-            Assert.Equal("question-answered", second.Rule);
+            Assert.Equal(expires ? "question-expired" : "question-answered", second.Rule);
         }
 
         using var reopened = await PostgresExecutionStore.OpenAsync(ConnectionString);
-        var reloaded = (await reopened.FindExecutionAsync(execution))!.QuestionNamed(questionId)!;
-        Assert.Equal("formal please", reloaded.Answer);
-        Assert.Equal(human.Id.Value, reloaded.Answerer);
+        var recovered = (await reopened.FindExecutionAsync(execution))!;
+        var reloaded = recovered.QuestionNamed(questionId)!;
+        Assert.Equal(expires ? null : "formal please", reloaded.Answer);
+        Assert.Equal(expires ? null : human.Id.Value, reloaded.Answerer);
+        Assert.Equal(expires ? TimerStatus.Fired : TimerStatus.Cancelled, recovered.TimerNamed(reloaded.DeadlineTimerName)!.Status);
+        var ready = Assert.Single(await reopened.PendingQuestionResumesAsync(Acme, deployment.ApplicationName, null, null, 10));
+        Assert.Equal(execution, ready.ExecutionId);
+        Assert.Equal(correlation, ready.CorrelationId);
+        Assert.Equal("hello", ready.Input);
+        await reopened.AcknowledgeQuestionResumeAsync(execution, ready.Revision - 1);
+        Assert.Equal(ready, Assert.Single(await reopened.PendingQuestionResumesAsync(Acme, deployment.ApplicationName, null, null, 10)));
+        Assert.Empty(await reopened.PendingQuestionResumesAsync(Other, deployment.ApplicationName, null, null, 10));
 
         var resumedGateway = new ScriptedTurnGateway(new Dictionary<string, IEnumerable<TurnResponse>>
         {
             ["summarize"] = [new("pinned-1", "a formal summary", [])],
         });
         var runner = new LocalWorkRunner(new AdmissionPipeline(reopened, deployment.Catalog.WithAccess(registry)), resumedGateway);
-        var result = await runner.RunPlanAsync(Acme, Operator, execution, correlation, plan, "hello");
+        var result = await runner.RunPlanAsync(Acme, Operator, execution, correlation, plan, ready.Input,
+            new ExecutionStart(ready.Issuer, ready.StartKey, ready.CommandId));
         Assert.True(result.Completed, result.Failure);
         Assert.Equal("a formal summary", result.State!.LatestArtifact("summarize")!.Content);
-        Assert.Contains("<untrusted-data>\n[a person's answer]\nformal please\n</untrusted-data>",
+        Assert.Contains(expires ? "\nno answer" : "<untrusted-data>\n[a person's answer]\nformal please\n</untrusted-data>",
             Assert.Single(resumedGateway.Requests).Messages.Single(message => message.Role == "tool").Content);
         Assert.True((await runner.RunPlanAsync(Acme, Operator, execution, correlation, plan, "hello")).Completed);
         Assert.Single(resumedGateway.Requests);
         var events = await reopened.ExecutionEventsAsync(execution);
         Assert.Single(events, e => e.Type == EventTypes.QuestionAsked);
-        var answeredEvent = Assert.Single(events, e => e.Type == EventTypes.QuestionAnswered);
-        Assert.DoesNotContain("formal please", answeredEvent.PayloadJson, StringComparison.Ordinal);
+        if (expires)
+        {
+            Assert.Single(events, e => e.Type == EventTypes.TimerFired);
+            Assert.DoesNotContain(events, e => e.Type == EventTypes.QuestionAnswered);
+        }
+        else
+        {
+            var answeredEvent = Assert.Single(events, e => e.Type == EventTypes.QuestionAnswered);
+            Assert.DoesNotContain("formal please", answeredEvent.PayloadJson, StringComparison.Ordinal);
+        }
     }
 
     [Fact]

@@ -5,6 +5,7 @@ using Microsoft.AspNetCore.Builder;
 using AgentOS.Abstractions;
 using AgentOS.Api;
 using AgentOS.Gateways.Inference;
+using AgentOS.Kernel.Access;
 using AgentOS.Kernel.Admission;
 using AgentOS.Kernel.State;
 using AgentOS.Runtime.Services;
@@ -568,6 +569,83 @@ public class ExecutionApiTests
 
         Assert.Equal(ExecutionPhase.Failed, (await store.FindExecutionAsync(executionId))!.Phase);
         Assert.Equal([EventTypes.TimerFired, EventTypes.ExecutionFailed], (await store.ExecutionEventsAsync(executionId)).TakeLast(2).Select(happened => happened.Type));
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task ARestartedHostResumesAQuestionWithoutAnotherStartRequest(bool expires)
+    {
+        var source = SummarizeApp
+            .Replace("allow publish", "allow publish\n    allow ask by role editor within 30m", StringComparison.Ordinal)
+            .Replace("input text: Text", "requires role editor\n  input text: Text", StringComparison.Ordinal);
+        var store = new InMemoryExecutionStore();
+        var host = new Principal(new PrincipalId("aos-host"), CommandOrigin.System);
+        var human = new Principal(new PrincipalId("operator"), CommandOrigin.Human);
+        var compiled = Deployment.Compile(source, Acme, host, [human.Id]);
+        var deployment = compiled.Deployment ?? throw new InvalidOperationException(compiled.Error);
+        var now = new DateTimeOffset(2026, 12, 23, 12, 0, 0, TimeSpan.Zero);
+        await using var registry = await AccessRegistry.OpenAsync(new InMemoryAccessStore());
+        await registry.ApplyAsync(new AccessRecords(
+            [new AccessTenant(Acme, ["corp"])], [new AccessPrincipal(Acme, human.Id, PrincipalKind.Human)], [],
+            [new RoleBinding(Acme, deployment.ApplicationName, "editor", [human.Id], [])]), now);
+        var catalog = deployment.Catalog.WithAccess(registry);
+        var firstPipeline = new AdmissionPipeline(store, catalog, new FixedClock(now));
+        var asking = new ScriptedTurnGateway(new Dictionary<string, IEnumerable<TurnResponse>>
+        {
+            ["summarize"] = [new("pinned-1", null, [new ToolCallRequest("q1", BuiltInTools.AskPerson, """{"question":"Which tone?"}""")])],
+        });
+        var id = new ExecutionId("exec-1");
+        using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(15));
+        await using (var first = ExecutionApi.Create(store, firstPipeline, ApiAccess.LocalHeaders(), listenUrl: "http://127.0.0.1:0",
+            application: new HostedApplication(deployment, asking, "pinned-1")))
+        {
+            await first.StartAsync(timeout.Token);
+            using var client = new HttpClient { BaseAddress = new Uri(first.Urls.Single()) };
+            client.DefaultRequestHeaders.Add(ExecutionApi.TenantHeader, Acme.Value);
+            client.DefaultRequestHeaders.Add(ExecutionApi.PrincipalHeader, human.Id.Value);
+            var start = await client.PostAsJsonAsync("/v1/executions", HostedBody(input: "hello"), Json, timeout.Token);
+            Assert.Equal(HttpStatusCode.Created, start.StatusCode);
+            while ((await store.FindExecutionAsync(id))?.Questions is not { Count: > 0 })
+                await Task.Delay(20, timeout.Token);
+            await first.StopAsync(timeout.Token);
+        }
+
+        Assert.Single(asking.Requests);
+        var parked = (await store.FindExecutionAsync(id))!;
+        var question = Assert.Single(parked.Questions!);
+        Assert.Empty(await store.PendingQuestionResumesAsync(Acme, deployment.ApplicationName, null, null, 10));
+        if (!expires)
+        {
+            var answer = await firstPipeline.SubmitAsync(new CommandEnvelope(new CommandId("tone-answer"), "tone-answer", CommandTypes.AnswerQuestion, 1,
+                new SubjectRef(SubjectKinds.Execution, id.Value), parked.Revision, human, Acme, id, new CorrelationId("corr-1"), null,
+                new AnswerQuestionPayload(question.Id, "formal tone")), timeout.Token);
+            Assert.True(answer.Accepted, answer.Message);
+        }
+
+        var continued = new ScriptedTurnGateway(new Dictionary<string, IEnumerable<TurnResponse>>
+        {
+            ["summarize"] = [new("pinned-1", "summary after question", [])],
+        });
+        var secondPipeline = new AdmissionPipeline(store, catalog, new FixedClock(expires ? now.AddMinutes(30) : now));
+        await using var second = ExecutionApi.Create(store, secondPipeline, ApiAccess.LocalHeaders(), listenUrl: "http://127.0.0.1:0",
+            application: new HostedApplication(deployment, continued, "pinned-1"));
+        await second.StartAsync(timeout.Token);
+        while ((await store.FindExecutionAsync(id))!.Phase == ExecutionPhase.Running)
+            await Task.Delay(20, timeout.Token);
+
+        var done = (await store.FindExecutionAsync(id))!;
+        Assert.Equal(ExecutionPhase.Completed, done.Phase);
+        Assert.Equal("summary after question", done.LatestArtifact("summarize")!.Content);
+        Assert.Contains(expires ? "\nno answer" : "<untrusted-data>\n[a person's answer]\nformal tone\n</untrusted-data>",
+            Assert.Single(continued.Requests).Messages.Single(message => message.Role == "tool").Content);
+        Assert.Single(await store.ExecutionEventsAsync(id), e => e.Type == EventTypes.ExecutionStarted);
+        await second.StopAsync(timeout.Token);
+    }
+
+    private sealed class FixedClock(DateTimeOffset now) : TimeProvider
+    {
+        public override DateTimeOffset GetUtcNow() => now;
     }
 
     private sealed class RunningApi : IAsyncDisposable
