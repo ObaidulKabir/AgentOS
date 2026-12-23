@@ -100,6 +100,7 @@ What becomes easier, what becomes harder, and what follow-up work it creates.
 | [0055](0055-a2a-agent-gateway.md) | External agents are reached over A2A through an agent gateway, and each hand-over is an admitted `DelegateExternal` command, checked against the deployment's agents file, the recorded Agent Card hash and the money budget | Charter §10.5, §14.8; ADR-0051 open question 2 | Proposed |
 | [0056](0056-approvals-and-questions-to-people.md) | A running execution can wait for a person: a command that needs approval is parked until a person with the role decides, and an agent may ask a person a question; both are kernel state with durable deadlines, and never approved by default | Runtime §4.1 stage 9, Q9; Domain Model §11.4 | Proposed |
 | [0057](0057-streamed-model-output.md) | A client sees a model's answer as it is written, through a live side channel that is never journaled; readers opt in on the existing event stream | Runtime §9; Event API | Accepted; first slice built |
+| [0058](0058-isolated-commands-and-workspace-files.md) | An agent runs declared commands and edits files in a per-execution workspace that starts as a copy and leaves as a patch, inside a closed container behind one sandbox port; every command and write is admitted and journaled | Runtime §8.6 (amends RT-10), §9.3; AOL autonomy | Proposed (needs security review) |
 
 ### Deliberately not locked
 
