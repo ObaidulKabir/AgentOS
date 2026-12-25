@@ -23,17 +23,18 @@ const navItems = [
 const sitePages = (release) => [
   {
     route: "/",
-    title: `${config.productName} — Governed, budgeted, explainable AI agents`,
+    title: `${config.productName} — Run AI agents your auditors will sign off`,
     description:
-      "Run multi-agent applications declared in AOL with one kernel admission pipeline, reserve/commit budgets, independent quality gates, and durable PostgreSQL execution.",
+      `Run AI agents your auditors will sign off: every model call budgeted, approved and explained. ${config.productName} is self-hosted and Apache-2.0 licensed.`,
     body: `
       <section class="hero">
-        <h1>Governed, budgeted, and explainable multi-agent applications</h1>
+        <h1>Run AI agents your auditors will sign off</h1>
+        <p class="lead"><strong>Every model call budgeted, approved and explained.</strong></p>
         <p class="lead">
-          <strong>${escapeHtml(config.productName)}</strong> is an operating-system layer for AI agent applications declared in
-          Agent Objective Language (AOL). Teams building with LLMs stall before production when agents run without cost limits,
-          action approvals, independent quality checks, or an audit trail. ${escapeHtml(config.productName)} enforces all four
-          through one kernel admission pipeline — locally or self-hosted under Apache-2.0.
+          Teams already building with large language models stall before production when agents run without cost limits,
+          action approvals, independent quality checks or an audit trail. <strong>${escapeHtml(config.productName)}</strong> runs
+          agent applications declared in Agent Objective Language (AOL) and enforces all four through one admission pipeline.
+          It is built for .NET teams first, and runs on your own machines or servers under Apache-2.0.
         </p>
         <div class="actions">
           <a class="btn btn-primary" href="/get-started/">Get started</a>
@@ -67,7 +68,7 @@ const sitePages = (release) => [
           </div>
           <div class="card">
             <h3>Self-hosted, Apache-2.0, zero telemetry</h3>
-            <p>Runs locally or in your own infrastructure with OpenAI-compatible and native Anthropic Messages providers. Sends nothing to its makers.</p>
+            <p>Runs only on your own machines or servers, with OpenAI-compatible and native Anthropic Messages providers. There is no hosted service, and it sends nothing to its makers.</p>
           </div>
         </div>
       </section>
@@ -123,7 +124,7 @@ const sitePages = (release) => [
       <p class="notice">No release is configured for this build. Browse the
         <a href="${escapeHtml(config.repositoryUrl)}/tree/master/docs">development documentation on GitHub</a>.</p>
     `,
-  }] : renderDocs(release)),
+  }] : renderDocs(release, config.productName)),
   {
     route: "/download/",
     title: `Download — ${config.productName}`,
@@ -131,7 +132,9 @@ const sitePages = (release) => [
       "Distribution channels for the aos CLI (.NET global tool and self-contained binaries) and the self-hosted server container image, with verification steps.",
     body: `
       <h1>Download</h1>
-      ${downloads(release, config.repositoryUrl)}
+      <p>${escapeHtml(config.productName)} is self-hosted only: you install it on your own machines or servers. There is no hosted
+        service to sign up for.</p>
+      ${downloads(release, config.repositoryUrl, config.productName)}
     `,
   },
   {
@@ -147,6 +150,10 @@ const sitePages = (release) => [
       </p>
 
       <div class="grid">
+        <div class="card">
+          <h3>Self-hosted only</h3>
+          <p>${escapeHtml(config.productName)} runs on your own machines or servers, so your data and model keys stay with you. There is no hosted ${escapeHtml(config.productName)} service.</p>
+        </div>
         <div class="card">
           <h3>Zero telemetry &amp; offline-ready</h3>
           <p>Neither the CLI nor the server image sends data to its makers. Every release is verified on network-isolated runners (<code>--network none</code> / internal-only Docker network).</p>

@@ -25,11 +25,24 @@ function fail(msg) {
   errors.push(msg);
 }
 
-// 1. Verify config placeholders are present and marked [owner's decision]
-for (const key of ["productName", "domainPlaceholder", "pilotPrice", "supportPeriod"]) {
-  if (typeof config[key] !== "string" || !config[key].includes("[owner's decision]")) {
-    fail(`site.config.json '${key}' must carry the [owner's decision] marker.`);
+// 1. Verify public settings: each is a decided value or carries the [owner's decision] marker, never empty.
+for (const key of ["productName", "pilotPrice", "supportPeriod"]) {
+  if (typeof config[key] !== "string" || !config[key].trim()) {
+    fail(`site.config.json '${key}' must be a decided value or the [owner's decision] marker.`);
   }
+}
+if (typeof config.productName === "string" && config.productName.includes("[owner's decision]")) {
+  fail("site.config.json 'productName' is decided (AOS-Q-NAME-DOMAIN-POSITIONING) and must not carry the marker.");
+}
+let siteUrl = null;
+try {
+  siteUrl = new URL(config.domain);
+} catch {
+  // Reported below.
+}
+if (!siteUrl || siteUrl.protocol !== "https:" || siteUrl.pathname !== "/" || siteUrl.search || siteUrl.hash
+  || siteUrl.hostname.endsWith(".invalid") || `${siteUrl.origin}` !== config.domain) {
+  fail("site.config.json 'domain' must be the site's https origin, such as https://agent4world.com, with no path or trailing slash.");
 }
 try {
   privacyContact(config.contactAddress);

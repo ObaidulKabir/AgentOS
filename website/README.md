@@ -1,6 +1,6 @@
-# Agent OS Website
+# Agent4World website
 
-Static website built with zero external runtime dependencies, zero cookies, and zero third-party scripts (`AOS-W-WEBSITE-BUILD-WITH-PLACEHOLDERS`, ADR-0054).
+The public website of Agent4World, the public name of Agent OS (the code, packages and commands keep the AgentOS names), served at <https://agent4world.com>. It is a static site built with zero external runtime dependencies, zero cookies, and zero third-party scripts (`AOS-W-WEBSITE-BUILD-WITH-PLACEHOLDERS`, `AOS-W-WEBSITE-SKELETON`, ADR-0054). It is in English only, and it has no news or pilot sign-up: the Contact page is the way in.
 
 ## Build and verify
 
@@ -31,7 +31,26 @@ unset AOS_RELEASE_TAG AOS_RELEASE_METADATA
 
 The tag supplies the Markdown documentation and recorded CLI sample. The build rejects unpublished or mismatched release metadata and missing release assets. Download links point to the original GitHub release assets, the matching NuGet version (when published there), and the versioned GHCR image. The site does not copy release assets or embed remote images or scripts.
 
-Run **Website → Run workflow** with the published tag to verify the site and run its recorded sample from the released Linux binary in an empty directory with networking disabled. Release publications can also trigger this job, but a release created by the repository’s `GITHUB_TOKEN` does not trigger a second workflow; use the manual run for those releases. Neither path deploys the site.
+Run **Website → Run workflow** with the published tag to verify the site and run its recorded sample from the released Linux binary in an empty directory with networking disabled. Release publications can also trigger this job, but a release created by the repository’s `GITHUB_TOKEN` does not trigger a second workflow; use the manual run, on `master`, for those releases. Once publishing is on (below), both paths deploy the site after the check passes.
+
+## Publish to agent4world.com
+
+The Website workflow's `deploy` job publishes `dist/` to GitHub Pages: after every push to `master` that changes the site, when a release is published, and after a manual run on `master`. It builds with the newest published release (excluding prereleases), so the Documentation and Download pages follow that release; with no release yet it publishes the preview site. The job does nothing until the repository variable `WEBSITE_DEPLOY` is `true`.
+
+To switch it on, once (an owner or admin of the repository):
+
+1. Register `agent4world.com`. The domain and the hosting account belong to the business, with more than one person able to sign in (ADR-0054).
+2. In the repository, **Settings → Pages → Build and deployment → Source: GitHub Actions**.
+3. At the registrar, point the domain at GitHub Pages:
+   - `A` records for `@`: `185.199.108.153`, `185.199.109.153`, `185.199.110.153`, `185.199.111.153`
+   - `AAAA` records for `@`: `2606:50c0:8000::153`, `2606:50c0:8001::153`, `2606:50c0:8002::153`, `2606:50c0:8003::153`
+   - a `CNAME` record for `www`: `obaidulkabir.github.io`
+4. In your GitHub account settings, **Pages → Add a domain**, and verify `agent4world.com` with the `TXT` record GitHub shows. This stops anyone else from serving a site at the domain.
+5. Back in **Settings → Pages**, set **Custom domain** to `agent4world.com`, and tick **Enforce HTTPS** once GitHub has issued the certificate.
+6. In **Settings → Secrets and variables → Actions → Variables**, add `WEBSITE_DEPLOY` with the value `true`.
+7. Run **Website → Run workflow** on `master`. Give the newest published release tag to verify it first, or leave the tag empty while there is no release.
+
+Then check that every page in `https://agent4world.com/sitemap.xml` answers `200` over HTTPS. Links in the site start at the domain's root, so the site works at `agent4world.com`, not at the repository's `github.io` address. If the repository moves to a GitHub organisation, repeat steps 2 and 5 to 7 there, and point the `www` record at the organisation's `github.io` address.
 
 ## Contact routing and lead tracker
 
@@ -53,13 +72,15 @@ Expired records are hidden immediately and deleted at the next purge. Make sure 
 
 ## Owner-decision placeholders
 
-All undecided public settings live in one file, [`site.config.json`](site.config.json), marked `[owner's decision]`:
+All public settings live in one file, [`site.config.json`](site.config.json). Decided:
 
-- `productName`
-- `domain` / `domainPlaceholder`
+- `productName`: Agent4World, and `domain`: `https://agent4world.com` (AOS-Q-NAME-DOMAIN-POSITIONING)
+
+Still marked `[owner's decision]`:
+
 - `contactAddress`
 - `leadRetentionDays` (`null` until approved)
 - `pilotPrice`
 - `supportPeriod`
 
-Updating those values and adding HTTPS deployment is handled in `AOS-W-WEBSITE-SKELETON` once `AOS-Q-NAME-DOMAIN-POSITIONING` is settled.
+`npm run check` fails if `productName` is empty or still marked, or if `domain` is not an `https` origin.
