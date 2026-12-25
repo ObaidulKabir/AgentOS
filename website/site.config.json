@@ -1,7 +1,6 @@
 {
-  "productName": "Agent OS [owner's decision]",
-  "domain": "https://example.invalid",
-  "domainPlaceholder": "[owner's decision]",
+  "productName": "Agent4World",
+  "domain": "https://agent4world.com",
   "contactAddress": "[owner's decision]",
   "leadRetentionDays": null,
   "pilotPrice": "[owner's decision]",

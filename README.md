@@ -1,7 +1,8 @@
 # Agent OS
 
-Agent OS runs applications declared in Agent Objective Language (AOL). It records execution decisions and applies the application's policies and resource limits as work runs.
+Agent OS runs applications declared in Agent Objective Language (AOL). It records execution decisions and applies the application's policies and resource limits as work runs. Its public name is Agent4World; the code, packages and commands keep the AgentOS names.
 
+- [Visit the Agent4World website](https://agent4world.com)
 - [Get started with AOL](docs/language/aol-guide.md)
 - [Read the architecture and delivery plan](docs/README.md)
 - [Ask a how-to question](https://github.com/ObaidulKabir/AgentOS/discussions)

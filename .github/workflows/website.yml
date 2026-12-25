@@ -1,6 +1,8 @@
 name: Website
 
-# Builds and verifies the static site without deploying it.
+# Builds and verifies the static site on every pull request. On master, and when a release is
+# published, it also deploys the site to GitHub Pages, once the repository variable
+# WEBSITE_DEPLOY is "true" (website/README.md says how to set up Pages and the domain).
 
 on:
   pull_request:
@@ -14,8 +16,9 @@ on:
   workflow_dispatch:
     inputs:
       tag:
-        description: Published release tag to verify (for example v1.0.0)
-        required: true
+        description: Published release tag to verify (for example v1.0.0); leave empty to build and check without a release
+        required: false
+        default: ""
         type: string
 
 permissions:
@@ -23,7 +26,9 @@ permissions:
 
 jobs:
   build-and-check:
-    if: github.event_name == 'pull_request' || github.event_name == 'push'
+    if: >-
+      github.event_name == 'pull_request' || github.event_name == 'push'
+      || (github.event_name == 'workflow_dispatch' && inputs.tag == '')
     runs-on: ubuntu-latest
     defaults:
       run:
@@ -45,7 +50,7 @@ jobs:
         run: npm run check
 
   verify-release-site:
-    if: github.event_name == 'release' || github.event_name == 'workflow_dispatch'
+    if: github.event_name == 'release' || (github.event_name == 'workflow_dispatch' && inputs.tag != '')
     runs-on: ubuntu-latest
     defaults:
       run:
@@ -98,3 +103,72 @@ jobs:
           sudo unshare --net --setgid "$(id -g)" --setuid "$(id -u)" \
             env AOS_RELEASE_TAG="$AOS_RELEASE_TAG" AOS_RELEASE_METADATA="$AOS_RELEASE_METADATA" \
             "$(command -v node)" scripts/verify-quickstart.mjs "$RUNNER_TEMP/aos-release/bin/aos"
+
+  deploy:
+    # Publishes the site to GitHub Pages, served at the domain in website/site.config.json.
+    # Off until the repository variable WEBSITE_DEPLOY is "true", so nothing is published
+    # before Pages and the domain are set up. Runs after the checks of the same event pass.
+    needs: [build-and-check, verify-release-site]
+    if: >-
+      always() && vars.WEBSITE_DEPLOY == 'true'
+      && !contains(needs.*.result, 'failure') && !contains(needs.*.result, 'cancelled')
+      && (github.event_name == 'release'
+        || ((github.event_name == 'push' || github.event_name == 'workflow_dispatch') && github.ref == 'refs/heads/master'))
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      pages: write
+      id-token: write
+    concurrency:
+      group: website-pages
+      cancel-in-progress: false
+    environment:
+      name: github-pages
+      url: ${{ steps.deployment.outputs.page_url }}
+    defaults:
+      run:
+        working-directory: website
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ github.event_name == 'release' && github.event.repository.default_branch || github.ref }}
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+
+      # The documentation and download pages come from the newest published release.
+      # Without one, the preview site is published; any other failure stops the deploy.
+      - name: Use the newest published release, if there is one
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          metadata="$RUNNER_TEMP/agentos-release.json"
+          if ! answer="$(gh api "repos/$GITHUB_REPOSITORY/releases/latest" 2>&1)"; then
+            if grep -q "HTTP 404" <<<"$answer"; then
+              echo "No published release yet: publishing the preview site."
+              exit 0
+            fi
+            echo "$answer" >&2
+            exit 1
+          fi
+          printf '%s' "$answer" > "$metadata"
+          tag="$(jq -r .tag_name "$metadata")"
+          [[ "$tag" =~ ^v[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z]+([.-][0-9A-Za-z]+)*)?$ ]]
+          ref="refs/tags/$tag"
+          git fetch --depth 1 origin "$ref:$ref"
+          echo "AOS_RELEASE_TAG=$tag" >> "$GITHUB_ENV"
+          echo "AOS_RELEASE_METADATA=$metadata" >> "$GITHUB_ENV"
+          echo "Publishing the site for release $tag."
+
+      - run: npm ci
+      - run: npm run build
+      - run: npm run check
+
+      - uses: actions/upload-pages-artifact@v3
+        with:
+          path: website/dist
+
+      - id: deployment
+        uses: actions/deploy-pages@v4

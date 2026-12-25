@@ -74,7 +74,7 @@ export function loadRelease({ tag, metadata, repositoryUrl, cwd }) {
   };
 }
 
-export function renderDocs(release) {
+export function renderDocs(release, productName = "Agent4World") {
   const md = new MarkdownIt({ html: false });
   md.renderer.rules.image = (tokens, index) => escapeHtml(tokens[index].content);
   const headingText = (token) => token.children
@@ -103,7 +103,7 @@ export function renderDocs(release) {
     return {
       route,
       title,
-      description: `${title} — Agent OS ${release.tag} documentation.`,
+      description: `${title} — ${productName} ${release.tag} documentation.`,
       body: `<p class="notice">Documentation for <a href="${escapeHtml(release.releaseUrl)}">${release.tag}</a> · <a href="/documentation/">Documentation index</a></p>
         <article>${md.renderer.render(tokens, md.options, env)}</article>`,
     };
@@ -145,12 +145,12 @@ export function getStarted(release) {
     <p>The output includes the recorded answer and <code>Execution.Completed</code>. No model calls are sent or billed.</p>`;
 }
 
-export function downloads(release, repositoryUrl) {
+export function downloads(release, repositoryUrl, productName = "Agent4World") {
   if (!release) return `<p class="notice">No release is configured for this build. Check <a href="${escapeHtml(repositoryUrl)}/releases">GitHub Releases</a> for published versions.</p>`;
   const { tag, version, assetUrl, releaseUrl, tool, binaries, image } = release;
   const link = (file) => escapeHtml(assetUrl(file));
   return `
-    <p class="lead">Install from <a href="${escapeHtml(releaseUrl)}">Agent OS ${tag} on GitHub Releases</a>.</p>
+    <p class="lead">Install from <a href="${escapeHtml(releaseUrl)}">${escapeHtml(productName)} ${tag} on GitHub Releases</a>.</p>
     <h2>.NET 10 tool</h2>
     <p><a href="https://www.nuget.org/packages/AgentOS.Cli/${version}">AgentOS.Cli ${version} on NuGet</a> (if published there), or
       <a href="${link(tool)}">download the .nupkg from GitHub</a>. See <a href="/get-started/">Get started</a> for installation.</p>
