@@ -87,10 +87,11 @@ public static class QuestionsCommand
         }
     }
 
-    private sealed record ConnectionOptions(string ApiUrl, string? Token, string? Tenant, string? Principal, string? State);
+    internal sealed record ConnectionOptions(string ApiUrl, string? Token, string? Tenant, string? Principal, string? State);
 
-    private static bool TryParseCommon(
-        string[] args, TextWriter stderr, out ConnectionOptions options, out List<string> positional, bool allowState)
+    internal static bool TryParseCommon(
+        string[] args, TextWriter stderr, out ConnectionOptions options, out List<string> positional, bool allowState,
+        string stateValues = "open, answered, all")
     {
         var apiUrl = Environment.GetEnvironmentVariable("AGENTOS_API_URL") ?? DefaultApiUrl;
         var token = Environment.GetEnvironmentVariable("AGENTOS_TOKEN");
@@ -121,7 +122,7 @@ public static class QuestionsCommand
                     principal = args[++i];
                     break;
                 case "--state" when allowState:
-                    if (i + 1 >= args.Length) { stderr.WriteLine("aos: --state needs a value (open, answered, all)"); return false; }
+                    if (i + 1 >= args.Length) { stderr.WriteLine($"aos: --state needs a value ({stateValues})"); return false; }
                     state = args[++i];
                     break;
                 default:
@@ -134,7 +135,7 @@ public static class QuestionsCommand
         return true;
     }
 
-    private static HttpClient CreateHttpClient(ConnectionOptions opts)
+    internal static HttpClient CreateHttpClient(ConnectionOptions opts)
     {
         var http = new HttpClient { BaseAddress = new Uri(opts.ApiUrl) };
         if (string.IsNullOrWhiteSpace(opts.Token))
@@ -146,7 +147,7 @@ public static class QuestionsCommand
         return http;
     }
 
-    private static AgentOsClient CreateClient(HttpClient http, ConnectionOptions opts)
+    internal static AgentOsClient CreateClient(HttpClient http, ConnectionOptions opts)
     {
         if (string.IsNullOrWhiteSpace(opts.Token))
         {

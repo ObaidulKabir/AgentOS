@@ -16,7 +16,7 @@ namespace AgentOS.Api;
 /// (ADR-0004); with a hosted application, <see cref="ExecutionWorker"/> runs started executions.
 /// The event stream reads the execution log, which is the record of truth (Runtime §5).
 /// </summary>
-public static class ExecutionApi
+public static partial class ExecutionApi
 {
     public const string TenantHeader = "X-AgentOS-Tenant";
     public const string PrincipalHeader = "X-AgentOS-Principal";
@@ -154,6 +154,10 @@ public static class ExecutionApi
             ListQuestionsAsync(id, state, request, access, pipeline, store, roleCheck, cancellation));
         app.MapPost("/v1/executions/{id}/questions/{questionId}/answer", (string id, string questionId, HttpRequest request, CancellationToken cancellation) =>
             AnswerQuestionAsync(id, questionId, request, access, pipeline, store, worker, cancellation));
+        app.MapGet("/v1/executions/{id}/approvals", (string id, string? state, HttpRequest request, CancellationToken cancellation) =>
+            ListApprovalsAsync(id, state, request, access, pipeline, store, roleCheck, cancellation));
+        app.MapPost("/v1/executions/{id}/approvals/{approvalId}/decision", (string id, string approvalId, HttpRequest request, CancellationToken cancellation) =>
+            DecideApprovalAsync(id, approvalId, request, access, pipeline, store, worker, cancellation));
         AccessAdminApi.Map(app, access, pipeline, Json);
         return app;
     }

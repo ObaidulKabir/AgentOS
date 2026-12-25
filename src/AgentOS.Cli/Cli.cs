@@ -61,6 +61,12 @@ public static class Cli
                                              List open questions on an execution visible to the caller.
           aos answer <execution> <question-id> <text> [--api <url>] [--token <token>] [--tenant <id>] [--principal <id>]
                                              Answer an open question on an execution.
+          aos approvals <execution> [--state pending|decided|all] [--api <url>] [--token <token>] [--tenant <id>] [--principal <id>]
+                                             List approval requests on an execution that the caller may decide.
+          aos approve <execution> <approval-id> [reason] [--api <url>] [--token <token>] [--tenant <id>] [--principal <id>]
+                                             Approve a pending request; the parked command is checked again before it takes effect.
+          aos refuse <execution> <approval-id> [reason] [--api <url>] [--token <token>] [--tenant <id>] [--principal <id>]
+                                             Refuse a pending request; the parked command is never applied.
           aos follow <execution> [--output] [--after <seq>] [--api <url>] [--token <token>] [--tenant <id>] [--principal <id>]
                                              Follow an execution's event stream; --output prints model text as it arrives.
           aos --version                     Show the CLI version.
@@ -100,6 +106,9 @@ public static class Cli
             "offerings" => await PullOfferingsAsync(rest, stdout, stderr, cancellationToken).ConfigureAwait(false),
             "questions" => await QuestionsCommand.RunListAsync(rest, stdout, stderr, cancellationToken: cancellationToken).ConfigureAwait(false),
             "answer" => await QuestionsCommand.RunAnswerAsync(rest, stdout, stderr, cancellationToken: cancellationToken).ConfigureAwait(false),
+            "approvals" => await ApprovalsCommand.RunListAsync(rest, stdout, stderr, cancellationToken: cancellationToken).ConfigureAwait(false),
+            "approve" => await ApprovalsCommand.RunApproveAsync(rest, stdout, stderr, cancellationToken: cancellationToken).ConfigureAwait(false),
+            "refuse" => await ApprovalsCommand.RunRefuseAsync(rest, stdout, stderr, cancellationToken: cancellationToken).ConfigureAwait(false),
             "follow" => await FollowCommand.RunAsync(rest, stdout, stderr, cancellationToken: cancellationToken).ConfigureAwait(false),
             var other => Unknown(other, stderr),
         };
