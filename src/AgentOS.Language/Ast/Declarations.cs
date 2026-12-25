@@ -145,3 +145,38 @@ public sealed record ApplicationDecl(
     IReadOnlyList<ObjectiveDecl> Objectives, IReadOnlyList<ReactionDecl> Reactions, IReadOnlyList<PolicyDecl> Policies,
     IReadOnlyList<RequiresDecl> Requires,
     string? DocComment, TextSpan Span) : Declaration(DocComment, Span);
+
+/// <summary>Where an isolated workspace starts from (ADR-0058, decision 2): a git repo at a pinned commit, or a copied folder.</summary>
+public enum WorkspaceSourceKind { Git, Folder }
+
+public sealed record WorkspaceSourceDecl(WorkspaceSourceKind Kind, string Location, string? Commit, TextSpan Span);
+
+public sealed record WorkspaceLimitsDecl(Expr? Memory, Expr? Disk, Expr? Files, TextSpan Span);
+
+/// <summary><c>workspace Name { source git "..." at commit "..." | source folder "..."; image "..."; limits { ... } }</c> (ADR-0058).</summary>
+public sealed record WorkspaceDecl(
+    bool IsPublic,
+    string Name,
+    WorkspaceSourceDecl? Source,
+    string? Image,
+    WorkspaceLimitsDecl? Limits,
+    string? DocComment,
+    TextSpan Span) : Declaration(DocComment, Span);
+
+/// <summary>One typed, pattern-constrained parameter of a declared command (ADR-0058, decision 4).</summary>
+public sealed record CommandParameterDecl(string Name, TypeRef? Type, string? Pattern, TextSpan Span);
+
+public sealed record CommandLimitsDecl(Expr? Cpu, Expr? Memory, Expr? Output, Expr? Timeout, TextSpan Span);
+
+/// <summary><c>command Name in Workspace { run [...]; parameter ...; hosts [...]; timeout ...; limits { ... } }</c> (ADR-0058).</summary>
+public sealed record CommandDecl(
+    bool IsPublic,
+    string Name,
+    string WorkspaceName,
+    Expr? Run,
+    IReadOnlyList<CommandParameterDecl> Parameters,
+    Expr? Hosts,
+    Expr? Timeout,
+    CommandLimitsDecl? Limits,
+    string? DocComment,
+    TextSpan Span) : Declaration(DocComment, Span);

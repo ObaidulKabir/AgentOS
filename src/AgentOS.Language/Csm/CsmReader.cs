@@ -41,6 +41,8 @@ public static class CsmReader
         ["evaluator"] = typeof(EvaluatorCsm),
         ["contract"] = typeof(ContractCsm),
         ["agent"] = typeof(AgentDefinitionCsm),
+        ["workspace"] = typeof(WorkspaceCsm),
+        ["command"] = typeof(CommandCsm),
         ["application"] = typeof(ApplicationVersionCsm),
     };
 

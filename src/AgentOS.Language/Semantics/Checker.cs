@@ -1,8 +1,129 @@
 using System.Globalization;
+using System.Text.RegularExpressions;
 using AgentOS.Language.Ast;
 using AgentOS.Language.Diagnostics;
 
 namespace AgentOS.Language.Semantics;
+
+/// <summary>Platform maximums for workspace and command limits (ADR-0058, decisions 4 and 6).</summary>
+public static class SandboxPlatformLimits
+{
+    public const long MaxWorkspaceDiskBytes = 50L * 1024 * 1024 * 1024;    // 50 GB
+    public const long MaxWorkspaceMemoryBytes = 32L * 1024 * 1024 * 1024;  // 32 GB
+    public const long MaxWorkspaceFiles = 200_000L;
+    public static readonly TimeSpan MaxCommandTimeout = TimeSpan.FromHours(1);
+    public const decimal MaxCommandCpu = 16m;
+    public const long MaxCommandMemoryBytes = 32L * 1024 * 1024 * 1024;    // 32 GB
+    public const long MaxCommandOutputBytes = 10L * 1024 * 1024;           // 10 MB
+
+    public static bool TryParseSizeBytes(Expr expr, out long bytes)
+    {
+        bytes = 0;
+        if (expr is not QuantityLiteralExpr q) return false;
+        return TryParseSizeBytes(q.Number, q.Unit, out bytes);
+    }
+
+    public static bool TryParseSizeBytes(string? source, out long bytes)
+    {
+        bytes = 0;
+        if (string.IsNullOrWhiteSpace(source)) return false;
+        var parts = source.Split(' ', StringSplitOptions.RemoveEmptyEntries);
+        if (parts.Length != 2 || !decimal.TryParse(parts[0], NumberStyles.AllowDecimalPoint, CultureInfo.InvariantCulture, out var amount))
+            return false;
+        return TryParseSizeBytes(amount, parts[1], out bytes);
+    }
+
+    private static bool TryParseSizeBytes(decimal amount, string unit, out long bytes)
+    {
+        bytes = 0;
+        if (amount <= 0) return false;
+        long scale = unit switch
+        {
+            "B" => 1L,
+            "KB" or "KiB" => 1024L,
+            "MB" or "MiB" => 1024L * 1024L,
+            "GB" or "GiB" => 1024L * 1024L * 1024L,
+            _ => 0L,
+        };
+        if (scale == 0) return false;
+        var product = amount * scale;
+        if (product > long.MaxValue) return false;
+        bytes = (long)product;
+        return bytes > 0;
+    }
+
+    public static bool TryParseDuration(Expr expr, out TimeSpan duration)
+    {
+        duration = default;
+        if (expr is not QuantityLiteralExpr q) return false;
+        return TryParseDuration(q.Number, q.Unit, out duration);
+    }
+
+    public static bool TryParseDuration(string? source, out TimeSpan duration)
+    {
+        duration = default;
+        if (string.IsNullOrWhiteSpace(source)) return false;
+        var parts = source.Split(' ', StringSplitOptions.RemoveEmptyEntries);
+        if (parts.Length != 2 || !decimal.TryParse(parts[0], NumberStyles.AllowDecimalPoint, CultureInfo.InvariantCulture, out var amount))
+            return false;
+        return TryParseDuration(amount, parts[1], out duration);
+    }
+
+    private static bool TryParseDuration(decimal amount, string unit, out TimeSpan duration)
+    {
+        duration = default;
+        if (amount <= 0) return false;
+        long ticks = unit switch
+        {
+            "ms" => TimeSpan.TicksPerMillisecond,
+            "s" or "sec" or "second" or "seconds" => TimeSpan.TicksPerSecond,
+            "m" or "min" or "minute" or "minutes" => TimeSpan.TicksPerMinute,
+            "h" or "hour" or "hours" => TimeSpan.TicksPerHour,
+            "d" or "day" or "days" => TimeSpan.TicksPerDay,
+            _ => 0L,
+        };
+        if (ticks == 0 || amount > long.MaxValue / ticks) return false;
+        duration = TimeSpan.FromTicks((long)(amount * ticks));
+        return duration > TimeSpan.Zero;
+    }
+
+    public static bool TryParseCpu(Expr expr, out decimal cores)
+    {
+        cores = 0m;
+        switch (expr)
+        {
+            case IntLiteralExpr i when i.Value > 0:
+                cores = i.Value;
+                return true;
+            case DecimalLiteralExpr d when d.Value > 0:
+                cores = d.Value;
+                return true;
+            case QuantityLiteralExpr q when q.Number > 0 && q.Unit is "cores":
+                cores = q.Number;
+                return true;
+            default:
+                return false;
+        }
+    }
+
+    public static bool TryParseCpu(string? source, out decimal cores)
+    {
+        cores = 0m;
+        if (string.IsNullOrWhiteSpace(source)) return false;
+        var parts = source.Split(' ', StringSplitOptions.RemoveEmptyEntries);
+        if (parts.Length == 1 && decimal.TryParse(parts[0], NumberStyles.AllowDecimalPoint, CultureInfo.InvariantCulture, out var plain) && plain > 0)
+        {
+            cores = plain;
+            return true;
+        }
+        if (parts.Length == 2 && parts[1] == "cores" && decimal.TryParse(parts[0], NumberStyles.AllowDecimalPoint, CultureInfo.InvariantCulture, out var withUnit) && withUnit > 0)
+        {
+            cores = withUnit;
+            return true;
+        }
+        return false;
+    }
+}
 
 /// <summary>
 /// Semantic checks over a parsed <see cref="ModuleFile"/> (AOL §11). Scope of this first pass:
@@ -41,6 +162,8 @@ public sealed class Checker
                 case TraitDecl t: CheckAskRules($"trait '{t.Name}'", t.Autonomy); break;
                 case UnionDecl u: CheckUnion(u); break;
                 case TestDecl t: CheckTestDecl(t); break;
+                case WorkspaceDecl w: CheckWorkspace(w); break;
+                case CommandDecl c: CheckCommand(c); break;
                 case ApplicationDecl a: CheckApplication(a); break;
             }
         }
@@ -430,8 +553,9 @@ public sealed class Checker
             role = words[end - 1];
             end -= 3;
         }
-        action = string.Join(' ', words, 0, end);
-        return end > 0;
+        var start = words.Length > 0 && words[0] == "for" ? 1 : 0;
+        action = end > start ? string.Join(' ', words, start, end - start) : "";
+        return end > start;
     }
 
     private static bool TryReadRuleDuration(ReadOnlySpan<string> words, out TimeSpan duration)
@@ -638,5 +762,178 @@ public sealed class Checker
             return null;
         }
     }
+
+    private static readonly HashSet<string> FreeShellPrograms = new(StringComparer.OrdinalIgnoreCase)
+    {
+        "sh", "bash", "zsh", "dash", "fish", "cmd", "cmd.exe", "powershell", "pwsh",
+    };
+
+    private static readonly HashSet<string> AllowedCommandParameterTypes =
+        ["Text", "Int", "Decimal", "Bool"];
+
+    private void CheckWorkspace(WorkspaceDecl w)
+    {
+        if (w.Source is null)
+        {
+            _diagnostics.ReportError("AOL3041", $"Workspace '{w.Name}' must declare a 'source' (git at a pinned commit, or folder)", w.Span);
+        }
+        else if (w.Source.Kind == WorkspaceSourceKind.Git)
+        {
+            if (string.IsNullOrWhiteSpace(w.Source.Location))
+                _diagnostics.ReportError("AOL3041", $"Workspace '{w.Name}' git source needs a non-empty repository URL", w.Source.Span);
+            if (string.IsNullOrWhiteSpace(w.Source.Commit) || !IsPinnedGitCommit(w.Source.Commit))
+                _diagnostics.ReportError("AOL3042", $"Workspace '{w.Name}' git source must pin a commit SHA (7 to 64 hex characters)", w.Source.Span);
+        }
+        else if (string.IsNullOrWhiteSpace(w.Source.Location))
+        {
+            _diagnostics.ReportError("AOL3041", $"Workspace '{w.Name}' folder source needs a non-empty path", w.Source.Span);
+        }
+
+        if (w.Limits is { } lim)
+        {
+            if (lim.Memory is not null)
+                CheckSizeLimit($"Workspace '{w.Name}'", "memory", lim.Memory, SandboxPlatformLimits.MaxWorkspaceMemoryBytes);
+            if (lim.Disk is not null)
+                CheckSizeLimit($"Workspace '{w.Name}'", "disk", lim.Disk, SandboxPlatformLimits.MaxWorkspaceDiskBytes);
+            if (lim.Files is not null)
+            {
+                if (lim.Files is not IntLiteralExpr { Value: > 0 } filesLit)
+                    _diagnostics.ReportError("AOL3040", $"Workspace '{w.Name}' file-count limit must be a positive whole number", lim.Files.Span);
+                else if (filesLit.Value > SandboxPlatformLimits.MaxWorkspaceFiles)
+                    _diagnostics.ReportError("AOL3040", $"Workspace '{w.Name}' file-count limit {filesLit.Value} exceeds the platform maximum of {SandboxPlatformLimits.MaxWorkspaceFiles}", lim.Files.Span);
+            }
+        }
+    }
+
+    private void CheckCommand(CommandDecl c)
+    {
+        if (Binder.FindWorkspace(c.WorkspaceName) is null)
+            _diagnostics.ReportError("AOL3034", $"Command '{c.Name}' references workspace '{c.WorkspaceName}', which is not declared in this module", c.Span);
+
+        var declaredParams = new HashSet<string>(StringComparer.Ordinal);
+        foreach (var p in c.Parameters)
+        {
+            if (!declaredParams.Add(p.Name))
+                _diagnostics.ReportError("AOL3039", $"Command '{c.Name}' declares parameter '{p.Name}' more than once", p.Span);
+
+            if (p.Type is null)
+            {
+                _diagnostics.ReportError("AOL3036", $"Parameter '{p.Name}' of command '{c.Name}' must declare a type (for example ': Text')", p.Span);
+            }
+            else
+            {
+                Binder.Resolve(p.Type);
+                if (!AllowedCommandParameterTypes.Contains(p.Type.Name) || p.Type.TypeArguments.Count > 0)
+                    _diagnostics.ReportError("AOL3036", $"Parameter '{p.Name}' of command '{c.Name}' has unsupported type '{p.Type.Name}' (expected Text, Int, Decimal or Bool)", p.Span);
+            }
+
+            if (string.IsNullOrEmpty(p.Pattern))
+            {
+                _diagnostics.ReportError("AOL3037", $"Parameter '{p.Name}' of command '{c.Name}' must declare a matching pattern (for example matching \"^[a-z0-9_.-]+$\")", p.Span);
+            }
+            else
+            {
+                try { _ = new Regex(p.Pattern, RegexOptions.None, TimeSpan.FromMilliseconds(100)); }
+                catch (ArgumentException ex)
+                {
+                    _diagnostics.ReportError("AOL3038", $"Parameter '{p.Name}' of command '{c.Name}' has an invalid pattern regex: {ex.Message}", p.Span);
+                }
+            }
+        }
+
+        if (c.Run is null)
+        {
+            _diagnostics.ReportError("AOL3035", $"Command '{c.Name}' must declare 'run [\"program\", ...]' as a non-empty list", c.Span);
+        }
+        else if (c.Run is not ListExpr runList)
+        {
+            _diagnostics.ReportError("AOL3035", $"Command '{c.Name}': 'run' must be a list of program and arguments (e.g. [\"dotnet\", \"test\"]), not a single string or expression", c.Run.Span);
+        }
+        else if (runList.Elements.Count == 0)
+        {
+            _diagnostics.ReportError("AOL3035", $"Command '{c.Name}': 'run' list must contain at least the program name", runList.Span);
+        }
+        else
+        {
+            if (runList.Elements[0] is not StringLiteralExpr programLit || string.IsNullOrWhiteSpace(programLit.Value))
+            {
+                _diagnostics.ReportError("AOL3035", $"Command '{c.Name}': the first element of 'run' must be a non-empty program string literal", runList.Elements[0].Span);
+            }
+            else
+            {
+                var fileName = programLit.Value.Split(['/', '\\'])[^1];
+                if (FreeShellPrograms.Contains(fileName))
+                    _diagnostics.ReportWarning("AOL3043", $"Command '{c.Name}' declares a free shell '{programLit.Value}'; prefer a fixed program with typed parameters", programLit.Span);
+            }
+
+            for (int i = 1; i < runList.Elements.Count; i++)
+            {
+                var elem = runList.Elements[i];
+                if (elem is StringLiteralExpr) continue;
+                if (elem is IdentifierExpr id)
+                {
+                    if (!declaredParams.Contains(id.Name))
+                        _diagnostics.ReportError("AOL3035", $"Command '{c.Name}': 'run' argument '{id.Name}' is not a declared parameter of this command", id.Span);
+                    continue;
+                }
+                _diagnostics.ReportError("AOL3035", $"Command '{c.Name}': each 'run' argument must be a string literal or a declared parameter name", elem.Span);
+            }
+        }
+
+        if (c.Hosts is not null)
+        {
+            if (c.Hosts is not ListExpr hostList)
+            {
+                _diagnostics.ReportError("AOL3044", $"Command '{c.Name}': 'hosts' must be a list of hostnames (e.g. [\"api.nuget.org\"])", c.Hosts.Span);
+            }
+            else
+            {
+                foreach (var elem in hostList.Elements)
+                {
+                    if (elem is not StringLiteralExpr hostLit || string.IsNullOrWhiteSpace(hostLit.Value)
+                        || hostLit.Value.Contains("://", StringComparison.Ordinal) || hostLit.Value.Contains('/')
+                        || hostLit.Value.Any(char.IsWhiteSpace))
+                    {
+                        _diagnostics.ReportError("AOL3044", $"Command '{c.Name}': each entry in 'hosts' must be a bare hostname string literal", elem.Span);
+                    }
+                }
+            }
+        }
+
+        var timeoutExpr = c.Timeout ?? c.Limits?.Timeout;
+        if (timeoutExpr is not null)
+        {
+            if (!SandboxPlatformLimits.TryParseDuration(timeoutExpr, out var dur))
+                _diagnostics.ReportError("AOL3040", $"Command '{c.Name}' timeout must be a positive duration (for example '10 minutes')", timeoutExpr.Span);
+            else if (dur > SandboxPlatformLimits.MaxCommandTimeout)
+                _diagnostics.ReportError("AOL3040", $"Command '{c.Name}' timeout {dur} exceeds the platform maximum of {SandboxPlatformLimits.MaxCommandTimeout}", timeoutExpr.Span);
+        }
+
+        if (c.Limits is { } lim)
+        {
+            if (lim.Cpu is not null)
+            {
+                if (!SandboxPlatformLimits.TryParseCpu(lim.Cpu, out var cpu))
+                    _diagnostics.ReportError("AOL3040", $"Command '{c.Name}' CPU limit must be a positive number of cores", lim.Cpu.Span);
+                else if (cpu > SandboxPlatformLimits.MaxCommandCpu)
+                    _diagnostics.ReportError("AOL3040", $"Command '{c.Name}' CPU limit {cpu} exceeds the platform maximum of {SandboxPlatformLimits.MaxCommandCpu} cores", lim.Cpu.Span);
+            }
+            if (lim.Memory is not null)
+                CheckSizeLimit($"Command '{c.Name}'", "memory", lim.Memory, SandboxPlatformLimits.MaxCommandMemoryBytes);
+            if (lim.Output is not null)
+                CheckSizeLimit($"Command '{c.Name}'", "output", lim.Output, SandboxPlatformLimits.MaxCommandOutputBytes);
+        }
+    }
+
+    private void CheckSizeLimit(string owner, string name, Expr expr, long maxBytes)
+    {
+        if (!SandboxPlatformLimits.TryParseSizeBytes(expr, out var bytes))
+            _diagnostics.ReportError("AOL3040", $"{owner} {name} limit must be a positive size quantity (such as '4 GB' or '64 KB')", expr.Span);
+        else if (bytes > maxBytes)
+            _diagnostics.ReportError("AOL3040", $"{owner} {name} limit ({bytes} bytes) exceeds the platform maximum ({maxBytes} bytes)", expr.Span);
+    }
+
+    private static bool IsPinnedGitCommit(string commit) =>
+        commit.Length is >= 7 and <= 64 && commit.All(c => c is (>= '0' and <= '9') or (>= 'a' and <= 'f') or (>= 'A' and <= 'F'));
 
 }

@@ -27,7 +27,7 @@ public sealed class Parser
     private int _pos;
 
     private static readonly HashSet<string> UnitWords =
-        ["USD", "EUR", "GBP", "tokens", "min", "sec", "hour", "hours", "day", "days", "ms"];
+        ["USD", "EUR", "GBP", "tokens", "min", "minute", "minutes", "sec", "second", "seconds", "s", "m", "h", "d", "hour", "hours", "day", "days", "ms", "B", "KB", "MB", "GB", "KiB", "MiB", "GiB", "cores"];
 
     public Parser(List<Token> tokens, DiagnosticBag diagnostics)
     {
@@ -160,6 +160,8 @@ public sealed class Parser
             SyntaxKind.EvaluatorKeyword => ParseEvaluatorDecl(isPublic),
             SyntaxKind.ApplicationKeyword => ParseApplicationDecl(isPublic),
             SyntaxKind.TestKeyword => ParseTestDecl(),
+            SyntaxKind.Identifier when Current.Text == "workspace" => ParseWorkspaceDecl(isPublic),
+            SyntaxKind.Identifier when Current.Text == "command" => ParseCommandDecl(isPublic),
             _ => UnrecognizedDeclaration(),
         };
     }
@@ -858,6 +860,200 @@ public sealed class Parser
         }
         Expect(SyntaxKind.CloseBrace, "to close the remediate block");
         return steps;
+    }
+
+    // ----- workspace & command (ADR-0058) -----
+
+    private WorkspaceDecl ParseWorkspaceDecl(bool isPublic)
+    {
+        int start = Current.Span.Start;
+        Advance(); // contextual 'workspace'
+        string name = Expect(SyntaxKind.Identifier, "as workspace name").Text;
+        Expect(SyntaxKind.OpenBrace, "to start the workspace body");
+
+        WorkspaceSourceDecl? source = null;
+        string? image = null;
+        WorkspaceLimitsDecl? limits = null;
+
+        while (!Is(SyntaxKind.CloseBrace) && !Is(SyntaxKind.EndOfFile))
+        {
+            if (Is(SyntaxKind.Semicolon)) { Advance(); continue; }
+            if (Is(SyntaxKind.Identifier) && Current.Text == "source")
+            {
+                int srcStart = Current.Span.Start;
+                Advance();
+                string kindText = Expect(SyntaxKind.Identifier, "after 'source' (expected 'git' or 'folder')").Text;
+                if (kindText == "git")
+                {
+                    string url = Expect(SyntaxKind.StringLiteral, "as git repository URL").Value as string ?? "";
+                    string? commit = null;
+                    if (Is(SyntaxKind.AtKeyword))
+                    {
+                        Advance();
+                        if (Is(SyntaxKind.Identifier) && Current.Text == "commit") Advance();
+                        else _diagnostics.ReportError("AOL2025", "Expected 'commit' after 'at' in workspace git source", Current.Span);
+                        commit = Expect(SyntaxKind.StringLiteral, "as pinned git commit SHA").Value as string ?? "";
+                    }
+                    source = new WorkspaceSourceDecl(WorkspaceSourceKind.Git, url, commit, SpanTo(srcStart));
+                }
+                else if (kindText == "folder")
+                {
+                    string path = Expect(SyntaxKind.StringLiteral, "as workspace folder path").Value as string ?? "";
+                    source = new WorkspaceSourceDecl(WorkspaceSourceKind.Folder, path, null, SpanTo(srcStart));
+                }
+                else
+                {
+                    _diagnostics.ReportError("AOL2025", $"Unsupported workspace source kind '{kindText}' (expected 'git' or 'folder')", Current.Span);
+                }
+            }
+            else if (Is(SyntaxKind.Identifier) && Current.Text == "image")
+            {
+                Advance();
+                image = Expect(SyntaxKind.StringLiteral, "as container image reference").Value as string ?? "";
+            }
+            else if (Is(SyntaxKind.Identifier) && Current.Text == "limits")
+            {
+                limits = ParseWorkspaceLimits();
+            }
+            else
+            {
+                _diagnostics.ReportError("AOL2026", $"'{Current.Text}' is not a supported workspace member (expected 'source', 'image' or 'limits')", Current.Span);
+                Advance();
+            }
+        }
+
+        Expect(SyntaxKind.CloseBrace, "to close the workspace body");
+        return new WorkspaceDecl(isPublic, name, source, image, limits, ConsumeDocCommentBefore(), SpanTo(start));
+    }
+
+    private WorkspaceLimitsDecl ParseWorkspaceLimits()
+    {
+        int start = Current.Span.Start;
+        Advance(); // 'limits'
+        Expect(SyntaxKind.OpenBrace, "to start workspace limits");
+        Expr? memory = null, disk = null, files = null;
+        while (!Is(SyntaxKind.CloseBrace) && !Is(SyntaxKind.EndOfFile))
+        {
+            if (Is(SyntaxKind.Comma) || Is(SyntaxKind.Semicolon)) { Advance(); continue; }
+            string key = Current.Text;
+            if (Is(SyntaxKind.Identifier) && key is "memory" or "disk" or "files")
+            {
+                Advance();
+                var value = ParseExpression();
+                switch (key)
+                {
+                    case "memory": memory = value; break;
+                    case "disk": disk = value; break;
+                    case "files": files = value; break;
+                }
+            }
+            else
+            {
+                _diagnostics.ReportError("AOL2027", $"Unknown workspace limit '{Current.Text}' (expected 'memory', 'disk' or 'files')", Current.Span);
+                Advance();
+            }
+        }
+        Expect(SyntaxKind.CloseBrace, "to close workspace limits");
+        return new WorkspaceLimitsDecl(memory, disk, files, SpanTo(start));
+    }
+
+    private CommandDecl ParseCommandDecl(bool isPublic)
+    {
+        int start = Current.Span.Start;
+        Advance(); // contextual 'command'
+        string name = Expect(SyntaxKind.Identifier, "as command name").Text;
+        Expect(SyntaxKind.InKeyword, "after command name (expected 'in <Workspace>')");
+        string workspaceName = Expect(SyntaxKind.Identifier, "as workspace name").Text;
+        Expect(SyntaxKind.OpenBrace, "to start the command body");
+
+        Expr? run = null;
+        var parameters = new List<CommandParameterDecl>();
+        Expr? hosts = null;
+        Expr? timeout = null;
+        CommandLimitsDecl? limits = null;
+
+        while (!Is(SyntaxKind.CloseBrace) && !Is(SyntaxKind.EndOfFile))
+        {
+            if (Is(SyntaxKind.Semicolon)) { Advance(); continue; }
+            if (Is(SyntaxKind.Identifier) && Current.Text == "run")
+            {
+                Advance();
+                run = ParseExpression();
+            }
+            else if (Is(SyntaxKind.Identifier) && Current.Text == "parameter")
+            {
+                int pStart = Current.Span.Start;
+                Advance();
+                string paramName = Expect(SyntaxKind.Identifier, "as command parameter name").Text;
+                TypeRef? paramType = null;
+                if (Is(SyntaxKind.Colon))
+                {
+                    Advance();
+                    paramType = ParseTypeRef();
+                }
+                string? pattern = null;
+                if (Is(SyntaxKind.Identifier) && Current.Text == "matching")
+                {
+                    Advance();
+                    pattern = Expect(SyntaxKind.StringLiteral, "as parameter pattern regex").Value as string ?? "";
+                }
+                parameters.Add(new CommandParameterDecl(paramName, paramType, pattern, SpanTo(pStart)));
+            }
+            else if (Is(SyntaxKind.Identifier) && Current.Text == "hosts")
+            {
+                Advance();
+                hosts = ParseExpression();
+            }
+            else if (Is(SyntaxKind.Identifier) && Current.Text == "timeout")
+            {
+                Advance();
+                timeout = ParseExpression();
+            }
+            else if (Is(SyntaxKind.Identifier) && Current.Text == "limits")
+            {
+                limits = ParseCommandLimits();
+            }
+            else
+            {
+                _diagnostics.ReportError("AOL2028", $"'{Current.Text}' is not a supported command member (expected 'run', 'parameter', 'hosts', 'timeout' or 'limits')", Current.Span);
+                Advance();
+            }
+        }
+
+        Expect(SyntaxKind.CloseBrace, "to close the command body");
+        return new CommandDecl(isPublic, name, workspaceName, run, parameters, hosts, timeout, limits, ConsumeDocCommentBefore(), SpanTo(start));
+    }
+
+    private CommandLimitsDecl ParseCommandLimits()
+    {
+        int start = Current.Span.Start;
+        Advance(); // 'limits'
+        Expect(SyntaxKind.OpenBrace, "to start command limits");
+        Expr? cpu = null, memory = null, output = null, timeout = null;
+        while (!Is(SyntaxKind.CloseBrace) && !Is(SyntaxKind.EndOfFile))
+        {
+            if (Is(SyntaxKind.Comma) || Is(SyntaxKind.Semicolon)) { Advance(); continue; }
+            string key = Current.Text;
+            if ((Is(SyntaxKind.Identifier) && key is "cpu" or "memory" or "timeout") || Is(SyntaxKind.OutputKeyword))
+            {
+                Advance();
+                var value = ParseExpression();
+                switch (key)
+                {
+                    case "cpu": cpu = value; break;
+                    case "memory": memory = value; break;
+                    case "output": output = value; break;
+                    case "timeout": timeout = value; break;
+                }
+            }
+            else
+            {
+                _diagnostics.ReportError("AOL2029", $"Unknown command limit '{Current.Text}' (expected 'cpu', 'memory', 'output' or 'timeout')", Current.Span);
+                Advance();
+            }
+        }
+        Expect(SyntaxKind.CloseBrace, "to close command limits");
+        return new CommandLimitsDecl(cpu, memory, output, timeout, SpanTo(start));
     }
 
     // ----- application -----

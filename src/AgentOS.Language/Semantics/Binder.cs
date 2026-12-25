@@ -41,6 +41,8 @@ public sealed class Binder
                 EvaluatorDecl e => e.Name,
                 TraitDecl t => t.Name,
                 AgentDecl a => a.Name,
+                WorkspaceDecl w => w.Name,
+                CommandDecl c => c.Name,
                 ApplicationDecl a => a.Name,
                 _ => null,
             };
@@ -90,6 +92,12 @@ public sealed class Binder
 
     public AgentDecl? FindAgent(string name) =>
         Declarations.GetValueOrDefault(name) as AgentDecl;
+
+    public WorkspaceDecl? FindWorkspace(string name) =>
+        Declarations.GetValueOrDefault(name) as WorkspaceDecl;
+
+    public CommandDecl? FindCommand(string name) =>
+        Declarations.GetValueOrDefault(name) as CommandDecl;
 
     /// <summary>True if this name is plausibly resolvable once cross-module resolution exists (locally declared or imported).</summary>
     public bool IsKnownOrImported(string name) => Declarations.ContainsKey(name) || ImportedLeafNames.Contains(name);

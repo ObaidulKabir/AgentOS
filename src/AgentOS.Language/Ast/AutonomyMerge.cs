@@ -15,13 +15,22 @@ public static class AutonomyMerge
     /// must not merge or one would silently replace the other.</summary>
     public static string ActionKey(AutonomyRule rule)
     {
-        var words = rule.Action.Split(' ', 3, StringSplitOptions.RemoveEmptyEntries);
+        var words = rule.Action.Split(' ', 4, StringSplitOptions.RemoveEmptyEntries);
         if (words.Length == 0)
         {
             return "";
         }
 
-        return words.Length > 1 && words[0] == "call" ? $"call {words[1]}" : words[0];
+        var index = rule.Verdict == AutonomyVerdict.RequireApproval && words[0] == "for" ? 1 : 0;
+        if (index >= words.Length)
+        {
+            return "";
+        }
+
+        var verb = words[index];
+        return index + 1 < words.Length && verb is "call" or "run" or "read" or "write" or "message"
+            ? $"{verb} {words[index + 1]}"
+            : verb;
     }
 
     /// <summary>

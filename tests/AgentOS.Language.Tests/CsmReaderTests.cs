@@ -15,6 +15,18 @@ public class CsmReaderTests
         type Ratio = Decimal where value in 0.0..1.0
         trait Cites { autonomy { deny publish } }
         capability A(x: Text) -> Text { effects none }
+        workspace Repo {
+          source git "https://github.com/acme/shop" at commit "0123456789abcdef0123456789abcdef01234567"
+          image "mcr.microsoft.com/dotnet/sdk@sha256:0123456789abcdef"
+          limits { memory 4 GB, disk 10 GB, files 10000 }
+        }
+        command Test in Repo {
+          run ["dotnet", "test", "--no-restore", "--filter", filter]
+          parameter filter: Text matching "^[A-Za-z0-9_.=&|]{0,200}$"
+          hosts ["api.nuget.org"]
+          timeout 10 minutes
+          limits { cpu 2, memory 4 GB, output 64 KB }
+        }
         agent Writer with Cites {
           role "x"
           provides A

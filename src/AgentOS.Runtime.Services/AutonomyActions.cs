@@ -55,6 +55,9 @@ public static class AutonomyActions
         ["split"] = (AdmissionActions.WorkSplit, VerbEnforcement.Admission),
         ["allocate"] = ("resource.allocate", VerbEnforcement.Admission),
         ["ask"] = (AdmissionActions.Ask, VerbEnforcement.Admission),
+        ["run"] = (AdmissionActions.CommandRun, VerbEnforcement.Admission),
+        ["read"] = (AdmissionActions.ReadInternal, VerbEnforcement.Admission),
+        ["write"] = (AdmissionActions.WriteInternal, VerbEnforcement.Admission),
     };
 
     /// <summary>
@@ -104,6 +107,28 @@ public static class AutonomyActions
             return Checker.TryReadAskRule(words, out var role, out var timeout)
                 ? new AutonomyAction(verb, AdmissionActions.Ask, VerbEnforcement.Admission, Role: role, AskTimeout: timeout)
                 : new AutonomyAction(verb, AdmissionActions.Ask, VerbEnforcement.NotYet, "an ask rule reads 'ask by role <role>' with an optional positive 'within 30m'");
+        }
+
+        // Sandbox verbs (ADR-0058, decisions 4 and 5): 'run <Command>', 'read <Workspace>', 'write <Workspace>'.
+        if (verb == "run" && words.Length > 1)
+        {
+            return words.Length == 2
+                ? new AutonomyAction(verb, AdmissionActions.RunCommand(words[1]), VerbEnforcement.Admission)
+                : new AutonomyAction(verb, AdmissionActions.CommandRun, VerbEnforcement.NotYet, "a run rule reads 'run <Command>'");
+        }
+
+        if (verb == "read" && words.Length > 1)
+        {
+            return words.Length == 2
+                ? new AutonomyAction(verb, AdmissionActions.ReadWorkspace(words[1]), VerbEnforcement.Admission)
+                : new AutonomyAction(verb, AdmissionActions.ReadInternal, VerbEnforcement.NotYet, "a read rule reads 'read <Workspace>'");
+        }
+
+        if (verb == "write" && words.Length > 1)
+        {
+            return words.Length == 2
+                ? new AutonomyAction(verb, AdmissionActions.WriteWorkspace(words[1]), VerbEnforcement.Admission)
+                : new AutonomyAction(verb, AdmissionActions.WriteInternal, VerbEnforcement.NotYet, "a write rule reads 'write <Workspace>'");
         }
 
         if (verb == "call" && words.Length > 1)

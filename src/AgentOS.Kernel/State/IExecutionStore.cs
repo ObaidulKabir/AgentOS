@@ -405,3 +405,11 @@ public sealed record AllocationCommit(
     PendingEvent Event,
     long ExpectedRevision,
     WorkAllocation? Allocation) : CommitRequest(Tenant, ExecutionId, Idempotency, Event);
+
+/// <summary>Records an admitted request to run a declared command (ADR-0058, slice 1 — no sandbox runs yet).</summary>
+public sealed record RunCommandCommit(
+    TenantId Tenant,
+    ExecutionId ExecutionId,
+    IdempotencyRecord Idempotency,
+    PendingEvent Event,
+    long ExpectedRevision) : CommitRequest(Tenant, ExecutionId, Idempotency, Event);

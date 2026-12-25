@@ -246,8 +246,21 @@ public static class AdmissionActions
     /// <summary>A person deciding a parked approval request (ADR-0056, decision 3).</summary>
     public const string DecideApproval = "approval.decide";
 
+    /// <summary>Running a declared command in an isolated workspace (ADR-0058, decision 5).</summary>
+    public const string CommandRun = "command.run";
+    /// <summary>Reading files inside a declared workspace (ADR-0058, decision 5).</summary>
+    public const string ReadInternal = "read.internal";
+    /// <summary>Writing files inside a declared workspace (ADR-0058, decision 5).</summary>
+    public const string WriteInternal = "write.internal";
+
     /// <summary>The autonomy action for messaging one recipient. Autonomy is checked per recipient (ADR-0042).</summary>
     public static string MessageTo(string recipient) => Message + ":" + recipient;
+    /// <summary>The autonomy/policy action for running one declared command (ADR-0058, decision 5).</summary>
+    public static string RunCommand(string commandName) => CommandRun + ":" + commandName;
+    /// <summary>The autonomy/policy action for reading one declared workspace (ADR-0058, decision 5).</summary>
+    public static string ReadWorkspace(string workspaceName) => ReadInternal + ":" + workspaceName;
+    /// <summary>The autonomy/policy action for writing one declared workspace (ADR-0058, decision 5).</summary>
+    public static string WriteWorkspace(string workspaceName) => WriteInternal + ":" + workspaceName;
 }
 
 /// <summary>The effect classes a capability may declare (AOL §4.3; ADR-0039).</summary>
@@ -271,6 +284,21 @@ public enum AutonomyDecision
 /// </summary>
 public sealed record DeclaredExternalAgent(string Name, string Skill, decimal PricePerTaskUsd, string CardHash);
 
+/// <summary>One parameter of a declared command: its name, scalar type and regex pattern (ADR-0058, decision 4).</summary>
+public sealed record DeclaredCommandParameter(string Name, string Type, string Pattern);
+
+/// <summary>A command declared by the application for isolated execution (ADR-0058, decisions 4 and 5).</summary>
+public sealed record DeclaredCommand(
+    string Name,
+    string Workspace,
+    IReadOnlyList<string> Arguments,
+    IReadOnlyList<DeclaredCommandParameter> Parameters,
+    IReadOnlyList<string>? Hosts = null,
+    TimeSpan? Timeout = null,
+    decimal? CpuLimit = null,
+    long? MemoryLimitBytes = null,
+    long? OutputLimitBytes = null);
+
 public sealed class AdmissionCatalog
 {
     private readonly HashSet<PrincipalId> _known;
@@ -284,6 +312,7 @@ public sealed class AdmissionCatalog
     private readonly HashSet<DeclaredProfile> _profiles;
     private readonly AccessRegistry? _access;
     private readonly Dictionary<string, DeclaredExternalAgent> _externalAgents;
+    private readonly Dictionary<string, DeclaredCommand> _commands;
 
     public AdmissionCatalog(
         IEnumerable<PrincipalId> knownPrincipals,
@@ -299,7 +328,8 @@ public sealed class AdmissionCatalog
         IEnumerable<TokenBudgetRule>? tokens = null,
         IEnumerable<DeclaredExternalAgent>? externalAgents = null,
         TimeSpan? questionTimeout = null,
-        TimeSpan? approvalTimeout = null)
+        TimeSpan? approvalTimeout = null,
+        IEnumerable<DeclaredCommand>? commands = null)
     {
         ArgumentNullException.ThrowIfNull(knownPrincipals);
         ArgumentNullException.ThrowIfNull(grants);
@@ -315,6 +345,7 @@ public sealed class AdmissionCatalog
         Splits = splits ?? SplitLimits.Default;
         _access = access;
         _externalAgents = (externalAgents ?? []).ToDictionary(agent => agent.Name, StringComparer.Ordinal);
+        _commands = (commands ?? []).ToDictionary(cmd => cmd.Name, StringComparer.Ordinal);
         QuestionTimeout = questionTimeout ?? TimeSpan.FromHours(1);
         ArgumentOutOfRangeException.ThrowIfLessThan(QuestionTimeout, TimeSpan.FromMilliseconds(1), nameof(questionTimeout));
         ApprovalTimeout = approvalTimeout ?? TimeSpan.FromHours(24);
@@ -324,15 +355,23 @@ public sealed class AdmissionCatalog
     /// <summary>This catalog, with callers registered in <paramref name="access"/> known and granted as it says (ADR-0046).</summary>
     public AdmissionCatalog WithAccess(AccessRegistry access) =>
         new(_known, _grants, _autonomy, _policies, _modelCalls, _money, _warnAt, _profiles, Splits, access ?? throw new ArgumentNullException(nameof(access)), _tokens,
-            _externalAgents.Values, QuestionTimeout, ApprovalTimeout);
+            _externalAgents.Values, QuestionTimeout, ApprovalTimeout, _commands.Values);
 
     /// <summary>This catalog, with the external agents the deployment's agents file names (ADR-0055).</summary>
     public AdmissionCatalog WithExternalAgents(IEnumerable<DeclaredExternalAgent> agents) =>
         new(_known, _grants, _autonomy, _policies, _modelCalls, _money, _warnAt, _profiles, Splits, _access, _tokens,
-            agents ?? throw new ArgumentNullException(nameof(agents)), QuestionTimeout, ApprovalTimeout);
+            agents ?? throw new ArgumentNullException(nameof(agents)), QuestionTimeout, ApprovalTimeout, _commands.Values);
+
+    /// <summary>This catalog, with the declared commands compiled from the application (ADR-0058).</summary>
+    public AdmissionCatalog WithCommands(IEnumerable<DeclaredCommand> commands) =>
+        new(_known, _grants, _autonomy, _policies, _modelCalls, _money, _warnAt, _profiles, Splits, _access, _tokens,
+            _externalAgents.Values, QuestionTimeout, ApprovalTimeout, commands ?? throw new ArgumentNullException(nameof(commands)));
 
     /// <summary>The declared external agent with this name, or null when the deployment names none (ADR-0055).</summary>
     public DeclaredExternalAgent? ExternalAgent(string name) => _externalAgents.GetValueOrDefault(name);
+
+    /// <summary>The declared command with this name, or null when the application declares none (ADR-0058).</summary>
+    public DeclaredCommand? Command(string name) => _commands.GetValueOrDefault(name);
 
     /// <summary>How large splits may grow in this deployment (ADR-0043).</summary>
     public SplitLimits Splits { get; }
@@ -444,6 +483,23 @@ public sealed class AdmissionCatalog
         return AutonomyDecision.DefaultDeny;
     }
 
+    /// <summary>
+    /// Evaluates autonomy for a declared command by combining rules for <c>command.run:&lt;commandName&gt;</c>
+    /// and bare <c>command.run</c>. Most restrictive wins: deny, then require-approval, then allow, else default-deny (ADR-0058).
+    /// </summary>
+    public AutonomyDecision AutonomyForCommand(PrincipalId agent, string commandName)
+    {
+        var specific = AdmissionActions.RunCommand(commandName);
+        var rules = _autonomy.Where(rule => rule.Agent == agent && (rule.ActionKey == specific || rule.ActionKey == AdmissionActions.CommandRun)).ToArray();
+        if (rules.Any(rule => rule.Verdict == AutonomyVerdict.Deny))
+            return AutonomyDecision.Deny;
+        if (rules.Any(rule => rule.Verdict == AutonomyVerdict.RequireApproval))
+            return AutonomyDecision.RequireApproval;
+        if (rules.Any(rule => rule.Verdict == AutonomyVerdict.Allow))
+            return AutonomyDecision.Allow;
+        return AutonomyDecision.DefaultDeny;
+    }
+
     /// <summary>Deny wins over require-approval, which wins over allow. No rule allows the action.</summary>
     public PolicyDecision PolicyFor(string actionKey)
     {
@@ -458,6 +514,18 @@ public sealed class AdmissionCatalog
             return PolicyDecision.RequireApproval;
         }
 
+        return PolicyDecision.Allow;
+    }
+
+    /// <summary>Evaluates application policy for a declared command across <c>command.run:&lt;commandName&gt;</c> and bare <c>command.run</c>.</summary>
+    public PolicyDecision PolicyForCommand(string commandName)
+    {
+        var specific = AdmissionActions.RunCommand(commandName);
+        var rules = _policies.Where(rule => rule.ActionKey == specific || rule.ActionKey == AdmissionActions.CommandRun).ToArray();
+        if (rules.Any(rule => rule.Verdict == AutonomyVerdict.Deny))
+            return PolicyDecision.Deny;
+        if (rules.Any(rule => rule.Verdict == AutonomyVerdict.RequireApproval))
+            return PolicyDecision.RequireApproval;
         return PolicyDecision.Allow;
     }
 

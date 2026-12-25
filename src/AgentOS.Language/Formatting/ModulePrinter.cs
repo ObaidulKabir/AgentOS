@@ -48,6 +48,8 @@ public static class ModulePrinter
         EvaluatorDecl e => PrintEvaluator(e),
         TraitDecl t => PrintTrait(t),
         TestDecl t => PrintTest(t),
+        WorkspaceDecl w => PrintWorkspace(w),
+        CommandDecl c => PrintCommandDecl(c),
         ApplicationDecl a => PrintApplication(a),
         _ => throw new NotSupportedException($"Cannot print declaration {decl.GetType().Name}"),
     };
@@ -342,6 +344,57 @@ public static class ModulePrinter
             sb.AppendLine("  }");
         }
 
+        sb.AppendLine("}");
+        return sb.ToString();
+    }
+
+    private static string PrintWorkspace(WorkspaceDecl w)
+    {
+        var sb = new StringBuilder();
+        sb.AppendLine($"{Vis(w.IsPublic)}workspace {w.Name} {{");
+        if (w.Source is { } src)
+        {
+            if (src.Kind == WorkspaceSourceKind.Git)
+                sb.AppendLine($"  source git {ExprPrinter.Quote(src.Location)}" + (src.Commit is null ? "" : $" at commit {ExprPrinter.Quote(src.Commit)}"));
+            else
+                sb.AppendLine($"  source folder {ExprPrinter.Quote(src.Location)}");
+        }
+        if (w.Image is not null) sb.AppendLine($"  image {ExprPrinter.Quote(w.Image)}");
+        if (w.Limits is { } lim)
+        {
+            var parts = new List<string>();
+            if (lim.Memory is not null) parts.Add($"memory {ExprPrinter.Print(lim.Memory)}");
+            if (lim.Disk is not null) parts.Add($"disk {ExprPrinter.Print(lim.Disk)}");
+            if (lim.Files is not null) parts.Add($"files {ExprPrinter.Print(lim.Files)}");
+            if (parts.Count > 0) sb.AppendLine($"  limits {{ {string.Join(", ", parts)} }}");
+        }
+        sb.AppendLine("}");
+        return sb.ToString();
+    }
+
+    private static string PrintCommandDecl(CommandDecl c)
+    {
+        var sb = new StringBuilder();
+        sb.AppendLine($"{Vis(c.IsPublic)}command {c.Name} in {c.WorkspaceName} {{");
+        if (c.Run is not null) sb.AppendLine($"  run {ExprPrinter.Print(c.Run)}");
+        foreach (var p in c.Parameters)
+        {
+            sb.Append($"  parameter {p.Name}");
+            if (p.Type is not null) sb.Append($": {PrintTypeRef(p.Type)}");
+            if (p.Pattern is not null) sb.Append($" matching {ExprPrinter.Quote(p.Pattern)}");
+            sb.AppendLine();
+        }
+        if (c.Hosts is not null) sb.AppendLine($"  hosts {ExprPrinter.Print(c.Hosts)}");
+        if (c.Timeout is not null) sb.AppendLine($"  timeout {ExprPrinter.Print(c.Timeout)}");
+        if (c.Limits is { } lim)
+        {
+            var parts = new List<string>();
+            if (lim.Cpu is not null) parts.Add($"cpu {ExprPrinter.Print(lim.Cpu)}");
+            if (lim.Memory is not null) parts.Add($"memory {ExprPrinter.Print(lim.Memory)}");
+            if (lim.Output is not null) parts.Add($"output {ExprPrinter.Print(lim.Output)}");
+            if (lim.Timeout is not null) parts.Add($"timeout {ExprPrinter.Print(lim.Timeout)}");
+            if (parts.Count > 0) sb.AppendLine($"  limits {{ {string.Join(", ", parts)} }}");
+        }
         sb.AppendLine("}");
         return sb.ToString();
     }

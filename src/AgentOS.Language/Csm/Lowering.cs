@@ -35,6 +35,8 @@ public sealed class Lowering
                 AgentDecl a => lowering.LowerAgent(module.ModuleName, a),
                 ContractDecl c => lowering.LowerContract(module.ModuleName, c),
                 EvaluatorDecl e => lowering.LowerEvaluator(module.ModuleName, e),
+                WorkspaceDecl w => lowering.LowerWorkspace(module.ModuleName, w),
+                CommandDecl c => lowering.LowerCommand(module.ModuleName, c),
                 ApplicationDecl a => lowering.LowerApplication(module.ModuleName, a),
                 TraitDecl => null, // referenced by id from agents that compose with it; not a top-level CSM node of its own
                 TestDecl => null, // AOL §12.3: tests are excluded from the deployed package, not lowered
@@ -165,6 +167,46 @@ public sealed class Lowering
 
         return new CsmObjective(o.Name, o.Kind.ToString(), workItems,
             o.Outcome?.Name, o.Outcome is null ? null : Slice(o.Outcome.Value.Value));
+    }
+
+    private WorkspaceCsm LowerWorkspace(string module, WorkspaceDecl w)
+    {
+        long? files = w.Limits?.Files is IntLiteralExpr intLit ? intLit.Value : null;
+        return new WorkspaceCsm(
+            Id(module, "workspace", w.Name),
+            w.Name,
+            w.Source?.Kind.ToString() ?? "",
+            w.Source?.Location ?? "",
+            w.Source?.Commit,
+            w.Image,
+            w.Limits?.Memory is { } mem ? Slice(mem) : null,
+            w.Limits?.Disk is { } disk ? Slice(disk) : null,
+            files);
+    }
+
+    private CommandCsm LowerCommand(string module, CommandDecl c)
+    {
+        var args = c.Run is ListExpr list
+            ? list.Elements.Select(e => e is StringLiteralExpr s ? s.Value : Slice(e)).ToList()
+            : [];
+        var parameters = c.Parameters
+            .Select(p => new CsmCommandParameter(p.Name, p.Type?.Name ?? "", p.Pattern ?? ""))
+            .ToList();
+        var hosts = c.Hosts is ListExpr hostList
+            ? hostList.Elements.OfType<StringLiteralExpr>().Select(s => s.Value).ToList()
+            : [];
+        var timeout = c.Timeout ?? c.Limits?.Timeout;
+        return new CommandCsm(
+            Id(module, "command", c.Name),
+            c.Name,
+            c.WorkspaceName,
+            args,
+            parameters,
+            hosts,
+            timeout is null ? null : Slice(timeout),
+            c.Limits?.Cpu is { } cpu ? Slice(cpu) : null,
+            c.Limits?.Memory is { } mem ? Slice(mem) : null,
+            c.Limits?.Output is { } output ? Slice(output) : null);
     }
 
 }

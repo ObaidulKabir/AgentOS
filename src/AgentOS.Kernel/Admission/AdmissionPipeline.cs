@@ -1,4 +1,6 @@
+using System.Globalization;
 using System.Text.Json;
+using System.Text.RegularExpressions;
 using AgentOS.Abstractions;
 using AgentOS.Kernel.State;
 
@@ -153,6 +155,60 @@ public sealed class AdmissionPipeline
 
         if (command.Issuer.Origin == CommandOrigin.Agent)
         {
+            // Declared command checks run at the autonomy stage before anything runs (ADR-0058, decision 5).
+            if (command.Payload is RunCommandPayload runCmd)
+            {
+                var declared = _catalog.Command(runCmd.CommandName);
+                if (declared is null)
+                {
+                    return await RejectAsync(epoch, command, AdmissionStage.Autonomy, "command-undeclared", "autonomy",
+                        $"Command '{runCmd.CommandName}' is not declared by this application.", trace, appendToExecution: true, cancellationToken).ConfigureAwait(false);
+                }
+
+                var runDecision = _catalog.AutonomyForCommand(command.Issuer.Id, runCmd.CommandName);
+                if (runDecision == AutonomyDecision.RequireApproval)
+                {
+                    var specificKey = AdmissionActions.RunCommand(runCmd.CommandName);
+                    var role = _catalog.AutonomyApprovalRoleFor(command.Issuer.Id, specificKey)
+                        ?? _catalog.AutonomyApprovalRoleFor(command.Issuer.Id, AdmissionActions.CommandRun);
+                    if (IsApprovalSatisfied(visible, satisfiedApproval, AdmissionStage.Autonomy, role ?? "approver", command))
+                    {
+                        trace.Add(new StageTrace(AdmissionStage.Autonomy, "approval-satisfied", StageOutcome.Passed));
+                    }
+                    else if (visible is not null)
+                    {
+                        var timeout = _catalog.AutonomyApprovalTimeoutFor(command.Issuer.Id, specificKey, role);
+                        return await ParkForApprovalAsync(epoch, command, visible, AdmissionStage.Autonomy, "require-approval", role ?? "approver", timeout, trace, cancellationToken).ConfigureAwait(false);
+                    }
+                    else
+                    {
+                        return await RejectAsync(epoch, command, AdmissionStage.Autonomy, "require-approval", "autonomy",
+                            "This action requires approval, which cannot be parked without a running execution.", trace, appendToExecution: false, cancellationToken).ConfigureAwait(false);
+                    }
+                }
+                else if (runDecision != AutonomyDecision.Allow)
+                {
+                    var (rule, message) = runDecision switch
+                    {
+                        AutonomyDecision.Deny => ("autonomy-deny", $"The agent's autonomy denies running command '{runCmd.CommandName}'."),
+                        _ => ("default-deny", $"The agent has no allow rule for running command '{runCmd.CommandName}'."),
+                    };
+                    return await RejectAsync(epoch, command, AdmissionStage.Autonomy, rule, "autonomy", message, trace, appendToExecution: true, cancellationToken).ConfigureAwait(false);
+                }
+
+                if (!TryCheckCommandParameters(declared, runCmd, out var paramProblem))
+                {
+                    return await RejectAsync(epoch, command, AdmissionStage.Autonomy, paramProblem.Rule, "autonomy",
+                        paramProblem.Message, trace, appendToExecution: true, cancellationToken).ConfigureAwait(false);
+                }
+
+                if (runDecision == AutonomyDecision.Allow)
+                {
+                    trace.Add(new StageTrace(AdmissionStage.Autonomy, "autonomy-allows", StageOutcome.Passed));
+                }
+            }
+            else
+            {
             // A message is checked against its recipient (ADR-0042); every other command against its action.
             var autonomyAction = command.Payload is PostInteractionPayload posted ? AdmissionActions.MessageTo(posted.Recipient) : action;
             var decision = _catalog.AutonomyFor(command.Issuer.Id, autonomyAction);
@@ -228,13 +284,16 @@ public sealed class AdmissionPipeline
             {
                 trace.Add(new StageTrace(AdmissionStage.Autonomy, "autonomy-allows", StageOutcome.Passed));
             }
+            }
         }
         else
         {
             trace.Add(new StageTrace(AdmissionStage.Autonomy, "not-agent-origin", StageOutcome.Passed));
         }
 
-        var policy = _catalog.PolicyFor(action);
+        var policy = command.Payload is RunCommandPayload runPolicy
+            ? _catalog.PolicyForCommand(runPolicy.CommandName)
+            : _catalog.PolicyFor(action);
         if (policy == PolicyDecision.Deny)
         {
             return await RejectAsync(epoch, command, AdmissionStage.Policy, "policy-deny", "policy", "Policy denies this action.", trace, appendToExecution: true, cancellationToken).ConfigureAwait(false);
@@ -593,6 +652,18 @@ public sealed class AdmissionPipeline
                 command.ExpectedRevision ?? throw new InvalidOperationException("State stage requires a revision."),
                 splitItems),
             AskQuestionPayload asked => AskCommitFor(command, record, visible!, asked),
+            RunCommandPayload runCmd => new RunCommandCommit(
+                command.Tenant,
+                command.ExecutionId,
+                record,
+                EventFor(command, EventTypes.CommandRunRequested, JsonSerializer.Serialize(new
+                {
+                    workItemName = runCmd.WorkItemName,
+                    commandName = runCmd.CommandName,
+                    callKey = runCmd.CallKey,
+                    parameters = runCmd.Parameters ?? new Dictionary<string, string>(),
+                })),
+                command.ExpectedRevision ?? throw new InvalidOperationException("State stage requires a revision.")),
             AnswerQuestionPayload answered => new AnswerQuestionCommit(
                 command.Tenant,
                 command.ExecutionId,
@@ -1082,6 +1153,30 @@ public sealed class AdmissionPipeline
             case CommandTypes.DecideApproval when command.Payload is DecideApprovalPayload decide:
                 return CheckText(decide.ApprovalId, "approval-id", "Approval id", MaxNameLength, out problem)
                     && (decide.Reason is null || CheckText(decide.Reason, "reason", "Reason", MaxReasonLength, out problem));
+            case CommandTypes.RunCommand when command.Payload is RunCommandPayload runCmd:
+                if (!CheckText(runCmd.WorkItemName, "work-item-name", "Work item name", MaxNameLength, out problem)
+                    || !CheckText(runCmd.CommandName, "command-name", "Command name", MaxNameLength, out problem))
+                {
+                    return false;
+                }
+                if (runCmd.CallKey is not null && !CheckText(runCmd.CallKey, "call-key", "Call key", MaxIdempotencyKeyLength, out problem))
+                {
+                    return false;
+                }
+                if (runCmd.Parameters is not null)
+                {
+                    foreach (var (paramKey, paramValue) in runCmd.Parameters)
+                    {
+                        if (!CheckText(paramKey, "parameter-name", "Parameter name", MaxNameLength, out problem))
+                            return false;
+                        if (paramValue is null || paramValue.Length > MaxPayloadChars)
+                        {
+                            problem = new CheckProblem("parameter-value", $"Parameter '{paramKey}' value must be non-null and at most {MaxPayloadChars} characters.");
+                            return false;
+                        }
+                    }
+                }
+                return true;
             case CommandTypes.RecordArtifactIntegrityFailure when command.Payload is RecordArtifactIntegrityFailurePayload integrity:
                 if (integrity.Version < 1)
                 {
@@ -1276,6 +1371,7 @@ public sealed class AdmissionPipeline
             case CommandTypes.AskQuestion:
             case CommandTypes.AnswerQuestion:
             case CommandTypes.DecideApproval:
+            case CommandTypes.RunCommand:
                 problem = new CheckProblem("payload-type-mismatch", "Payload does not match the command type.");
                 return false;
             default:
@@ -2423,6 +2519,11 @@ public sealed class AdmissionPipeline
             return TryCheckDecideApproval(command, visible, decided, out problem);
         }
 
+        if (command.Payload is RunCommandPayload runCmd)
+        {
+            return TryCheckRunCommand(command, visible, runCmd, out problem);
+        }
+
         if (command.Payload is RecordArtifactIntegrityFailurePayload integrity)
         {
             return TryCheckIntegrity(command, visible, integrity, out problem);
@@ -2724,6 +2825,92 @@ public sealed class AdmissionPipeline
 
     // One key per command for permission, autonomy and policy alike (ADR-0037), so a grant and a
     // rule about the same action can never disagree about which action they mean.
+    /// <summary>An agent runs a declared command only from the open step of a work item it is working on (ADR-0058, decision 5).</summary>
+    private static bool TryCheckRunCommand(CommandEnvelope command, ExecutionState? visible, RunCommandPayload runCmd, out CheckProblem problem)
+    {
+        problem = default;
+        if (!TryCheckRunning(command, visible, out problem))
+        {
+            return false;
+        }
+
+        var step = visible!.Steps.FirstOrDefault(journal => journal.WorkItemName == runCmd.WorkItemName && journal.Outcome is null);
+        if (step is null)
+        {
+            problem = new CheckProblem("step-not-open", "A command is run from an open step.");
+            return false;
+        }
+
+        if (step.Agent is null || step.Agent != command.Issuer!.Id.Value)
+        {
+            problem = new CheckProblem("run-not-assignee", "Only the agent working on a work item may run a command from it.");
+            return false;
+        }
+
+        return true;
+    }
+
+    /// <summary>Validates supplied command parameters against the declared parameter names, scalar types and regex patterns (ADR-0058, decision 4).</summary>
+    private static bool TryCheckCommandParameters(DeclaredCommand declared, RunCommandPayload runCmd, out CheckProblem problem)
+    {
+        problem = default;
+        var supplied = runCmd.Parameters ?? new Dictionary<string, string>();
+        var byName = declared.Parameters.ToDictionary(p => p.Name, StringComparer.Ordinal);
+
+        foreach (var name in supplied.Keys)
+        {
+            if (!byName.ContainsKey(name))
+            {
+                problem = new CheckProblem("command-parameter-unknown",
+                    $"Parameter '{name}' is not declared on command '{declared.Name}'.");
+                return false;
+            }
+        }
+
+        foreach (var param in declared.Parameters)
+        {
+            if (!supplied.TryGetValue(param.Name, out var value))
+            {
+                problem = new CheckProblem("command-parameter-missing",
+                    $"Required parameter '{param.Name}' of command '{declared.Name}' was not provided.");
+                return false;
+            }
+
+            var typeValid = param.Type switch
+            {
+                "Text" => true,
+                "Int" => long.TryParse(value, NumberStyles.Integer, CultureInfo.InvariantCulture, out _),
+                "Decimal" => decimal.TryParse(value, NumberStyles.Number, CultureInfo.InvariantCulture, out _),
+                "Bool" => bool.TryParse(value, out _),
+                _ => false,
+            };
+            if (!typeValid)
+            {
+                problem = new CheckProblem("command-parameter-invalid",
+                    $"Parameter '{param.Name}' of command '{declared.Name}' is not a valid {param.Type}.");
+                return false;
+            }
+
+            try
+            {
+                if (!Regex.IsMatch(value, param.Pattern, RegexOptions.None, TimeSpan.FromMilliseconds(100)))
+                {
+                    problem = new CheckProblem("command-parameter-pattern",
+                        $"Parameter '{param.Name}' of command '{declared.Name}' does not match its declared pattern.");
+                    return false;
+                }
+            }
+            catch (RegexMatchTimeoutException)
+            {
+                problem = new CheckProblem("command-parameter-pattern",
+                    $"Parameter '{param.Name}' of command '{declared.Name}' timed out while matching its declared pattern.");
+                return false;
+            }
+        }
+
+        return true;
+    }
+
     private static string ActionFor(string type) => type switch
     {
         CommandTypes.StartExecution => AdmissionActions.StartExecution,
@@ -2755,6 +2942,7 @@ public sealed class AdmissionPipeline
         CommandTypes.AskQuestion => AdmissionActions.Ask,
         CommandTypes.AnswerQuestion => AdmissionActions.Answer,
         CommandTypes.DecideApproval => AdmissionActions.DecideApproval,
+        CommandTypes.RunCommand => AdmissionActions.CommandRun,
         CommandTypes.SetTimer => AdmissionActions.SetTimer,
         CommandTypes.CancelTimer => AdmissionActions.SetTimer,
         CommandTypes.FireTimer => AdmissionActions.FireTimer,
