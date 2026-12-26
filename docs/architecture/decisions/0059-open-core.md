@@ -2,10 +2,10 @@
 
 | Field | Value |
 |---|---|
-| Status | Proposed |
+| Status | Accepted (2026-12-26). The owner accepted it on 2026-12-26, with a contributor licence agreement for outside contributions (§6) and a first release that doesn't wait for the Windows installer (§3). Not built |
 | Date | 2026-12-26 |
 | Affects | ADR-0054 "Licence" (how the business earns) and §1 (when the Windows installer comes); `docs/README.md` "Licence"; the website's Download and Security pages |
-| DevWeave | To be filed after review: a decision item for this ADR, and a revision of AOS-ADR-LICENCE-APACHE-2 |
+| DevWeave | Proposed on 2026-12-26: the decision item AOS-ADR-0059-OPEN-CORE, and a revision of AOS-ADR-LICENCE-APACHE-2. A person accepts both in Studio |
 
 ## Context
 
@@ -51,6 +51,8 @@ Open source doesn't mean users build it themselves. Each release keeps ADR-0054'
 
 This decision brings the **Windows installer** forward from ADR-0054's phase 2. It is an MSI that wraps the same `aos.exe`, adds it to the PATH and the Start menu, and appears in Windows' list of apps to uninstall. It is built and checked by the release workflow like every other download, and signed with a code-signing certificate so Windows doesn't warn people when they run it. macOS and Linux packages follow when users ask for them.
 
+**The first release doesn't wait for the installer.** It goes out with the downloads above, and the signed MSI comes in a later release once it is built and the certificate is bought.
+
 ### 4. What protects the business instead of a closed licence
 
 - **The name.** Apache-2.0 grants no right to the Agent4World name or logo (section 6). Registering the name as a trademark means a copy run by someone else can't call itself Agent4World.
@@ -58,14 +60,25 @@ This decision brings the **Windows installer** forward from ADR-0054's phase 2. 
 
 ### 5. When to look at this again
 
-If a competitor offers Agent4World's core as a hosted service and wins customers from it, the owner may move *new* versions to a source-available licence that forbids that, such as the Functional Source License, through a new ADR. Versions already released stay Apache-2.0. Whether such a change stays possible depends on how outside contributions are accepted (see the open questions).
+If a competitor offers Agent4World's core as a hosted service and wins customers from it, the owner may move *new* versions to a source-available licence that forbids that, such as the Functional Source License, through a new ADR. Versions already released stay Apache-2.0. Because outside contributions come under a contributor licence agreement (§6), such a change can cover the whole code base, not only the owner's own code.
+
+### 6. How outside contributions are accepted
+
+Every outside contributor signs a **contributor licence agreement (CLA)** once, before their first pull request is merged. It has an individual version and a company version.
+
+- The contributor keeps the copyright in their work and gives the owner a licence to use it, including the right to release it under other licences. This keeps §5 possible for the whole code base.
+- The code everyone receives is still Apache-2.0. The CLA adds nothing to what users have to accept.
+- It is checked automatically on every pull request. A pull request from someone who hasn't signed isn't merged.
+- The owner's own changes, and changes made for the owner by the project's coding agents, need no CLA.
+
+A *sign-off rule* (the Developer Certificate of Origin) was the simpler choice, but it would leave outside code under Apache-2.0 for good. Some contributors won't sign a CLA; that is the accepted cost.
 
 ## Alternatives considered
 
 - **Closed source with installers only.** This was the owner's first idea. It doesn't take back the Apache-2.0 copies already made. It makes security reviews harder for the customers the product is aimed at, and it costs more on GitHub (website hosting, paid build machines, no attestations). It also needs a separate public place for the website and downloads, and .NET code can be read back anyway.
 - **Fully open, with nothing ever paid for.** This is the simplest, but the only income is services, and there is nothing to sell to larger organisations beyond more of the owner's time.
 - **Source-available now (Business Source License, Functional Source License).** This protects against a hosted competitor, but it isn't open source by the usual definition. Legal teams approve it more slowly, and it puts off contributors. No such competitor exists yet, so it stays the fallback in §5.
-- **Dual licence (AGPL plus a commercial licence).** Many regulated legal teams forbid AGPL software. It would also need every contributor to sign an agreement letting the owner relicense their work.
+- **Dual licence (AGPL plus a commercial licence).** Many regulated legal teams forbid AGPL software, and they are the customers the product is aimed at.
 
 ## Consequences
 
@@ -77,16 +90,15 @@ If a competitor offers Agent4World's core as a hosted service and wins customers
   - Every new feature has to be placed on one side of the core-or-add-on line, against the "safety is never paid" rule.
   - Add-ons will need their own repository, builds, commercial licence and a way to deliver them to customers.
   - The code-signing certificate is a yearly cost.
-- **Follow-up work, once accepted:**
+  - Some outside contributors won't sign a CLA, and every outside pull request has to be checked for one before it is merged.
+- **Follow-up work:**
   1. Add a short, plain statement of what is free and what will be paid to the website. This could be a line on Download and Security, or the "Pricing or editions" page ADR-0054 planned.
   2. Build the Windows installer (MSI) in the release workflow, installed and checked on a clean Windows machine like the other downloads, and signed once the certificate is bought.
-  3. Publish the first release, so the Download page has something to download.
-  4. Decide how outside contributions are signed off before the first one is merged (see below).
+  3. Publish the first release, so the Download page has something to download. It doesn't wait for the MSI.
+  4. Before the first outside contribution is merged: write the CLA (individual and company versions, with a lawyer's review), add a contributing guide that explains it, and check it automatically on every pull request.
   5. Register the Agent4World trademark.
   6. When the first add-on is designed, list the core extension points it uses, and add any missing ones to the core as open interfaces first.
   7. Record this decision in DevWeave: a decision item, and a revision of AOS-ADR-LICENCE-APACHE-2.
 - **Open questions for the owner:**
-  - **Contributions:** a sign-off rule (the Developer Certificate of Origin) is simple and welcoming, but leaves outside code under Apache-2.0 for good, so §5 could only change the owner's own code. A contributor agreement keeps §5 fully open, but some contributors won't sign one.
-  - **The installer and the first release:** should the first release wait for the signed MSI, or go out with the zip downloads and add the MSI in the next one?
   - **The code-signing certificate:** which kind to buy, and when.
   - **Add-ons:** which ones, at what price, and the commercial licence's terms, written with a lawyer, once a customer asks.
