@@ -22,6 +22,12 @@ const platforms = [
   ["Linux Arm64", "linux-arm64.tar.gz"],
 ];
 
+// The release workflow builds a Windows installer from the same aos.exe as each zip (AOS-REQ-WINDOWS-INSTALLER).
+const windowsInstallers = [
+  ["Windows x64", "win-x64.msi"],
+  ["Windows Arm64", "win-arm64.msi"],
+];
+
 const encodePath = (file) => file.split("/").map(encodeURIComponent).join("/");
 
 export function loadRelease({ tag, metadata, repositoryUrl, cwd }) {
@@ -39,8 +45,9 @@ export function loadRelease({ tag, metadata, repositoryUrl, cwd }) {
   const version = tag.slice(1);
   const tool = `AgentOS.Cli.${version}.nupkg`;
   const binaries = platforms.map(([label, suffix]) => ({ label, file: `aos-${version}-${suffix}` }));
+  const installers = windowsInstallers.map(([label, suffix]) => ({ label, file: `aos-${version}-${suffix}` }));
   const assetUrl = (file) => `${repositoryUrl}/releases/download/${tag}/${encodeURIComponent(file)}`;
-  const required = [tool, "SHA256SUMS.txt", "compose.yaml", ...binaries.map(({ file }) => file)];
+  const required = [tool, "SHA256SUMS.txt", "compose.yaml", ...[...installers, ...binaries].map(({ file }) => file)];
   for (const file of required) {
     if (!release.assets.some((asset) => asset?.name === file && asset.state === "uploaded" && asset.browser_download_url === assetUrl(file))) {
       throw new Error(`Release ${tag} is missing the uploaded asset ${file}.`);
@@ -68,7 +75,7 @@ export function loadRelease({ tag, metadata, repositoryUrl, cwd }) {
   }
 
   return {
-    version, tag, commit, releaseUrl, tool, binaries, assetUrl, read, routes,
+    version, tag, commit, releaseUrl, tool, binaries, installers, assetUrl, read, routes,
     image: `ghcr.io/${new URL(repositoryUrl).pathname.split("/")[1].toLowerCase()}/agentos-api:${version}`,
     repositoryUrl,
   };
@@ -130,7 +137,9 @@ export function getStarted(release) {
   const { version, tag, tool, assetUrl } = release;
   return `
     <h2>1. Install <code>aos</code> ${version}</h2>
-    <p>Download and extract your platform's <a href="/download/#binaries">self-contained archive</a>. Add the extracted directory to
+    <p>On Windows, the simplest way is the <a href="/download/#windows-installer">Windows installer</a>: it puts <code>aos</code> on
+      your PATH for you.</p>
+    <p>On any platform, you can instead download and extract your platform's <a href="/download/#binaries">self-contained archive</a>. Add the extracted directory to
       your PATH, or replace <code>aos</code> below with the path to the executable.</p>
     <p>If you have the .NET 10 SDK, install the pinned tool from NuGet when available:</p>
     <pre><code>dotnet tool install --global AgentOS.Cli --version ${version}</code></pre>
@@ -147,10 +156,16 @@ export function getStarted(release) {
 
 export function downloads(release, repositoryUrl, productName = "Agent4World") {
   if (!release) return `<p class="notice">No release is configured for this build. Check <a href="${escapeHtml(repositoryUrl)}/releases">GitHub Releases</a> for published versions.</p>`;
-  const { tag, version, assetUrl, releaseUrl, tool, binaries, image } = release;
+  const { tag, version, assetUrl, releaseUrl, tool, binaries, installers, image } = release;
   const link = (file) => escapeHtml(assetUrl(file));
   return `
     <p class="lead">Install from <a href="${escapeHtml(releaseUrl)}">${escapeHtml(productName)} ${tag} on GitHub Releases</a>.</p>
+    <h2 id="windows-installer">Windows installer</h2>
+    <p>The installer puts <code>aos</code> on your PATH, adds a Start menu entry, and upgrades an earlier version in place.
+      Uninstall it from Windows' installed apps.</p>
+    <ul>${installers.map(({ label, file }) => `<li><a href="${link(file)}">${label} installer (.msi)</a></li>`).join("")}</ul>
+    <p>Its checksum is in SHA256SUMS.txt (below). The <a href="${escapeHtml(releaseUrl)}">release notes</a> say whether this
+      release's installer is signed; Windows may warn before running an unsigned one.</p>
     <h2>.NET 10 tool</h2>
     <p><a href="https://www.nuget.org/packages/AgentOS.Cli/${version}">AgentOS.Cli ${version} on NuGet</a> (if published there), or
       <a href="${link(tool)}">download the .nupkg from GitHub</a>. See <a href="/get-started/">Get started</a> for installation.</p>

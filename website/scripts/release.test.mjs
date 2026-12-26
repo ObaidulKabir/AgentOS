@@ -18,6 +18,7 @@ const files = [
   "compose.yaml", "SHA256SUMS.txt", `AgentOS.Cli.${version}.nupkg`,
   ...["win-x64.zip", "win-arm64.zip", "osx-x64.tar.gz", "osx-arm64.tar.gz", "linux-x64.tar.gz", "linux-arm64.tar.gz"]
     .map((platform) => `aos-${version}-${platform}`),
+  ...["win-x64.msi", "win-arm64.msi"].map((platform) => `aos-${version}-${platform}`),
 ];
 
 function tempDir(t) {
@@ -121,6 +122,13 @@ test("one annotated release controls docs, the copied sample, and download links
   assert.ok(download.includes(`https://www.nuget.org/packages/AgentOS.Cli/${version}`));
   assert.ok(download.includes(`ghcr.io/obaidulkabir/agentos-api:${version}`));
   for (const file of files) assert.ok(download.includes(assetUrl(file)), file);
+  const installers = download.slice(download.indexOf('id="windows-installer"'), download.indexOf(".NET 10 tool"));
+  for (const platform of ["win-x64", "win-arm64"]) {
+    assert.ok(installers.includes(`href="${assetUrl(`aos-${version}-${platform}.msi`)}"`), `${platform} installer link`);
+  }
+  assert.match(installers, /Windows installer/);
+  assert.match(installers, /SHA256SUMS\.txt/);
+  assert.ok(started.includes('href="/download/#windows-installer"'));
   assert.equal(fs.readdirSync(distDir, { recursive: true }).some((file) => files.includes(path.basename(file))), false);
   assert.ok(read("sitemap.xml").includes("/documentation/guide/Install%20Guide/"));
 
@@ -154,6 +162,11 @@ test("release mode rejects incomplete input or metadata that would create dead o
   }
   save({ ...release, assets: release.assets.filter(({ name }) => name !== "SHA256SUMS.txt") });
   assert.throws(() => loadRelease(input), /missing the uploaded asset SHA256SUMS\.txt/);
+  for (const platform of ["win-x64", "win-arm64"]) {
+    const installer = `aos-${version}-${platform}.msi`;
+    save({ ...release, assets: release.assets.filter(({ name }) => name !== installer) });
+    assert.throws(() => loadRelease(input), new RegExp(`missing the uploaded asset ${installer.replace(/\./g, "\\.")}`));
+  }
   save({ ...release, assets: release.assets.map((asset) => asset.name === "compose.yaml"
     ? { ...asset, browser_download_url: "https://example.invalid/compose.yaml" } : asset) });
   assert.throws(() => loadRelease(input), /missing the uploaded asset compose\.yaml/);
