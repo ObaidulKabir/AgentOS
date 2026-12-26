@@ -42,4 +42,4 @@ The codebase scaffold from the [MVP Build Plan](delivery/mvp-build-plan.md) §5 
 
 ## Licence
 
-Agent OS is licensed under the [Apache License, Version 2.0](../LICENSE). You may use, change and distribute it, including commercially, under its terms. See [NOTICE](../NOTICE) for the copyright notice. The licence does not grant use of the Agent OS name or logo (Apache License 2.0, section 6). The choice is recorded in [ADR-0054](architecture/decisions/0054-how-agent-os-is-distributed.md).
+Agent OS is licensed under the [Apache License, Version 2.0](../LICENSE). You may use, change and distribute it, including commercially, under its terms. See [NOTICE](../NOTICE) for the copyright notice. The licence does not grant use of the Agent OS name or logo (Apache License 2.0, section 6). The choice is recorded in [ADR-0054](architecture/decisions/0054-how-agent-os-is-distributed.md). [ADR-0059](architecture/decisions/0059-open-core.md) (proposed) keeps it open source and plans paid add-ons in a separate repository.
