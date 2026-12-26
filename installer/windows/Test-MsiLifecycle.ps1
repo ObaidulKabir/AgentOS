@@ -3,7 +3,10 @@ param(
     [Parameter(Mandatory)][ValidateSet('x64', 'arm64')][string] $Platform,
     [Parameter(Mandatory)][string] $Version,
     [Parameter(Mandatory)][string] $ReleaseMsi,
-    [Parameter(Mandatory)][string] $WorkDirectory
+    [Parameter(Mandatory)][string] $WorkDirectory,
+    # The last published release's MSI for this platform, installed first so this one is installed over it. Empty when
+    # there is none, as for the first release.
+    [string] $PreviousMsi = ''
 )
 
 $ErrorActionPreference = 'Stop'
@@ -13,10 +16,21 @@ if ($architecture -ne $Platform) { throw "Expected a native $Platform runner, go
 $releasePath = (Resolve-Path -LiteralPath $ReleaseMsi).Path
 $work = $ExecutionContext.SessionState.Path.GetUnresolvedProviderPathFromPSPath($WorkDirectory)
 [void][IO.Directory]::CreateDirectory($work)
+# The installed product is "Agent4World Runtime" (AOS-REQ-RUNTIME-INSTALLER-NAME-AND-UNINSTALL). Releases up to v0.1.0
+# installed it as "Agent4World": installing over one of those must leave nothing of it behind.
+$productName = 'Agent4World Runtime'
+$earlierName = 'Agent4World'
 $programFiles = if ($env:ProgramW6432) { $env:ProgramW6432 } else { $env:ProgramFiles }
-$installDir = Join-Path $programFiles 'Agent4World'
+$startMenu = Join-Path $env:ProgramData 'Microsoft\Windows\Start Menu\Programs'
+$installDir = Join-Path $programFiles $productName
 $installedExe = Join-Path $installDir 'aos.exe'
-$shortcut = Join-Path $env:ProgramData 'Microsoft\Windows\Start Menu\Programs\Agent4World\Agent4World.lnk'
+$menuFolder = Join-Path $startMenu $productName
+$shortcut = Join-Path $menuFolder "$productName.lnk"
+$uninstallShortcut = Join-Path $menuFolder "Uninstall $productName.lnk"
+$earlierInstallDir = Join-Path $programFiles $earlierName
+$earlierMenuFolder = Join-Path $startMenu $earlierName
+# The per-user registry value the Uninstall shortcut's component keeps (see Package.wxs).
+$shortcutKey = "HKCU:\Software\$productName"
 
 function Get-InstalledProduct {
     foreach ($view in 'Registry64', 'Registry32') {
@@ -29,8 +43,9 @@ function Get-InstalledProduct {
                     $key = $uninstall.OpenSubKey($id)
                     if ($null -eq $key) { continue }
                     try {
-                        if ($key.GetValue('DisplayName') -eq 'Agent4World') {
-                            [pscustomobject]@{ Id = $id; Version = $key.GetValue('DisplayVersion') }
+                        $name = $key.GetValue('DisplayName')
+                        if ($name -in $productName, $earlierName) {
+                            [pscustomobject]@{ Id = $id; Name = $name; Version = $key.GetValue('DisplayVersion') }
                         }
                     } finally { $key.Dispose() }
                 }
@@ -51,11 +66,43 @@ function Get-MachinePathEntries {
         ForEach-Object { $_.Trim().Trim('"').TrimEnd('\') }
 }
 
-function Assert-Clean {
-    if ((Test-Path -LiteralPath $installDir) -or (Test-Path -LiteralPath $shortcut) -or
-        $installDir -in @(Get-MachinePathEntries) -or @(Get-InstalledProduct).Count -ne 0) {
-        throw 'Expected no Agent4World program directory, shortcut, machine PATH entry or installed product.'
+# Nothing of the product, under its name or the earlier one, may be on the machine.
+function Assert-Clean([string] $When) {
+    $pathEntries = @(Get-MachinePathEntries)
+    $left = @(
+        foreach ($path in $installDir, $earlierInstallDir, $menuFolder, $earlierMenuFolder, $shortcutKey) {
+            if (Test-Path -LiteralPath $path) { $path }
+        }
+        foreach ($directory in $installDir, $earlierInstallDir) {
+            if ($directory -in $pathEntries) { "the machine PATH entry $directory" }
+        }
+        foreach ($entry in @(Get-InstalledProduct)) { "the installed-apps entry '$($entry.Name)'" }
+    )
+    if ($left.Count -ne 0) { throw "Expected nothing of $productName or $earlierName $When; found $($left -join '; ')." }
+}
+
+# "Uninstall Agent4World Runtime" must start Windows Installer's removal of the installed product
+# (AOS-REQ-RUNTIME-INSTALLER-NAME-AND-UNINSTALL AC-2). Gives the shortcut's program and arguments.
+function Get-UninstallCommand([string] $ProductId) {
+    if (-not (Test-Path -LiteralPath $uninstallShortcut -PathType Leaf)) { throw "Expected the shortcut $uninstallShortcut." }
+    $shell = New-Object -ComObject WScript.Shell
+    try {
+        $link = $shell.CreateShortcut($uninstallShortcut)
+        $command = [pscustomobject]@{ Target = $link.TargetPath; Arguments = $link.Arguments }
+    } finally { [void][Runtime.InteropServices.Marshal]::FinalReleaseComObject($shell) }
+    $msiexec = Join-Path ([Environment]::GetFolderPath('System')) 'msiexec.exe'
+    if ($command.Target -ne $msiexec -or $command.Arguments -ne "/x $ProductId") {
+        throw "Expected '$uninstallShortcut' to run '$msiexec /x $ProductId'; it runs '$($command.Target) $($command.Arguments)'."
     }
+    $command
+}
+
+# Removes the product the way the Uninstall shortcut does, without its confirmation prompt.
+function Invoke-UninstallShortcut($Command, [string] $LogName) {
+    $log = Join-Path $work "$LogName.log"
+    $process = Start-Process -FilePath $Command.Target -ArgumentList "$($Command.Arguments) /qn /norestart /l*v `"$log`"" `
+        -Wait -PassThru
+    if ($process.ExitCode -ne 0) { throw "The Uninstall shortcut's command failed ($($process.ExitCode)); see $log." }
 }
 
 # The installed-apps entry and the Start menu shortcut show the icon Windows Installer keeps for the product: it must be
@@ -81,15 +128,20 @@ function Assert-InstalledIcon([string] $ProductId) {
 
 function Assert-Installed([string] $ExpectedVersion) {
     $entries = @(Get-InstalledProduct)
-    if ($entries.Count -ne 1 -or $entries[0].Version -ne ($ExpectedVersion -split '-', 2)[0]) {
-        throw "Expected exactly one installed-app entry at the numeric version of $ExpectedVersion."
+    if ($entries.Count -ne 1 -or $entries[0].Name -ne $productName -or $entries[0].Version -ne ($ExpectedVersion -split '-', 2)[0]) {
+        throw "Expected exactly one installed-apps entry, '$productName', at the numeric version of $ExpectedVersion (found: $(($entries | ForEach-Object { "'$($_.Name)' $($_.Version)" }) -join ', '))."
     }
     if ((-not (Test-Path -LiteralPath $installedExe -PathType Leaf)) -or
         (-not (Test-Path -LiteralPath $shortcut -PathType Leaf)) -or
         @((Get-MachinePathEntries) | Where-Object { $_ -eq $installDir }).Count -ne 1) {
-        throw 'Expected the installed executable, Start menu shortcut and exactly one machine PATH entry.'
+        throw "Expected $installedExe, the Start menu shortcut $shortcut and exactly one machine PATH entry for $installDir."
+    }
+    if ((Test-Path -LiteralPath $earlierInstallDir) -or (Test-Path -LiteralPath $earlierMenuFolder) -or
+        $earlierInstallDir -in @(Get-MachinePathEntries)) {
+        throw "Expected nothing left of the earlier '$earlierName' install: its program folder, Start menu folder or PATH entry."
     }
     Assert-InstalledIcon $entries[0].Id
+    $null = Get-UninstallCommand $entries[0].Id
 
     # A new child process otherwise inherits the runner's old environment block.
     # Reconstruct the PATH a newly opened terminal would get from Windows.
@@ -108,11 +160,11 @@ function Assert-Installed([string] $ExpectedVersion) {
             throw "New shell did not resolve the installed aos $ExpectedVersion`: $($actual -join ' | ')."
         }
     } finally { $env:Path = $originalPath }
-    Write-Host "Native $Platform`: one Agent4World installed-app entry, Start menu shortcut, their icon, machine PATH and aos $ExpectedVersion verified."
+    Write-Host "Native $Platform`: one '$productName' installed-apps entry, its Start menu and Uninstall shortcuts, their icon, machine PATH and aos $ExpectedVersion verified."
     $entries[0].Id
 }
 
-Assert-Clean
+Assert-Clean 'before the test'
 $core = [version]::Parse(($Version -split '-', 2)[0])
 $releaseIsUpgrade = $core -eq [version]'255.255.65535'
 $testVersion = if ($releaseIsUpgrade) { '255.255.65534-msi-test' }
@@ -134,15 +186,38 @@ $firstMsi, $firstVersion, $secondMsi, $secondVersion = if ($releaseIsUpgrade) {
 } else {
     $releasePath, $Version, $testMsi, $testVersion
 }
+
+# The last published release goes in first, unless it is newer than what replaces it, which Windows Installer refuses.
+$previousPath = $null
+if ($PreviousMsi) {
+    if ((Split-Path -Leaf $PreviousMsi) -notmatch '^aos-(\d+\.\d+\.\d+)') { throw "Cannot tell the version of $PreviousMsi." }
+    $previousVersion = $Matches[1]
+    if ([version] $previousVersion -le [version] ($firstVersion -split '-', 2)[0]) {
+        $previousPath = (Resolve-Path -LiteralPath $PreviousMsi).Path
+    } else {
+        Write-Host "The last published release, $previousVersion, is newer than $firstVersion; installing over it is not exercised."
+    }
+} else {
+    Write-Host 'No earlier release was given; installing over a published release is not exercised.'
+}
+
 try {
+    if ($previousPath) {
+        Invoke-Installer '/i' $previousPath 'previous'
+        $earlier = @(Get-InstalledProduct)
+        if ($earlier.Count -ne 1) { throw "Expected the last published release, $previousVersion, to add one installed-apps entry." }
+        Write-Host "Native $Platform`: installed the last published release, $previousVersion, as '$($earlier[0].Name)'."
+    }
     Invoke-Installer '/i' $firstMsi 'install'
     $oldId = Assert-Installed $firstVersion
+    if ($previousPath -and $oldId -eq $earlier[0].Id) { throw 'Installing over the last published release did not replace it.' }
     Invoke-Installer '/i' $secondMsi 'upgrade'
     $newId = Assert-Installed $secondVersion
     if ($newId -eq $oldId) { throw 'Upgrade did not replace the old MSI product.' }
-    Invoke-Installer '/x' $newId 'uninstall'
-    Assert-Clean
-    Write-Host "Native $Platform`: install, in-place upgrade and complete uninstall passed."
+    Invoke-UninstallShortcut (Get-UninstallCommand $newId) 'uninstall'
+    Assert-Clean 'after removing it with the Uninstall shortcut''s command'
+    $over = if ($previousPath) { "install over $previousVersion, " } else { '' }
+    Write-Host "Native $Platform`: $($over)install, in-place upgrade and complete removal with the Uninstall shortcut's command passed."
 } finally {
     foreach ($entry in @(Get-InstalledProduct)) {
         try { Invoke-Installer '/x' $entry.Id 'cleanup' }

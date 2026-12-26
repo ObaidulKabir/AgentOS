@@ -525,16 +525,55 @@ jobs:
           name: binary-win-${{ matrix.platform }}
           path: dist/msi
 
+      # The install test installs this release over the last published one, so people who have it upgrade cleanly
+      # (AOS-REQ-RUNTIME-INSTALLER-NAME-AND-UNINSTALL AC-3). A first release has none, and the test says so.
+      - name: Download the last published release's installer
+        id: previous
+        shell: pwsh
+        env:
+          GH_TOKEN: ${{ github.token }}
+          RELEASE_TAG: ${{ needs.prepare.outputs.tag }}
+          PLATFORM: ${{ matrix.platform }}
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $headers = @{ Authorization = "Bearer $env:GH_TOKEN"; Accept = 'application/vnd.github+json' }
+          $releases = Invoke-RestMethod -Headers $headers "$env:GITHUB_API_URL/repos/$env:GITHUB_REPOSITORY/releases?per_page=30"
+          $previous = $releases | Where-Object { -not $_.draft -and $_.tag_name -ne $env:RELEASE_TAG } |
+            Sort-Object { [datetime] $_.published_at } -Descending | ForEach-Object {
+              $name = "aos-$($_.tag_name -replace '^v', '')-win-$env:PLATFORM.msi"
+              $msi = $_.assets | Where-Object name -eq $name
+              $sums = $_.assets | Where-Object name -eq 'SHA256SUMS.txt'
+              if ($msi -and $sums) { [pscustomobject]@{ Tag = $_.tag_name; Name = $name; Url = $msi.url; SumsUrl = $sums.url } }
+            } | Select-Object -First 1
+          if ($previous) {
+            $download = @{ Authorization = $headers.Authorization; Accept = 'application/octet-stream' }
+            $file = Join-Path $env:RUNNER_TEMP $previous.Name
+            Invoke-WebRequest -Headers $download -Uri $previous.Url -OutFile $file
+            $raw = (Invoke-WebRequest -Headers $download -Uri $previous.SumsUrl).Content
+            $sums = if ($raw -is [byte[]]) { [Text.Encoding]::UTF8.GetString($raw) } else { $raw }
+            # Lines are '<sha256> *<file>' or '<sha256>  <file>'.
+            $expected = ($sums -split "`n" | Where-Object { ($_.Trim() -split '\s+')[-1].TrimStart('*') -eq $previous.Name } |
+              ForEach-Object { ($_.Trim() -split '\s+')[0] }) | Select-Object -First 1
+            if (-not $expected -or (Get-FileHash -LiteralPath $file).Hash -ne $expected) {
+              throw "$($previous.Name) from $($previous.Tag) does not match its SHA256SUMS.txt entry."
+            }
+            "msi=$file" >> $env:GITHUB_OUTPUT
+            "Installing over the last published release, $($previous.Tag) ($($previous.Name), checksum verified)."
+          } else {
+            "No earlier release has a $env:PLATFORM installer; installing over one is not exercised." >> $env:GITHUB_STEP_SUMMARY
+          }
+
       - name: Exercise the installer on a clean native Windows runner
         shell: pwsh
         env:
           RELEASE_VERSION: ${{ needs.prepare.outputs.version }}
           PLATFORM: ${{ matrix.platform }}
+          PREVIOUS_MSI: ${{ steps.previous.outputs.msi }}
         run: |
           ./installer/windows/Test-MsiLifecycle.ps1 -Platform $env:PLATFORM -Version $env:RELEASE_VERSION `
             -ReleaseMsi "dist/msi/aos-$env:RELEASE_VERSION-win-$env:PLATFORM.msi" `
-            -WorkDirectory "$env:RUNNER_TEMP/msi-test"
-          "Native $env:PLATFORM MSI install, in-place upgrade and uninstall passed." >> $env:GITHUB_STEP_SUMMARY
+            -WorkDirectory "$env:RUNNER_TEMP/msi-test" -PreviousMsi "$env:PREVIOUS_MSI"
+          "Native $env:PLATFORM MSI install (over the last published release, when there is one), in-place upgrade and removal with the Uninstall shortcut's command passed." >> $env:GITHUB_STEP_SUMMARY
 
       - name: Upload Windows Installer diagnostics on failure
         if: failure()
