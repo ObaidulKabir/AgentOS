@@ -1,0 +1,44 @@
+<Wix xmlns="http://wixtoolset.org/schemas/v4/wxs">
+  <Package Name="Agent4World" Manufacturer="Md. Obaidul Kabir Chowdhury"
+           Version="$(var.ProductVersion)" UpgradeCode="D8D6EA7F-1FF1-482C-BC85-FD96E41862A6"
+           Scope="perMachine">
+    <!-- MSI compares only the numeric tag core. Replace packages with the
+         same core (for example 0.1.0-rc.1 to 0.1.0) without leaving two installs. -->
+    <MajorUpgrade AllowSameVersionUpgrades="yes" Schedule="afterInstallInitialize"
+                  DowngradeErrorMessage="A newer version of Agent4World is already installed." />
+    <MediaTemplate EmbedCab="yes" />
+
+    <StandardDirectory Id="ProgramFiles64Folder">
+      <Directory Id="InstallFolder" Name="Agent4World">
+        <Component Id="Cli" Guid="81A687B5-32E7-417E-B0FD-3F93993DE36A">
+          <File Id="AosExe" Source="$(var.BinaryDir)\aos.exe" KeyPath="yes" />
+          <Environment Id="MachinePath" Name="PATH" Value="[InstallFolder]" Action="set" Part="last" System="yes" />
+        </Component>
+        <Component Id="License">
+          <File Source="$(var.RepositoryRoot)LICENSE" KeyPath="yes" />
+        </Component>
+        <Component Id="Notice">
+          <File Source="$(var.RepositoryRoot)NOTICE" KeyPath="yes" />
+        </Component>
+        <Component Id="StartMenuShortcut">
+          <File Source="Open-Help.cmd" KeyPath="yes">
+            <Shortcut Id="Agent4WorldShortcut" Directory="Agent4WorldMenuFolder" Name="Agent4World"
+                      WorkingDirectory="InstallFolder" Advertise="yes" />
+          </File>
+          <RemoveFolder Id="RemoveStartMenuFolder" Directory="Agent4WorldMenuFolder" On="uninstall" />
+        </Component>
+      </Directory>
+    </StandardDirectory>
+
+    <StandardDirectory Id="ProgramMenuFolder">
+      <Directory Id="Agent4WorldMenuFolder" Name="Agent4World" />
+    </StandardDirectory>
+
+    <Feature Id="Agent4World" Title="Agent4World">
+      <ComponentRef Id="Cli" />
+      <ComponentRef Id="License" />
+      <ComponentRef Id="Notice" />
+      <ComponentRef Id="StartMenuShortcut" />
+    </Feature>
+  </Package>
+</Wix>
