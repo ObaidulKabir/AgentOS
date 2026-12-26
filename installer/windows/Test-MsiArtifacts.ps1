@@ -12,6 +12,8 @@ $ErrorActionPreference = 'Stop'
 $iconName = 'Agent4World.ico'
 $iconPath = Join-Path $PSScriptRoot $iconName
 $iconBytes = [IO.File]::ReadAllBytes($iconPath)
+# The installed product's name, and the Start menu shortcut that removes it (AOS-REQ-RUNTIME-INSTALLER-NAME-AND-UNINSTALL).
+$productName = 'Agent4World Runtime'
 Add-Type -TypeDefinition @'
 using System;
 using System.Runtime.InteropServices;
@@ -92,6 +94,12 @@ try {
             $icons = @(Get-MsiValues $database 'Icon' 'SELECT `Name` FROM `Icon`')
             $shortcutIcons = @(Get-MsiValues $database 'Shortcut' 'SELECT `Icon_` FROM `Shortcut`')
             $productIcon = @(Get-MsiValues $database 'Property' 'SELECT `Value` FROM `Property` WHERE `Property` = ''ARPPRODUCTICON''')
+            $names = @(Get-MsiValues $database 'Property' 'SELECT `Value` FROM `Property` WHERE `Property` = ''ProductName''')
+            $uninstall = @(
+                Get-MsiValues $database 'Shortcut' 'SELECT `Name` FROM `Shortcut` WHERE `Shortcut` = ''UninstallShortcut'''
+                Get-MsiValues $database 'Shortcut' 'SELECT `Target` FROM `Shortcut` WHERE `Shortcut` = ''UninstallShortcut'''
+                Get-MsiValues $database 'Shortcut' 'SELECT `Arguments` FROM `Shortcut` WHERE `Shortcut` = ''UninstallShortcut'''
+            )
         } finally { [void][Runtime.InteropServices.Marshal]::FinalReleaseComObject($database) }
         if ($icons.Count -ne 1 -or $icons[0] -ne $iconName) {
             throw "$rid MSI must hold the icon $iconName and no other (holds: $($icons -join ', '))."
@@ -101,6 +109,14 @@ try {
         }
         if ($productIcon.Count -ne 1 -or $productIcon[0] -ne $iconName) {
             throw "$rid MSI installed-apps entry (ARPPRODUCTICON) must name the icon $iconName."
+        }
+        if ($names.Count -ne 1 -or $names[0] -cne $productName) {
+            throw "$rid MSI must install '$productName' (it installs '$($names -join ', ')')."
+        }
+        # A shortcut's Name is 'SHORT~1|Long name' or just the long name.
+        if ($uninstall.Count -ne 3 -or ($uninstall[0] -split '\|')[-1] -cne "Uninstall $productName" -or
+            $uninstall[1] -ne '[System64Folder]msiexec.exe' -or $uninstall[2] -ne '/x [ProductCode]') {
+            throw "$rid MSI must have a Start menu shortcut 'Uninstall $productName' running '[System64Folder]msiexec.exe /x [ProductCode]' (has: $($uninstall -join ' | '))."
         }
 
         $unpackedZip = Join-Path $scratch "$rid/zip"
@@ -142,7 +158,7 @@ try {
         } else {
             throw "$rid signatures did not match or validate (MSI: $($msiSignature.Status), executable: $($exeSignature.Status))."
         }
-        Write-Host "$rid MSI ($template): checksum, SBOM, executable identity and architecture, and icons verified; $($signatureStates[-1])."
+        Write-Host "$rid MSI ($template): checksum, SBOM, executable identity and architecture, icons, name and Uninstall shortcut verified; $($signatureStates[-1])."
     }
 
     if ($signatureStates[0] -ne $signatureStates[1]) { throw 'Windows artifacts have inconsistent signing states.' }
