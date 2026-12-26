@@ -658,10 +658,27 @@ jobs:
           username: ${{ github.actor }}
           password: ${{ secrets.GITHUB_TOKEN }}
 
-      - name: Download all verified artifacts
+      # Download only the release's own files, by name. The run holds other artifacts too: Docker's
+      # build record (*.dockerbuild, which download-artifact cannot extract) and installer diagnostics
+      # when a check fails. Downloading everything failed v0.1.0's first publish, and anything downloaded
+      # here is copied into the release below.
+      - name: Download the verified .NET tool package
         uses: actions/download-artifact@v4
         with:
+          name: tool-package
+          path: artifacts/tool-package
+
+      - name: Download the verified programs and Windows installers
+        uses: actions/download-artifact@v4
+        with:
+          pattern: binary-*
           path: artifacts
+
+      - name: Download the verified server image metadata
+        uses: actions/download-artifact@v4
+        with:
+          name: server-image-meta
+          path: artifacts/server-image-meta
 
       - name: Tag verified server image with release version and sign keyless with Cosign
         run: |
@@ -716,6 +733,7 @@ jobs:
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           MSI_SIGNING_NOTE: ${{ needs.verify-msi-artifacts.outputs.signing_note }}
+          NUGET_CONFIGURED: ${{ secrets.NUGET_API_KEY != '' }}
         run: |
           set -euo pipefail
           TAG="${{ needs.prepare.outputs.tag }}"
@@ -724,6 +742,14 @@ jobs:
           DIGEST="${{ needs.build-image.outputs.digest }}"
           REPO="${{ github.repository }}"
 
+          # The tool goes to NuGet only when NUGET_API_KEY is set (see the push step above); otherwise
+          # its package is attached to this release, so say how to install it from there.
+          if [[ "${NUGET_CONFIGURED}" == "true" ]]; then
+            TOOL_LINE="\`dotnet tool install --global AgentOS.Cli --version ${VERSION}\`"
+          else
+            TOOL_LINE="download \`AgentOS.Cli.${VERSION}.nupkg\` (attached below) into an empty \`packages\` directory, then \`dotnet tool install --global AgentOS.Cli --version ${VERSION} --add-source ./packages\`"
+          fi
+
           cat > release-notes.md <<EOF
           # Agent OS ${TAG}
 
@@ -731,7 +757,7 @@ jobs:
 
           ## Channels
 
-          - **.NET global tool:** \`dotnet tool install --global AgentOS.Cli --version ${VERSION}\`
+          - **.NET global tool:** ${TOOL_LINE}
           - **Self-contained \`aos\` binaries:** attached below for \`win-x64\`, \`win-arm64\`, \`osx-arm64\`, \`osx-x64\`, \`linux-x64\`, and \`linux-arm64\`
           - **Windows installers:** MSI files are attached for \`win-x64\` and \`win-arm64\`. ${MSI_SIGNING_NOTE}
           - **Server container image:** \`${IMAGE}:${VERSION}\` (digest \`${DIGEST}\`)
