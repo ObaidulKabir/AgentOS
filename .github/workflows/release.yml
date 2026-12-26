@@ -37,14 +37,18 @@ jobs:
       image_name: ${{ steps.meta.outputs.image_name }}
       commit_sha: ${{ steps.meta.outputs.commit_sha }}
       should_publish: ${{ steps.meta.outputs.should_publish }}
+      msi_runners: ${{ steps.meta.outputs.msi_runners }}
     steps:
       - name: Resolve version and image coordinates
         id: meta
         shell: bash
+        env:
+          DRY_RUN_VERSION: ${{ inputs.version }}
+          WINDOWS_ARM64_MSI_NATIVE: ${{ vars.WINDOWS_ARM64_MSI_NATIVE }}
         run: |
           set -euo pipefail
           if [[ "${{ github.event_name }}" == "workflow_dispatch" ]]; then
-            RAW="${{ inputs.version }}"
+            RAW="$DRY_RUN_VERSION"
             TAG="v${RAW#v}"
             SHOULD_PUBLISH="false"
           else
@@ -71,6 +75,11 @@ jobs:
           echo "image_name=${IMAGE_NAME}" >> "$GITHUB_OUTPUT"
           echo "commit_sha=${GITHUB_SHA}" >> "$GITHUB_OUTPUT"
           echo "should_publish=${SHOULD_PUBLISH}" >> "$GITHUB_OUTPUT"
+          MSI_RUNNERS='[{"platform":"x64","os":"windows-latest"}]'
+          if [[ "$WINDOWS_ARM64_MSI_NATIVE" != "false" ]]; then
+            MSI_RUNNERS='[{"platform":"x64","os":"windows-latest"},{"platform":"arm64","os":"windows-11-arm"}]'
+          fi
+          echo "msi_runners=$MSI_RUNNERS" >> "$GITHUB_OUTPUT"
 
   build-tool:
     name: Build aos .NET tool package
@@ -183,25 +192,43 @@ jobs:
             -p:DebugSymbols=false \
             --output "publish/${{ matrix.rid }}"
 
-      - name: Sign Windows executable with Authenticode (when certificate secret is configured)
+      - name: Build Windows MSI and Authenticode-sign the executable and installer when configured
         if: startsWith(matrix.rid, 'win-')
         shell: pwsh
         env:
           CERT_B64: ${{ secrets.WINDOWS_SIGNING_CERT_PFX }}
           CERT_PASS: ${{ secrets.WINDOWS_SIGNING_CERT_PASSWORD }}
+          RID: ${{ matrix.rid }}
+          RELEASE_VERSION: ${{ needs.prepare.outputs.version }}
         run: |
-          if ([string]::IsNullOrWhiteSpace($env:CERT_B64)) {
-            Write-Output "WINDOWS_SIGNING_CERT_PFX not configured; skipping Authenticode signing (keyless Cosign bundle will still sign the archive)."
-            exit 0
+          $ErrorActionPreference = 'Stop'
+          $exeDirectory = "publish/$env:RID"
+          $msi = "dist/$env:RID/aos-$env:RELEASE_VERSION-$env:RID.msi"
+          $sign = -not [string]::IsNullOrWhiteSpace($env:CERT_B64)
+          $certPath = Join-Path $env:RUNNER_TEMP 'codesign.pfx'
+          $signtool = $null
+
+          function Sign-WindowsFile([string] $File) {
+            & $signtool sign /f $certPath /p $env:CERT_PASS /fd SHA256 /tr http://timestamp.digicert.com /td SHA256 $File
+            if ($LASTEXITCODE -ne 0) { throw "Authenticode signing failed for $File ($LASTEXITCODE)." }
           }
-          $certPath = Join-Path $env:RUNNER_TEMP "codesign.pfx"
-          [IO.File]::WriteAllBytes($certPath, [Convert]::FromBase64String($env:CERT_B64))
+
           try {
-            $signtool = Get-ChildItem "C:\Program Files (x86)\Windows Kits\10\bin\*\x64\signtool.exe" | Sort-Object FullName -Descending | Select-Object -First 1
-            & $signtool.FullName sign /f $certPath /p $env:CERT_PASS /fd SHA256 /tr http://timestamp.digicert.com /td SHA256 "publish/${{ matrix.rid }}/aos.exe"
-            if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+            if ($sign) {
+              $signtool = (Get-ChildItem "C:\Program Files (x86)\Windows Kits\10\bin\*\x64\signtool.exe" |
+                Sort-Object FullName -Descending | Select-Object -First 1).FullName
+              if (!$signtool) { throw 'Windows SDK signtool.exe was not found.' }
+              [IO.File]::WriteAllBytes($certPath, [Convert]::FromBase64String($env:CERT_B64))
+              Sign-WindowsFile "$exeDirectory/aos.exe"
+            } else {
+              Write-Output 'No Authenticode certificate configured; the MSI and executable will be unsigned.'
+            }
+
+            ./installer/windows/Build-Msi.ps1 -Platform ($env:RID -replace '^win-', '') `
+              -Version $env:RELEASE_VERSION -BinaryDirectory $exeDirectory -OutputFile $msi
+            if ($sign) { Sign-WindowsFile $msi }
           } finally {
-            Remove-Item -Force -ErrorAction SilentlyContinue $certPath
+            Remove-Item -LiteralPath $certPath -Force -ErrorAction SilentlyContinue
           }
 
       - name: Package archive, SHA-256 checksum, SBOM, and keyless signature
@@ -223,13 +250,20 @@ jobs:
           fi
 
           cd "$OUT"
-          if command -v sha256sum >/dev/null 2>&1; then
-            sha256sum "$ARCHIVE" > "${ARCHIVE}.sha256"
-          else
-            shasum -a 256 "$ARCHIVE" > "${ARCHIVE}.sha256"
+          attest_file() {
+            local file="$1"
+            if command -v sha256sum >/dev/null 2>&1; then
+              sha256sum "$file" > "$file.sha256"
+            else
+              shasum -a 256 "$file" > "$file.sha256"
+            fi
+            syft "file:$file" -o "cyclonedx-json=$file.cdx.json"
+            cosign sign-blob --yes --bundle "$file.sigstore.json" "$file"
+          }
+          attest_file "$ARCHIVE"
+          if [[ "${{ matrix.rid }}" == win-* ]]; then
+            attest_file "${ARCHIVE%.zip}.msi"
           fi
-          syft "file:${ARCHIVE}" -o "cyclonedx-json=${ARCHIVE}.cdx.json"
-          cosign sign-blob --yes --bundle "${ARCHIVE}.sigstore.json" "$ARCHIVE"
 
       - name: Upload binary artifact
         uses: actions/upload-artifact@v4
@@ -430,6 +464,85 @@ jobs:
           Write-Output $out
           if ($out -notmatch "Execution\.Completed") { throw "Expected Execution.Completed on Windows runner" }
 
+  verify-msi-artifacts:
+    name: Verify the contents and Authenticode status of both Windows installers
+    needs: [prepare, build-binaries]
+    runs-on: windows-latest
+    outputs:
+      signing_note: ${{ steps.inspect.outputs.signing_note }}
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-dotnet@v4
+        with:
+          global-json-file: global.json
+
+      - uses: actions/download-artifact@v4
+        with:
+          name: binary-win-x64
+          path: dist/win-x64
+
+      - uses: actions/download-artifact@v4
+        with:
+          name: binary-win-arm64
+          path: dist/win-arm64
+
+      - name: Compare both MSI payloads with the zips and produce the release signing note
+        id: inspect
+        shell: pwsh
+        env:
+          RELEASE_VERSION: ${{ needs.prepare.outputs.version }}
+          ARM64_NATIVE: ${{ vars.WINDOWS_ARM64_MSI_NATIVE }}
+        run: |
+          $toolPath = Join-Path $env:RUNNER_TEMP 'wix-tool'
+          dotnet tool install wix --version 5.0.2 --tool-path $toolPath
+          if ($LASTEXITCODE -ne 0) { throw 'WiX inspection tool installation failed.' }
+          $note = ./installer/windows/Test-MsiArtifacts.ps1 -Version $env:RELEASE_VERSION `
+            -ArtifactRoot dist -Wix (Join-Path $toolPath 'wix.exe')
+          "signing_note=$note" >> $env:GITHUB_OUTPUT
+          $note >> $env:GITHUB_STEP_SUMMARY
+          if ($env:ARM64_NATIVE -eq 'false') {
+            'Arm64 MSI contents were verified; native installation was disabled by WINDOWS_ARM64_MSI_NATIVE.' >> $env:GITHUB_STEP_SUMMARY
+          }
+
+  verify-msi-lifecycle:
+    name: Verify Windows MSI install, upgrade, and uninstall (${{ matrix.platform }})
+    needs: [prepare, verify-msi-artifacts]
+    strategy:
+      fail-fast: false
+      matrix:
+        include: ${{ fromJSON(needs.prepare.outputs.msi_runners) }}
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-dotnet@v4
+        with:
+          global-json-file: global.json
+
+      - uses: actions/download-artifact@v4
+        with:
+          name: binary-win-${{ matrix.platform }}
+          path: dist/msi
+
+      - name: Exercise the installer on a clean native Windows runner
+        shell: pwsh
+        env:
+          RELEASE_VERSION: ${{ needs.prepare.outputs.version }}
+          PLATFORM: ${{ matrix.platform }}
+        run: |
+          ./installer/windows/Test-MsiLifecycle.ps1 -Platform $env:PLATFORM -Version $env:RELEASE_VERSION `
+            -ReleaseMsi "dist/msi/aos-$env:RELEASE_VERSION-win-$env:PLATFORM.msi" `
+            -WorkDirectory "$env:RUNNER_TEMP/msi-test"
+          "Native $env:PLATFORM MSI install, in-place upgrade and uninstall passed." >> $env:GITHUB_STEP_SUMMARY
+
+      - name: Upload Windows Installer diagnostics on failure
+        if: failure()
+        uses: actions/upload-artifact@v4
+        with:
+          name: msi-diagnostics-${{ matrix.platform }}
+          path: ${{ runner.temp }}/msi-test/*.log
+
   verify-binary-macos:
     name: Verify self-contained aos on clean macOS runner
     needs: [prepare, build-binaries]
@@ -518,6 +631,8 @@ jobs:
       - verify-tool
       - verify-binary-and-no-outbound
       - verify-binary-windows
+      - verify-msi-artifacts
+      - verify-msi-lifecycle
       - verify-binary-macos
       - verify-image
     if: github.event_name == 'push' && startsWith(github.ref, 'refs/tags/v') && needs.prepare.outputs.should_publish == 'true'
@@ -600,6 +715,7 @@ jobs:
       - name: Create GitHub Release with verification instructions
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          MSI_SIGNING_NOTE: ${{ needs.verify-msi-artifacts.outputs.signing_note }}
         run: |
           set -euo pipefail
           TAG="${{ needs.prepare.outputs.tag }}"
@@ -617,6 +733,7 @@ jobs:
 
           - **.NET global tool:** \`dotnet tool install --global AgentOS.Cli --version ${VERSION}\`
           - **Self-contained \`aos\` binaries:** attached below for \`win-x64\`, \`win-arm64\`, \`osx-arm64\`, \`osx-x64\`, \`linux-x64\`, and \`linux-arm64\`
+          - **Windows installers:** MSI files are attached for \`win-x64\` and \`win-arm64\`. ${MSI_SIGNING_NOTE}
           - **Server container image:** \`${IMAGE}:${VERSION}\` (digest \`${DIGEST}\`)
           - **Single-machine Compose file:** \`compose.yaml\` attached below
 
@@ -645,7 +762,7 @@ jobs:
           \`\`\`
 
           ### 4. Inspect CycloneDX SBOMs and GitHub build provenance
-          - CycloneDX SBOMs (\`*.cdx.json\`) are attached for every archive, the \`.nupkg\`, and the server image.
+          - CycloneDX SBOMs (\`*.cdx.json\`) are attached for every archive, MSI, the \`.nupkg\`, and the server image.
           - GitHub build provenance can be checked with \`gh attestation verify <file> --repo ${REPO}\`.
           EOF
 
