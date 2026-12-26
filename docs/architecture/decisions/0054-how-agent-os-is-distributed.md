@@ -163,10 +163,10 @@ The image itself, a Compose file that starts it with PostgreSQL, HTTPS, a develo
 The owner chose the **Apache License, Version 2.0** on 2026-12-22 (AOS-Q-LICENCE, answered). The repository holds `LICENSE` (the official text) and a `NOTICE` file, and every package built from it declares `Apache-2.0`.
 
 - **Why it fits:** the first target customer's legal teams approve Apache-2.0 quickly; it grants a patent licence as well as copyright; and it lets anyone build on Agent OS, including commercially.
-- **How the business earns:** from what the licence doesn't give away: pilots, support, the hosted service, and later enterprise features or services.
+- **How the business earns:** from what the licence doesn't give away: pilots, support, and later enterprise features or services. [ADR-0059](0059-open-core.md) sets out how: an open core, with paid add-ons in their own repository. No hosted service is planned (AOS-Q-HOSTED-SERVICE, answered 2026-12-26).
 - **What it doesn't protect:** anyone, including a large cloud provider, may offer Agent OS as a service. The answer is to be the best place to run it, not a licence restriction.
 - **The name is not licensed:** section 6 of the licence grants no right to the Agent OS name or logo. Registering the name as a trademark is the owner's follow-up.
-- **Contributions:** outside contributions are accepted under the same licence (section 5); a contributor agreement or sign-off rule is decided before the first outside pull request is merged.
+- **Contributions:** outside contributors sign a contributor licence agreement before their first pull request is merged ([ADR-0059](0059-open-core.md) §6). The code everyone receives stays Apache-2.0.
 
 ## Alternatives considered
 
