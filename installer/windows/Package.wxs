@@ -8,6 +8,11 @@
                   DowngradeErrorMessage="A newer version of Agent4World is already installed." />
     <MediaTemplate EmbedCab="yes" />
 
+    <!-- The Agent4World icon for the Start menu shortcut and the installed-apps entry (AOS-REQ-LOGO-BEYOND-WEBSITE).
+         website/scripts/brand.mjs draws it; Test-MsiArtifacts.ps1 checks that both name it. -->
+    <Icon Id="Agent4World.ico" SourceFile="Agent4World.ico" />
+    <Property Id="ARPPRODUCTICON" Value="Agent4World.ico" />
+
     <StandardDirectory Id="ProgramFiles64Folder">
       <Directory Id="InstallFolder" Name="Agent4World">
         <Component Id="Cli" Guid="81A687B5-32E7-417E-B0FD-3F93993DE36A">
@@ -23,7 +28,7 @@
         <Component Id="StartMenuShortcut">
           <File Source="Open-Help.cmd" KeyPath="yes">
             <Shortcut Id="Agent4WorldShortcut" Directory="Agent4WorldMenuFolder" Name="Agent4World"
-                      WorkingDirectory="InstallFolder" Advertise="yes" />
+                      WorkingDirectory="InstallFolder" Advertise="yes" Icon="Agent4World.ico" />
           </File>
           <RemoveFolder Id="RemoveStartMenuFolder" Directory="Agent4WorldMenuFolder" On="uninstall" />
         </Component>
