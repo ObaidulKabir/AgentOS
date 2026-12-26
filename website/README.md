@@ -12,7 +12,11 @@ npm run build
 npm run check
 ```
 
-The default preview writes eight pages, `styles.css`, `sitemap.xml`, and `robots.txt` to `website/dist/` without a release or network access at build time. `npm run check` verifies all generated pages, their metadata, sitemap entries, internal links, and the absence of scripts and external assets. Tests use temporary repositories and release metadata; they do not publish or download anything.
+The default preview writes eight pages, `styles.css`, the three icons, `sitemap.xml`, and `robots.txt` to `website/dist/` without a release or network access at build time. `npm run check` verifies all generated pages, their metadata, sitemap entries, internal links, the logo and icons, and the absence of scripts and external assets.
+
+## Logo and icons
+
+Every page's header starts with the Agent4World mark and the name, and every page names three icons: `favicon.svg` and `favicon-32.png` for the browser tab, and the 180 px `apple-touch-icon.png` for phone home screens. The build draws them from the shapes in `scripts/brand.mjs`, so they are not stored in the repository. The check fails when a page names an icon the built site does not have, or one from another site. The drawings, colours, sizes and clear space are in [`brand/README.md`](brand/README.md). Tests use temporary repositories and release metadata; they do not publish or download anything.
 
 ## Build for a published release
 

@@ -4,10 +4,21 @@ import { fileURLToPath } from "node:url";
 import { escapeHtml } from "./html.mjs";
 import { downloads, findOnNuGet, getStarted, loadRelease, renderDocs } from "./release.mjs";
 import { contactDetails, securityReporting } from "./contact.mjs";
+import { iconFiles, iconLinks, markSvg } from "./brand.mjs";
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const rootDir = path.resolve(__dirname, "..");
 const config = JSON.parse(fs.readFileSync(path.join(rootDir, "site.config.json"), "utf8"));
+
+// The header logo: the mark, hidden from screen readers, then the name; the link is announced once, by its label.
+const headerMark = markSvg("full", { attributes: 'class="brand-mark" width="36" height="36" aria-hidden="true" focusable="false"' }).trim()
+  .replace(/\n/g, "\n        ");
+// Set as in the logo: "agent", a bold blue "4", "world".
+const nameParts = config.productName.toLowerCase().match(/^(\D*)(\d+)(.*)$/);
+const brandName = nameParts
+  ? `${escapeHtml(nameParts[1])}<span class="brand-digit">${nameParts[2]}</span>${escapeHtml(nameParts[3])}`
+  : escapeHtml(config.productName);
+const headIcons = iconLinks().join("\n  ");
 
 const navItems = [
   { href: "/", label: "Home" },
@@ -245,12 +256,16 @@ function renderPage(page) {
   <title>${escapeHtml(page.title)}</title>
   <meta name="description" content="${escapeHtml(page.description)}">
   <link rel="canonical" href="${escapeHtml(canonical)}">
+  ${headIcons}
   <link rel="stylesheet" href="/styles.css">
 </head>
 <body>
   <header class="site-header">
     <div class="container header-inner">
-      <a class="brand" href="/">${escapeHtml(config.productName)}</a>
+      <a class="brand" href="/" aria-label="${escapeHtml(config.productName)}">
+        ${headerMark}
+        <span class="brand-name">${brandName}</span>
+      </a>
       <nav class="site-nav" aria-label="Primary">
           ${navLinks}
       </nav>
@@ -275,6 +290,7 @@ export function buildSite({ release, distDir }) {
   fs.rmSync(distDir, { recursive: true, force: true });
   fs.mkdirSync(distDir, { recursive: true });
   fs.copyFileSync(path.join(rootDir, "src", "styles.css"), path.join(distDir, "styles.css"));
+  for (const [route, content] of Object.entries(iconFiles())) fs.writeFileSync(path.join(distDir, route.slice(1)), content);
 
   for (const page of pages) {
     const outDir = path.join(distDir, decodeURIComponent(page.route).slice(1));
