@@ -7,6 +7,7 @@ Agent OS is a declarative, event-driven, objective-oriented operating environmen
 | Document | What it is |
 |---|---|
 | [AOL guide](language/aol-guide.md) | The language the compiler implements today, with examples you can check, test, and run |
+| [AOL language reference](language/aol-reference.md) | The exact syntax the compiler accepts: the grammar, every keyword, and every error code with its cause, fix and an example |
 | [Run Agent OS on one machine](operations/single-machine.md) | Install the server with Docker Compose, over HTTPS, and run the Market Brief demo with a token |
 | [Sales kit](sales-kit/README.md) | One-page brief, recorded Market Brief demo, security questionnaire answers, architecture overview, and release review checklist |
 | [Release dry run](operations/release-dry-run.md) | How to run the release workflow without publishing and verify all channels on clean runners |

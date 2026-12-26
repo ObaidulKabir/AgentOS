@@ -7,7 +7,8 @@ There are no language editions yet: the package files that would declare one are
 - the keyword table lists exactly the lexer's keywords;
 - each keyword's status matches the parser;
 - the appendix names every parsing method in the lexer and parser, and every grammar rule;
-- every complete example below compiles.
+- every complete example below compiles;
+- the error codes section lists exactly the codes the compiler can report, and each error example reports its code with a message listed for it.
 
 To check a file, run `aos check file.aol`, or from the repository root:
 
@@ -15,7 +16,7 @@ To check a file, run `aos check file.aol`, or from the repository root:
 dotnet run --project src/AgentOS.Cli -- check path/to/file.aol
 ```
 
-`aos check` parses the file, then checks it. The grammar here is what the parser accepts. The checker then reports what the grammar cannot express, such as a name that is not declared or an agent that does not provide the capability its work calls. Each problem is reported with an error code. [Error codes](#error-codes) will list them.
+`aos check` parses the file, then checks it. The grammar here is what the parser accepts. The checker then reports what the grammar cannot express, such as a name that is not declared or an agent that does not provide the capability its work calls. Each problem is reported with a code, and [Error codes](#error-codes) lists every code with its cause, its fix and an example.
 
 ## Notation
 
@@ -669,7 +670,1283 @@ The [language architecture](../architecture/02-aol-language.md) and [resource an
 
 ## Error codes
 
-This section is being written: AOS-W-AOL-REFERENCE-ERRORS lists every code the compiler reports, with its cause and fix. Until then, `aos check` prints each problem with its code and message, as in `error AOL2001: Expected CloseBrace to close the record type body, found Comma ','`.
+`aos check` prints each problem on one line: the file, the line and column, the severity, the code and the message.
+
+```text
+brief.aol(4,1): error AOL3002: 'Note' is already declared in this module
+```
+
+- **Errors and warnings.** Errors make `aos check` fail. Warnings are printed, but the check still passes. Five codes are warnings: AOL3006, AOL3008, AOL3013, AOL3022 and AOL3031. Each is about a name the compiler cannot confirm, which may still be right.
+- **Stages.** The first digit says which stage found the problem: 1 when reading characters (the lexer), 2 when reading the grammar (the parser), 3 when checking what the declarations mean (the checker). The checker runs even when the parser found errors.
+- **Fix the first problem first.** After an error, the parser skips one token at a time until it can go on, so one mistake often brings more messages after it. The examples below say when that happens.
+- **Positions.** The line and column are where the compiler noticed the problem. For a problem with a whole declaration, they point at the declaration's last line, column 1. For a comment or string that is never closed, they point at the end of the file, and the column can come out wrong.
+- **Placeholders.** In the messages below, a word in braces, such as `{name}`, stands for text from your file.
+
+[`LanguageReferenceTests`](../../tests/AgentOS.Language.Tests/LanguageReferenceTests.cs) checks this section against the compiler. Every code the compiler can report is listed here, and nothing else is. Each example must report its code first, with one of the messages listed for that code. Each message listed must come up in at least one example.
+
+### Reading characters: AOL1000 to AOL1003
+
+#### AOL1000
+
+A character that AOL does not use.
+
+- **Severity:** error, from the lexer.
+- **Message:** `Unexpected character '{character}'`
+- **Cause:** The file has a character that is not part of any AOL token, such as `#`, `$`, `^`, `~`, a backtick, or a single `&` or `|`. A common case is `#` written to start a comment.
+- **Fix:** Remove the character. A comment starts with `//`, or is written `/* … */`. For "and" and "or", write `&&` and `||`, or `and` and `or`.
+
+```aol error AOL1000
+module ref.errors
+
+type Note = Text # a short note
+```
+
+The parser then reports AOL2003 for each word after the `#`.
+
+#### AOL1001
+
+A block comment that is never closed.
+
+- **Severity:** error, from the lexer.
+- **Message:** `Unterminated block comment`
+- **Cause:** A `/*` has no `*/` after it, so the rest of the file is part of the comment.
+- **Fix:** Close the comment with `*/`. Block comments do not nest: the first `*/` closes the comment.
+
+```aol error AOL1001
+module ref.errors
+
+type Note = Text
+/* a comment that never ends
+```
+
+#### AOL1002
+
+A triple-quoted string that is never closed.
+
+- **Severity:** error, from the lexer.
+- **Message:** `Unterminated triple-quoted string`
+- **Cause:** A `"""` starts a string that runs to the next `"""`. Without one, the string runs to the end of the file.
+- **Fix:** Close the string with `"""`.
+
+```aol error AOL1002
+module ref.errors
+
+agent Helper {
+  role """
+    You help.
+}
+```
+
+The `}` is inside the string, so the parser then reports AOL2001 for the missing `}`.
+
+#### AOL1003
+
+A string that is not closed on its line.
+
+- **Severity:** error, from the lexer.
+- **Message:** `Unterminated string literal`
+- **Cause:** A string in `"…"` or `'…'` must end on the line where it starts. A line break, or the end of the file, comes before the closing quote.
+- **Fix:** Close the string on the same line. For text over several lines, use a triple-quoted string, `"""…"""`. A test's description and an evaluator's `implemented by` name must be one-line strings.
+
+```aol error AOL1003
+module ref.errors
+
+agent Helper {
+  role "You help.
+}
+```
+
+### Reading the grammar: AOL2001 to AOL2099
+
+#### AOL2001
+
+A token the grammar needs is missing.
+
+- **Severity:** error, from the parser.
+- **Message:** `Expected {expected} {context}, found {found} '{text}'`
+- **Message:** `Expected a union case name, found '{text}'`
+- **Cause:** The parser needed one kind of token and found another. `{expected}` and `{found}` are kinds of token, such as `CloseBrace` for `}`, `OpenParen` for `(` and `Identifier` for a name, and `{context}` says where. Common causes are commas between fields (fields have no commas), a keyword used as a name, and a missing `}`. Each case of a union must be a name that is not a keyword.
+- **Fix:** Write the token the message names. Where a keyword is used as a name, choose another word: [Keywords](#keywords) lists them.
+
+```aol error AOL2001
+module ref.errors
+
+type Note {
+  text: Text,
+  author: Text
+}
+```
+
+The parser stops reading the type at the comma, so it then reports AOL2003 for each token left.
+
+```aol error AOL2001
+module ref.errors
+
+union Direction { input, output }
+```
+
+#### AOL2002
+
+The file does not start with `module`.
+
+- **Severity:** error, from the parser.
+- **Message:** `Expected 'module' declaration at the start of the file`
+- **Cause:** Every file starts with `module` and the module's name. Only comments may come before it.
+- **Fix:** Add a first line such as `module acme.briefing`. No part of the name may be a keyword.
+
+```aol error AOL2002
+type Note = Text
+```
+
+#### AOL2003
+
+A word that does not start a declaration.
+
+- **Severity:** error, from the parser.
+- **Message:** `'{word}' does not start a declaration this parser supports yet (trait/union/contract/evaluator/policy/on/test are not implemented)`
+- **Cause:** After `module` and its imports, a module holds only declarations: `type`, `artifact`, `enum`, `union`, `capability`, `trait`, `agent`, `evaluator`, `contract`, `application` and `test`, each optionally after `public`. `policy` and `on` blocks belong inside an application. The list in the message's brackets is out of date: traits, unions, contracts, evaluators and tests are supported. The parser skips one token at a time, so it reports this code for every token until the next declaration.
+- **Fix:** Move a `policy` or `on` block into an application, and remove anything else that is not a declaration.
+
+```aol error AOL2003
+module ref.errors
+
+policy Spend { deny spend }
+```
+
+#### AOL2004
+
+A capability body has something other than `effects`.
+
+- **Severity:** error, from the parser.
+- **Message:** `'{word}' is not a supported capability member yet (only 'effects' is implemented)`
+- **Cause:** The braces after a capability's signature hold only `effects`. The design's `quality`, `cost` and `estimate` sections are not in the compiler yet. The code is reported for each token.
+- **Fix:** Keep only `effects`. Put a cost limit in the application's `budget`, or in an autonomy rule such as `allow spend <= 2 USD per assignment`.
+
+```aol error AOL2004
+module ref.errors
+
+capability Summarize(text: Text) -> Text {
+  cost <= 1 USD
+}
+```
+
+#### AOL2005
+
+An effect class the compiler does not know.
+
+- **Severity:** error, from the parser.
+- **Message:** `Unknown effect class '{name}'`
+- **Cause:** `effects` takes one of `none`, `read.internal`, `read.external`, `write.internal` and `write.external`.
+- **Fix:** Use one of those. Reading from the web is `read.external`.
+
+```aol error AOL2005
+module ref.errors
+
+capability Summarize(text: Text) -> Text {
+  effects read.web
+}
+```
+
+#### AOL2006
+
+An agent body has something an agent cannot hold.
+
+- **Severity:** error, from the parser.
+- **Message:** `'{word}' is not a supported agent member yet (context/behavior are not implemented)`
+- **Cause:** An agent holds `role`, `provides`, `uses`, `model`, `autonomy` and `profile`. The code is reported for each token.
+- **Fix:** Name the tools an agent calls with `uses`, as in `uses WebSearch`.
+
+```aol error AOL2006
+module ref.errors
+
+agent Helper {
+  role "You help."
+  tools WebSearch
+}
+```
+
+#### AOL2007
+
+A model block has an entry that is not `require` or `prefer`.
+
+- **Severity:** error, from the parser.
+- **Message:** `Expected 'require' or 'prefer' in a model block`
+- **Cause:** Each entry in a `model { … }` block starts with `require` or `prefer`. Choosing one model by name (`pin`) is not in the compiler yet. The code is reported for each token.
+- **Fix:** Describe what the model needs, such as `require toolUse` or `prefer lowerCost`.
+
+```aol error AOL2007
+module ref.errors
+
+agent Helper {
+  model { pin "qwen-max" }
+}
+```
+
+#### AOL2008
+
+A rule does not start with `allow`, `deny` or `require approval`.
+
+- **Severity:** error, from the parser.
+- **Message:** `Expected 'allow', 'deny' or 'require approval' in a rule block`
+- **Cause:** Each rule in an `autonomy { … }` or `policy … { … }` block starts with `allow`, `deny` or `require approval`. The code is reported for each token until the next rule.
+- **Fix:** Start the rule with one of those, as in `deny publish`.
+
+```aol error AOL2008
+module ref.errors
+
+agent Helper {
+  autonomy { forbid publish }
+}
+```
+
+#### AOL2009
+
+An application body has something an application cannot hold.
+
+- **Severity:** error, from the parser.
+- **Message:** `'{word}' is not a supported application member yet (context is not implemented)`
+- **Cause:** An application holds `requires`, `input`, `config`, `output`, `budget`, `space`, `policy`, `objective` and `on`. The code is reported for each token.
+- **Fix:** A time limit is a budget dimension: `budget { wallTime <= 30 min }`.
+
+```aol error AOL2009
+module ref.errors
+
+application Briefing {
+  timeout 30 min
+}
+```
+
+#### AOL2010
+
+A budget dimension has no `<=` or `>=`.
+
+- **Severity:** error, from the parser.
+- **Message:** `Expected '<=' or '>=' after a budget dimension`
+- **Cause:** Each line of a `budget { … }` block is a dimension, then `<=` or `>=`, then a limit, or else `warn at` and a share. In this version, the parser can report this code only when a new dimension, `warn` or `}` comes next. If anything else follows the dimension, such as `=` or a number, `aos check` does not finish.
+- **Fix:** Write `<=` or `>=`, as in `money <= 10 USD`.
+
+```aol error AOL2010
+module ref.errors
+
+application Briefing {
+  budget {
+    money
+    modelCalls <= 4
+  }
+}
+```
+
+#### AOL2011
+
+A space body has something other than `members`.
+
+- **Severity:** error, from the parser.
+- **Message:** `Only 'members' is implemented inside a space body so far`
+- **Cause:** A space body holds only `members` and the agents in it, separated by commas. The code is reported for each token.
+- **Fix:** List the agents with `members`, as in `members Writer`.
+
+```aol error AOL2011
+module ref.errors
+
+agent Writer { role "You write." }
+
+application Briefing {
+  space Team directed {
+    lead Writer
+  }
+}
+```
+
+#### AOL2012
+
+An objective body has something other than work and an outcome.
+
+- **Severity:** error, from the parser.
+- **Message:** `'{word}' is not supported inside an objective body yet (plan/trigger/deadline are not implemented)`
+- **Cause:** An objective holds `work` items and an `outcome`. Deadlines, plans and triggers are not in the compiler yet. The code is reported for each token.
+- **Fix:** Put a time limit in the application's budget, as in `wallTime <= 2 hours`.
+
+```aol error AOL2012
+module ref.errors
+
+application Briefing {
+  objective Produce achievement {
+    deadline 2 hours
+  }
+}
+```
+
+#### AOL2013
+
+An objective kind the compiler does not know.
+
+- **Severity:** error, from the parser.
+- **Message:** `Unknown objective kind '{kind}'`
+- **Cause:** After an objective's name comes its kind: `achievement`, `maintenance`, `optimization` or `reactive`.
+- **Fix:** Use one of those.
+
+```aol error AOL2013
+module ref.errors
+
+application Briefing {
+  objective Produce urgent {
+  }
+}
+```
+
+#### AOL2014
+
+An expression is missing.
+
+- **Severity:** error, from the parser.
+- **Message:** `Expected an expression, found {found} '{text}'`
+- **Cause:** The parser needed a value, such as a name, a number, a string, a list or a call, and found punctuation. Often an operand is missing after an operator. The token it found is skipped, so a `}` it skips is then reported as missing (AOL2001).
+- **Fix:** Complete the expression.
+
+```aol error AOL2014
+module ref.errors
+
+test "an operand is missing" {
+  expect 1 +
+}
+```
+
+#### AOL2015
+
+A name is missing after a dot.
+
+- **Severity:** error, from the parser.
+- **Message:** `Expected a member name after '.', found {found} '{text}'`
+- **Cause:** A `.` or `?.` must be followed by the name of a member. A keyword is allowed there.
+- **Fix:** Write the member's name, or remove the dot.
+
+```aol error AOL2015
+module ref.errors
+
+test "a member name is missing" {
+  given title = "Brief"
+  expect size(title.) > 0
+}
+```
+
+#### AOL2016
+
+A contract body has something a contract cannot hold.
+
+- **Severity:** error, from the parser.
+- **Message:** `'{word}' is not a supported contract member yet (calibrated/fallback/inconclusive/audit are not implemented)`
+- **Cause:** A contract holds `require` and `advise` criteria and `remediate` blocks. The design's `calibrated`, `fallback`, `inconclusive` and `audit` are not in the compiler yet. The code is reported for each token.
+- **Fix:** Remove it. What to do when a criterion fails goes in `remediate`.
+
+```aol error AOL2016
+module ref.errors
+
+artifact Brief { title: Text }
+
+contract BriefAcceptance for Brief {
+  require size(subject.title) > 0
+  inconclusive fail
+}
+```
+
+#### AOL2017
+
+A remediation step the compiler does not know.
+
+- **Severity:** error, from the parser.
+- **Message:** `'{word}' is not a remediation step (revise, retry, escalate model, reassign, request waiver/human review, fail)`
+- **Message:** `Unknown request kind '{word}'`
+- **Cause:** Each step in `remediate { … }` is `revise`, `retry`, `escalate model`, `reassign`, `request waiver from` a role, `request human review` or `fail`. A step can end with `max` and a number. The code is reported for each token.
+- **Fix:** Use one of those steps. To tell a person, add a reaction with `notify` to the application.
+
+```aol error AOL2017
+module ref.errors
+
+artifact Brief { title: Text }
+
+contract BriefAcceptance for Brief {
+  require size(subject.title) > 0
+  remediate {
+    notify editor
+  }
+}
+```
+
+```aol error AOL2017
+module ref.errors
+
+contract Reviewed for Text {
+  require size(subject) > 0
+  remediate {
+    request review
+  }
+}
+```
+
+#### AOL2018
+
+A judged-by-model block has something other than a rubric and a model.
+
+- **Severity:** error, from the parser.
+- **Message:** `'{word}' is not supported in a judged-by-model block (expected 'rubric' or 'model')`
+- **Cause:** A `judged by model { … }` block holds `rubric = …` and, if needed, `model { … }`. The rubric is the instruction to the model that judges. The code is reported for each token.
+- **Fix:** Put the whole instruction in the rubric.
+
+```aol error AOL2018
+module ref.errors
+
+evaluator Tone(subject: Text) -> Score
+  judged by model {
+    rubric = "Score from 0 to 1 how polite the text is."
+    prompt = "Is the tone polite?"
+  }
+```
+
+#### AOL2019
+
+An evaluator does not say how it scores.
+
+- **Severity:** error, from the parser.
+- **Message:** `An evaluator needs 'implemented by <host> "..."' or 'judged by model { ... }'`
+- **Cause:** After its signature, an evaluator is either `implemented by` a host and the name of the code that scores, or `judged by model { … }`.
+- **Fix:** Add one of them, as in `implemented by dotnet "Acme.Quality.Length"`.
+
+```aol error AOL2019
+module ref.errors
+
+evaluator Length(subject: Text) -> Score
+```
+
+#### AOL2020
+
+A profile has something other than a model and autonomy rules.
+
+- **Severity:** error, from the parser.
+- **Message:** `'{word}' is not supported in a profile (expected 'model' or 'autonomy')`
+- **Cause:** A profile changes only an agent's model and autonomy rules, so it holds `model { … }` and `autonomy { … }`. The role stays the agent's. The code is reported for each token.
+- **Fix:** Keep the role in the agent, and describe what the profile changes in `model`, as in `model { prefer lowerCost }`.
+
+```aol error AOL2020
+module ref.errors
+
+agent Writer {
+  profile fast {
+    role "Write quickly."
+  }
+}
+```
+
+#### AOL2021
+
+A reaction has a command the compiler does not know.
+
+- **Severity:** error, from the parser.
+- **Message:** `'{word}' is not a supported command (switch/notify/activate/assign/cancel/suspend/resume/reoptimize/request revision)`
+- **Message:** `Expected 'of' in 'request revision of <work item>'`
+- **Message:** `Expected 'request revision of <work item>'`
+- **Cause:** The body of `on … { … }` holds the commands `switch`, `notify`, `activate`, `assign`, `cancel`, `suspend`, `resume`, `reoptimize` and `request revision of` a work item. The code is reported for each token.
+- **Fix:** Use one of those commands. To end the execution, write `cancel`. To pause it, write `suspend`.
+
+```aol error AOL2021
+module ref.errors
+
+application Briefing {
+  on Budget.Exhausted {
+    stop
+  }
+}
+```
+
+```aol error AOL2021
+module ref.errors
+
+capability ComposeBrief(topic: Text) -> Text { effects none }
+
+agent Writer { provides ComposeBrief }
+
+application Briefing {
+  input topic: Text
+  objective Produce achievement {
+    work compose = ComposeBrief(topic) by Writer
+  }
+  on WorkItem.Failed {
+    request revision compose
+  }
+}
+```
+
+```aol error AOL2021
+module ref.errors
+
+capability ComposeBrief(topic: Text) -> Text { effects none }
+
+agent Writer { provides ComposeBrief }
+
+application Briefing {
+  input topic: Text
+  objective Produce achievement {
+    work compose = ComposeBrief(topic) by Writer
+  }
+  on WorkItem.Failed {
+    request changes
+  }
+}
+```
+
+In the last example, the parser reads `changes` as the work item's name, so the checker then reports AOL3024.
+
+#### AOL2022
+
+A test has something other than `given` and `expect`.
+
+- **Severity:** error, from the parser.
+- **Message:** `'{word}' is not supported in a test body (expected 'given' or 'expect')`
+- **Cause:** A test holds `given` statements, which name values, and `expect` statements, which must be true. The code is reported for each token.
+- **Fix:** Write the check as an `expect`, as in `expect 1 == 1`.
+
+```aol error AOL2022
+module ref.errors
+
+test "assert is not a test statement" {
+  assert 1 == 1
+}
+```
+
+#### AOL2023
+
+A trait has something other than a model and autonomy rules.
+
+- **Severity:** error, from the parser.
+- **Message:** `'{word}' is not supported in a trait (expected 'model' or 'autonomy')`
+- **Cause:** A trait holds `model { … }` and `autonomy { … }`, which every agent that is declared `with` the trait gets. The role belongs to each agent. The code is reported for each token.
+- **Fix:** Move the role to the agents.
+
+```aol error AOL2023
+module ref.errors
+
+trait Careful {
+  role "Check twice."
+}
+```
+
+#### AOL2024
+
+`requires` is followed by something other than `source` or `role`.
+
+- **Severity:** error, from the parser.
+- **Message:** `Expected 'source' or 'role' after 'requires', found '{word}'`
+- **Cause:** In an application, `requires` names either a data source, written `requires source <name>: <Type>`, or a role, written `requires role <name>`. The parser reads the rest of the line as a source.
+- **Fix:** Write `source` or `role`, as in `requires source news: Text`.
+
+```aol error AOL2024
+module ref.errors
+
+application Briefing {
+  requires feed news: Text
+}
+```
+
+#### AOL2099
+
+Extra words after a reaction's guard.
+
+- **Severity:** error, from the parser.
+- **Message:** `Unexpected token '{text}' after expression`
+- **Cause:** The runtime reports this when it reads a reaction's `where` guard from a package, and the guard is more than one expression. The runtime then warns that the guard cannot be evaluated, and the reaction never fires. `aos check` does not report this code. In a source file, extra words after a guard are reported as AOL2001, because the reaction's `{` is missing.
+- **Fix:** Make the guard one expression. Join conditions with `&&` or `and`.
+
+This example is the text of a guard, not a module:
+
+```aol expression error AOL2099
+event.scope == execution done
+```
+
+### Checking what declarations mean: AOL3001 to AOL3033
+
+#### AOL3001
+
+A type that does not exist, or the wrong number of type arguments.
+
+- **Severity:** error, from the checker.
+- **Message:** `Unresolved type '{type}'`
+- **Message:** `'{type}' takes {expected} type argument(s), found {found}`
+- **Cause:** A type must be built in, or declared in this module as a `type`, `artifact`, `enum` or `union`. The built-in types are `Bool`, `Int`, `Decimal`, `Text`, `Id`, `Url`, `Timestamp`, `Date`, `Duration`, `Money`, `Tokens`, `Percentage`, `Score` and `Bytes`. Types from imported modules are not resolved yet. `List`, `Set` and `Ref` take one type argument, and `Map` takes two.
+- **Fix:** Correct the name, declare the type, or give the right number of type arguments.
+
+```aol error AOL3001
+module ref.errors
+
+type Note {
+  text: Txt
+}
+```
+
+```aol error AOL3001
+module ref.errors
+
+type Note {
+  tags: List<Text, Int>
+}
+```
+
+#### AOL3002
+
+A name declared twice.
+
+- **Severity:** error, from the checker.
+- **Message:** `'{name}' is already declared in this module`
+- **Cause:** Types, artifacts, enums, unions, capabilities, contracts, evaluators, traits, agents and applications share one set of names in a module, so no two of them can have the same name.
+- **Fix:** Rename one of them.
+
+```aol error AOL3002
+module ref.errors
+
+type Note = Text
+type Note = Int
+```
+
+#### AOL3003
+
+A work item calls a capability that is not declared.
+
+- **Severity:** error, from the checker.
+- **Message:** `Work item '{work}' calls '{capability}', which is not a capability declared in this module`
+- **Cause:** The name after `=` in a `work` item must be a capability declared in this module. Capabilities from other modules are not resolved yet.
+- **Fix:** Declare the capability, or correct its name.
+
+```aol error AOL3003
+module ref.errors
+
+agent Writer { role "You write." }
+
+application Briefing {
+  input topic: Text
+  objective Produce achievement {
+    work compose = ComposeBrief(topic) by Writer
+  }
+}
+```
+
+#### AOL3004
+
+An agent provides a capability that is not declared.
+
+- **Severity:** error, from the checker.
+- **Message:** `Agent '{agent}' provides '{capability}', which is not a capability declared in this module`
+- **Cause:** Each name after `provides` must be a capability declared in this module.
+- **Fix:** Declare the capability, or correct its name.
+
+```aol error AOL3004
+module ref.errors
+
+agent Writer {
+  provides ComposeBrief
+}
+```
+
+#### AOL3005
+
+Work items that depend on each other in a cycle.
+
+- **Severity:** error, from the checker.
+- **Message:** `Work items in objective '{objective}' form a dependency cycle: {path}`
+- **Cause:** A work item depends on another when it names it with `after`, or when its arguments use the other's result, such as `gather.output`. `after … soft` counts too. The dependencies in an objective must not form a cycle, or no work item could start.
+- **Fix:** Remove one of the dependencies on the path the message shows.
+
+```aol error AOL3005
+module ref.errors
+
+capability Step(text: Text) -> Text { effects none }
+
+agent Worker { provides Step }
+
+application Loop {
+  objective Run achievement {
+    work first = Step(second.output) by Worker
+    work second = Step(first.output) by Worker
+  }
+}
+```
+
+#### AOL3006
+
+An agent uses a name that is neither declared nor imported.
+
+- **Severity:** warning, from the checker.
+- **Message:** `Agent '{agent}' uses '{name}', which is neither declared nor imported in this module (cross-module capability resolution is not implemented yet)`
+- **Cause:** Each name after `uses` should be declared in this module or imported. Names from other modules are not checked yet, so this is a warning.
+- **Fix:** Import the tool, as in `import std.tools.web.Search as WebSearch`, or declare it.
+
+```aol warning AOL3006
+module ref.errors
+
+agent Researcher {
+  uses WebSearch
+}
+```
+
+#### AOL3007
+
+An agent extends an agent that is not declared.
+
+- **Severity:** error, from the checker.
+- **Message:** `Agent '{agent}' extends undeclared agent '{base}'`
+- **Cause:** The name after `extends` must be an agent declared in this module.
+- **Fix:** Declare the agent it extends, or correct the name.
+
+```aol error AOL3007
+module ref.errors
+
+agent Reviewer extends Researcher {
+  role "You review."
+}
+```
+
+#### AOL3008
+
+A work item is assigned to a name that is not a declared agent.
+
+- **Severity:** warning, from the checker.
+- **Message:** `Work item '{work}' is assigned to '{assignee}', which is not a declared agent (it may be a role name, which is not resolved yet)`
+- **Cause:** The name after `by` is the agent that does the work, and `by any` lets the runtime choose. A role name is not resolved yet, so this is a warning.
+- **Fix:** Name a declared agent, or write `by any`.
+
+```aol warning AOL3008
+module ref.errors
+
+capability ComposeBrief(topic: Text) -> Text { effects none }
+
+application Briefing {
+  input topic: Text
+  objective Produce achievement {
+    work compose = ComposeBrief(topic) by editor
+  }
+}
+```
+
+#### AOL3009
+
+`after` names a work item that is not in the objective.
+
+- **Severity:** error, from the checker.
+- **Message:** `Work item '{work}' declares 'after {other}', but '{other}' is not a work item in objective '{objective}'`
+- **Cause:** `after` can name only work items in the same objective.
+- **Fix:** Correct the name, or add that work item to the objective.
+
+```aol error AOL3009
+module ref.errors
+
+capability ComposeBrief(topic: Text) -> Text { effects none }
+
+agent Writer { provides ComposeBrief }
+
+application Briefing {
+  input topic: Text
+  objective Produce achievement {
+    work compose = ComposeBrief(topic) by Writer
+      after gather
+  }
+}
+```
+
+#### AOL3010
+
+`accept` does not name a contract.
+
+- **Severity:** error, from the checker.
+- **Message:** `Work item '{work}' accepts '{name}', which is not a contract declared in this module`
+- **Message:** `Work item '{work}': 'accept' needs a contract call such as accept MyContract(args)`
+- **Cause:** `accept` takes a call to a contract declared in this module, or to an imported name, with the contract's arguments in brackets.
+- **Fix:** Declare the contract, correct its name, or write it as a call.
+
+```aol error AOL3010
+module ref.errors
+
+capability ComposeBrief(topic: Text) -> Text { effects none }
+
+agent Writer { provides ComposeBrief }
+
+application Briefing {
+  input topic: Text
+  objective Produce achievement {
+    work compose = ComposeBrief(topic) by Writer
+      accept Review(topic)
+  }
+}
+```
+
+```aol error AOL3010
+module ref.errors
+
+capability ComposeBrief(topic: Text) -> Text { effects none }
+
+agent Writer { provides ComposeBrief }
+
+application Briefing {
+  input topic: Text
+  objective Produce achievement {
+    work compose = ComposeBrief(topic) by Writer
+      accept 0.8
+  }
+}
+```
+
+#### AOL3011
+
+A contract judges a different type from the one the work produces.
+
+- **Severity:** error, from the checker.
+- **Message:** `Contract '{contract}' is for '{subject}', but work item '{work}' produces '{type}'`
+- **Cause:** A contract `for` a type can accept only work whose capability returns that type.
+- **Fix:** Use a contract for the type the capability returns, or change what the capability returns.
+
+```aol error AOL3011
+module ref.errors
+
+artifact Brief { title: Text }
+
+capability ComposeBrief(topic: Text) -> Text { effects none }
+
+contract BriefAcceptance for Brief {
+  require size(subject.title) > 0
+}
+
+agent Writer { provides ComposeBrief }
+
+application Briefing {
+  input topic: Text
+  objective Produce achievement {
+    work compose = ComposeBrief(topic) by Writer
+      accept BriefAcceptance()
+  }
+}
+```
+
+#### AOL3012
+
+A contract is given the wrong number of arguments.
+
+- **Severity:** error, from the checker.
+- **Message:** `Contract '{contract}' takes {expected} argument(s), found {found}`
+- **Cause:** The call after `accept` must pass one argument for each of the contract's parameters.
+- **Fix:** Pass the arguments the contract declares.
+
+```aol error AOL3012
+module ref.errors
+
+capability ComposeBrief(topic: Text) -> Text { effects none }
+
+contract Covers(topic: Text) for Text {
+  require contains(subject, topic)
+}
+
+agent Writer { provides ComposeBrief }
+
+application Briefing {
+  input topic: Text
+  objective Produce achievement {
+    work compose = ComposeBrief(topic) by Writer
+      accept Covers()
+  }
+}
+```
+
+#### AOL3013
+
+A contract calls something that is not a known evaluator.
+
+- **Severity:** warning, from the checker.
+- **Message:** `Contract '{contract}' calls '{name}', which is not a declared or imported evaluator`
+- **Cause:** A call in a criterion should be an evaluator declared in this module, an imported name, or a built-in function such as `size` or `contains`. Names from other modules are not checked yet, so this is a warning.
+- **Fix:** Declare the evaluator, import it, or correct its name.
+
+```aol warning AOL3013
+module ref.errors
+
+contract Cited for Text {
+  require Coverage(subject) >= 0.9
+}
+```
+
+#### AOL3014
+
+An evaluator judges a different type from the contract's subject.
+
+- **Severity:** error, from the checker.
+- **Message:** `Evaluator '{evaluator}' judges '{type}', but contract '{contract}' is for '{subject}'`
+- **Cause:** When a criterion passes `subject` as the first argument, the evaluator's first parameter must have the contract's subject type.
+- **Fix:** Use an evaluator for that type, or change the evaluator's first parameter.
+
+```aol error AOL3014
+module ref.errors
+
+artifact Brief { title: Text }
+
+evaluator Coverage(subject: Text) -> Score
+  implemented by dotnet "Acme.Quality.Coverage"
+
+contract BriefAcceptance for Brief {
+  require Coverage(subject) >= 0.9
+}
+```
+
+#### AOL3015
+
+A model evaluator has no rubric.
+
+- **Severity:** error, from the checker.
+- **Message:** `Model evaluator '{evaluator}' needs a 'rubric = ...' in its judged-by-model block`
+- **Cause:** An evaluator that is `judged by model` must tell the judging model what to score, in `rubric = …`.
+- **Fix:** Add the rubric.
+
+```aol error AOL3015
+module ref.errors
+
+evaluator Tone(subject: Text) -> Score
+  judged by model {
+    model { require tier >= advanced }
+  }
+```
+
+#### AOL3016
+
+An evaluator is given the wrong number of arguments.
+
+- **Severity:** error, from the checker.
+- **Message:** `Evaluator '{evaluator}' takes {expected} argument(s), found {found}`
+- **Cause:** A call to an evaluator in a criterion must pass one argument for each of its parameters.
+- **Fix:** Pass the arguments the evaluator declares.
+
+```aol error AOL3016
+module ref.errors
+
+evaluator Coverage(subject: Text) -> Score
+  implemented by dotnet "Acme.Quality.Coverage"
+
+contract Cited for Text {
+  require Coverage(subject, 2) >= 0.9
+}
+```
+
+#### AOL3020
+
+A reaction names an agent that is not declared.
+
+- **Severity:** error, from the checker.
+- **Message:** `'switch' names agent '{agent}', which is not declared in this module`
+- **Message:** `'assign' names agent '{agent}', which is not declared in this module`
+- **Cause:** `switch` and `assign` must name an agent declared in this module.
+- **Fix:** Declare the agent, or correct the name.
+
+```aol error AOL3020
+module ref.errors
+
+application Briefing {
+  on Budget.ThresholdReached {
+    switch Writer to profile fast
+  }
+}
+```
+
+```aol error AOL3020
+module ref.errors
+
+capability ComposeBrief(topic: Text) -> Text { effects none }
+
+agent Writer { provides ComposeBrief }
+
+application Briefing {
+  input topic: Text
+  objective Produce achievement {
+    work compose = ComposeBrief(topic) by Writer
+  }
+  on WorkItem.Failed {
+    assign compose to Editor
+  }
+}
+```
+
+#### AOL3021
+
+A reaction switches an agent to a profile it does not have.
+
+- **Severity:** error, from the checker.
+- **Message:** `Agent '{agent}' has no profile '{profile}'`
+- **Cause:** `switch … to profile` must name a profile declared in that agent.
+- **Fix:** Add the profile to the agent, or correct its name.
+
+```aol error AOL3021
+module ref.errors
+
+agent Writer { role "You write." }
+
+application Briefing {
+  on Budget.ThresholdReached {
+    switch Writer to profile fast
+  }
+}
+```
+
+#### AOL3022
+
+A reaction listens for an event outside the standard catalog.
+
+- **Severity:** warning, from the checker.
+- **Message:** `Reaction listens for '{event}', which is not in the standard event catalog`
+- **Cause:** The part of the event before the first `.` must be one of the event families the runtime knows, listed under [Applications](#applications). Events of other families are not in the standard catalog, so the reaction may never run.
+- **Fix:** Use an event from a standard family, as in `on Budget.ThresholdReached`.
+
+```aol warning AOL3022
+module ref.errors
+
+application Briefing {
+  on Weather.Changed {
+    suspend
+  }
+}
+```
+
+#### AOL3023
+
+A reaction activates an objective that is not in the application.
+
+- **Severity:** error, from the checker.
+- **Message:** `'activate' names objective '{objective}', which is not in application '{application}'`
+- **Cause:** `activate` must name an objective of the same application.
+- **Fix:** Correct the name, or add the objective.
+
+```aol error AOL3023
+module ref.errors
+
+application Briefing {
+  on Objective.Completed {
+    activate Publish
+  }
+}
+```
+
+#### AOL3024
+
+A reaction names a work item that is not in the application.
+
+- **Severity:** error, from the checker.
+- **Message:** `'request revision' names work item '{work}', which is not in application '{application}'`
+- **Message:** `'assign' names work item '{work}', which is not in application '{application}'`
+- **Cause:** `assign` and `request revision of` must name a work item in one of the application's objectives.
+- **Fix:** Correct the name, or add the work item.
+
+```aol error AOL3024
+module ref.errors
+
+application Briefing {
+  on WorkItem.Failed {
+    request revision of draft
+  }
+}
+```
+
+```aol error AOL3024
+module ref.errors
+
+agent Writer { role "You write." }
+
+application Briefing {
+  on WorkItem.Failed {
+    assign draft to Writer
+  }
+}
+```
+
+#### AOL3025
+
+An agent declares a profile twice.
+
+- **Severity:** error, from the checker.
+- **Message:** `Agent '{agent}' declares profile '{profile}' more than once`
+- **Cause:** Each profile of an agent must have its own name.
+- **Fix:** Rename one profile, or merge the two.
+
+```aol error AOL3025
+module ref.errors
+
+agent Writer {
+  profile fast { model { require tier >= standard } }
+  profile fast { model { prefer lowerCost } }
+}
+```
+
+#### AOL3026
+
+An agent uses a trait that is not declared.
+
+- **Severity:** error, from the checker.
+- **Message:** `Agent '{agent}' composes with trait '{trait}', which is not declared in this module`
+- **Cause:** Each name after `with` must be a trait declared in this module.
+- **Fix:** Declare the trait, or correct its name.
+
+```aol error AOL3026
+module ref.errors
+
+agent Writer with Careful {
+  role "You write."
+}
+```
+
+#### AOL3027
+
+A profile would allow more than its agent does.
+
+- **Severity:** error, from the checker.
+- **Message:** `Profile '{profile}' on agent '{agent}' would widen action '{action}' from '{from}' to '{to}' (ADR-0005: profiles never widen autonomy)`
+- **Cause:** A profile can only narrow the rules the agent gets from itself, its traits and the agent it extends. From narrowest to widest, the verdicts are `deny`, `require approval` and `allow`.
+- **Fix:** Remove the wider rule from the profile, or widen the rule in the agent itself.
+
+```aol error AOL3027
+module ref.errors
+
+agent Writer {
+  autonomy { deny publish }
+  profile bold {
+    autonomy { allow publish }
+  }
+}
+```
+
+#### AOL3028
+
+A match arm names a case that no union declares.
+
+- **Severity:** error, from the checker.
+- **Message:** `'{case}' is not a case of any declared union`
+- **Cause:** Each arm of a `match` names a case of a union declared in this module. The checker finds the union from the arms' case names, and checks matches only when the module declares at least one union.
+- **Fix:** Correct the case name.
+
+```aol error AOL3028
+module ref.errors
+
+union Verdict { Approved, Rejected(reason: Text) }
+
+test "every arm names a case" {
+  given verdict = { 'case': 'Approved' }
+  expect match verdict {
+    Approved -> true,
+    Accepted -> false
+  }
+}
+```
+
+#### AOL3029
+
+A match mixes cases from two unions.
+
+- **Severity:** error, from the checker.
+- **Message:** `Match arms reference cases from more than one declared union ({unions})`
+- **Cause:** All the arms of one `match` must name cases of the same union.
+- **Fix:** Split it into one `match` for each union, or correct the case names.
+
+```aol error AOL3029
+module ref.errors
+
+union Verdict { Approved, Rejected }
+union Stage { Draft, Final }
+
+test "arms come from one union" {
+  given verdict = { 'case': 'Approved' }
+  expect match verdict {
+    Approved -> true,
+    Draft -> false
+  }
+}
+```
+
+#### AOL3030
+
+A match does not cover every case.
+
+- **Severity:** error, from the checker.
+- **Message:** `Match on union '{union}' is not exhaustive; missing case(s): {cases}`
+- **Cause:** A `match` must have an arm for every case of its union. There is no catch-all arm.
+- **Fix:** Add an arm for each missing case.
+
+```aol error AOL3030
+module ref.errors
+
+union Verdict { Approved, Rejected(reason: Text) }
+
+test "every case is covered" {
+  given verdict = { 'case': 'Approved' }
+  expect match verdict {
+    Approved -> true
+  }
+}
+```
+
+#### AOL3031
+
+A contract asks for a waiver from a role that no application declares.
+
+- **Severity:** warning, from the checker.
+- **Message:** `Contract '{contract}' requests a waiver from role '{role}', which no application declares via 'requires role'`
+- **Cause:** `request waiver from` names the role that may let failing work through. When the module's applications declare roles with `requires role`, the role should be one of them. The checker skips this when no application declares a role.
+- **Fix:** Name a declared role, or add `requires role` for it to the application.
+
+```aol warning AOL3031
+module ref.errors
+
+contract Reviewed for Text {
+  require size(subject) > 0
+  remediate {
+    request waiver from legal
+  }
+}
+
+application Briefing {
+  requires role editor
+}
+```
+
+#### AOL3032
+
+A rule about asking a person does not say who answers.
+
+- **Severity:** error, from the checker.
+- **Message:** `The rule '{verdict} {action}' of {owner} must name who answers, written '{verdict} ask by role <role>' with an optional positive 'within 30m'`
+- **Message:** `The rule 'require approval {action}' of {owner} has an unsupported ask qualifier`
+- **Cause:** An agent may ask a person mid-run only when a rule names who answers: `allow ask by role editor`, with an optional deadline such as `within 30m`. `deny ask` needs no role. After `require approval ask`, only `by role` and `within` may follow.
+- **Fix:** Name the role, as in `allow ask by role editor within 30m`.
+
+```aol error AOL3032
+module ref.errors
+
+agent Helper {
+  autonomy { allow ask }
+}
+```
+
+```aol error AOL3032
+module ref.errors
+
+agent Helper {
+  autonomy { require approval ask twice }
+}
+```
+
+#### AOL3033
+
+A `require approval` rule has no action, or a deadline the checker cannot read.
+
+- **Severity:** error, from the checker.
+- **Message:** `The rule 'require approval {action}' of {owner} needs an action and, if specified, a positive deadline such as 'within 30m'`
+- **Cause:** `require approval` must name an action. A deadline after `within` is a whole number above zero and a unit: `ms`, `s`, `m`, `h` or `d`, written `30m` or `30 m`. In rules, `m` is minutes. The units of expressions, such as `min` and `hours`, are not accepted here.
+- **Fix:** Name the action and write the deadline with one of those units, as in `require approval publish within 30m`.
+
+```aol error AOL3033
+module ref.errors
+
+agent Helper {
+  autonomy { require approval publish within 30 min }
+}
+```
 
 ## Appendix: where each rule is in the compiler
 
