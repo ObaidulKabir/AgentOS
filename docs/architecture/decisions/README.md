@@ -102,6 +102,7 @@ What becomes easier, what becomes harder, and what follow-up work it creates.
 | [0057](0057-streamed-model-output.md) | A client sees a model's answer as it is written, through a live side channel that is never journaled; readers opt in on the existing event stream | Runtime §9; Event API | Accepted; first slice built |
 | [0058](0058-isolated-commands-and-workspace-files.md) | An agent runs declared commands and edits files in a per-execution workspace that starts as a copy and leaves as a patch, inside a closed container behind one sandbox port; every command and write is admitted and journaled | Runtime §8.6 (amends RT-10), §9.3; AOL autonomy | Proposed; security review accepted |
 | [0059](0059-open-core.md) | Agent4World stays open source under Apache-2.0; paid add-ons come later in their own private repository and plug into the core through its open extension points; safety is never a paid feature; outside contributions come under a contributor licence agreement; a signed Windows installer comes forward, and the first release doesn't wait for it | ADR-0054 Licence and §1 | Accepted |
+| [0060](0060-image-input.md) | Send model images inline, journal only the hash, size and media type, and reserve tokens before the call | AOS-REQ-IMAGE-INPUT; ADR-0014, ADR-0041, ADR-0049 | Proposed |
 
 ### Deliberately not locked
 
