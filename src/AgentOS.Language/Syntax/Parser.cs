@@ -231,7 +231,13 @@ public sealed class Parser
         var members = new List<string>();
         while (!Is(SyntaxKind.CloseBrace) && !Is(SyntaxKind.EndOfFile))
         {
-            members.Add(Expect(SyntaxKind.Identifier, "as enum member").Text);
+            if (!Is(SyntaxKind.Identifier))
+            {
+                Expect(SyntaxKind.Identifier, "as enum member"); // reports AOL2001
+                Advance(); // skip the bad token, so the loop always moves on
+                continue;
+            }
+            members.Add(Advance().Text);
             if (Is(SyntaxKind.Comma)) Advance();
         }
         Expect(SyntaxKind.CloseBrace, "to close the enum body");
@@ -998,10 +1004,18 @@ public sealed class Parser
                 continue;
             }
             int lStart = Current.Span.Start;
-            string dimension = Expect(SyntaxKind.Identifier, "as a budget dimension").Text;
+            int lLine = Current.Span.Line;
+            if (!Is(SyntaxKind.Identifier))
+            {
+                Expect(SyntaxKind.Identifier, "as a budget dimension"); // reports AOL2001
+                SkipRestOfBudgetLimit(lLine); // consumes at least this token
+                continue;
+            }
+            string dimension = Advance().Text;
             if (Current.Kind is not (SyntaxKind.LessEquals or SyntaxKind.GreaterEquals))
             {
                 _diagnostics.ReportError("AOL2010", "Expected '<=' or '>=' after a budget dimension", Current.Span);
+                SkipRestOfBudgetLimit(lLine); // the dimension was consumed, so this pass has moved on
                 continue;
             }
             bool isUpperBound = Advance().Kind == SyntaxKind.LessEquals;
@@ -1010,6 +1024,22 @@ public sealed class Parser
         }
         Expect(SyntaxKind.CloseBrace, "to close the budget block");
         return new BudgetDecl(limits, warnAt, SpanTo(start));
+    }
+
+    /// <summary>
+    /// Skips the rest of a malformed budget limit that started on <paramref name="limitLine"/>, so that one
+    /// bad line gives one error and the loop in <see cref="ParseBudgetDecl"/> always moves on. Stops before
+    /// <c>}</c>, end of file, <c>warn</c>, a dimension followed by <c>&lt;=</c> or <c>&gt;=</c>, or the first
+    /// token on a later line: each of those can start the next limit.
+    /// </summary>
+    private void SkipRestOfBudgetLimit(int limitLine)
+    {
+        while (!Is(SyntaxKind.CloseBrace) && !Is(SyntaxKind.EndOfFile) && !Is(SyntaxKind.WarnKeyword)
+               && Current.Span.Line == limitLine
+               && !(Is(SyntaxKind.Identifier) && PeekAt(1).Kind is SyntaxKind.LessEquals or SyntaxKind.GreaterEquals))
+        {
+            Advance();
+        }
     }
 
     private SpaceDecl ParseSpaceDecl()
