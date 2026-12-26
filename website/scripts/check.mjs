@@ -76,6 +76,69 @@ for (const route of requiredRoutes) {
   if (!htmlRoutes.has(route)) fail(`Missing required page: ${route}`);
 }
 
+// Every page names these icons (AOS-REQ-WEBSITE-LOGO-AND-ICON AC-2), each a file of this site of the right kind and size.
+const iconRules = [
+  { rel: "icon", type: "image/svg+xml", what: "SVG browser-tab icon" },
+  { rel: "icon", type: "image/png", sizes: "32x32", what: "32 px PNG browser-tab icon" },
+  { rel: "apple-touch-icon", sizes: "180x180", what: "180 px home-screen icon" },
+];
+const iconFileProblems = new Map();
+
+function attributesOf(tag) {
+  return Object.fromEntries(Array.from(tag.matchAll(/\s([a-z][a-z-]*)="([^"]*)"/gi), ([, name, value]) => [name.toLowerCase(), value]));
+}
+
+function iconFileProblem(href, sizes) {
+  const key = `${href} ${sizes ?? ""}`;
+  if (iconFileProblems.has(key)) return iconFileProblems.get(key);
+  let problem = null;
+  if (/^([a-z][a-z0-9+.-]*:|\/\/)/i.test(href)) {
+    problem = `names an icon from another site: ${href}`;
+  } else if (!href.startsWith("/")) {
+    problem = `names an icon by a path that is not root-relative: ${href}`;
+  } else {
+    const file = resolveInternalTarget(href);
+    if (!file || !fs.existsSync(file) || !fs.statSync(file).isFile()) {
+      problem = `names an icon that is not in the built site: ${href}`;
+    } else if (href.endsWith(".svg")) {
+      if (!/^\s*<svg\b/.test(fs.readFileSync(file, "utf8"))) problem = `names an icon that is not an SVG drawing: ${href}`;
+    } else {
+      const bytes = fs.readFileSync(file);
+      const isPng = bytes.length >= 24 && bytes.toString("latin1", 1, 4) === "PNG";
+      const size = isPng ? `${bytes.readUInt32BE(16)}x${bytes.readUInt32BE(20)}` : null;
+      if (!isPng) problem = `names an icon that is not a PNG image: ${href}`;
+      else if (sizes && size !== sizes) problem = `names ${href} as ${sizes}, but it is ${size}`;
+    }
+  }
+  iconFileProblems.set(key, problem);
+  return problem;
+}
+
+function checkIcons(route, html) {
+  const tags = Array.from(html.matchAll(/<link\b[^>]*>/gi), ([tag]) => attributesOf(tag))
+    .filter((tag) => ["icon", "apple-touch-icon"].includes((tag.rel ?? "").toLowerCase()));
+  for (const rule of iconRules) {
+    const found = tags.some((tag) => tag.rel.toLowerCase() === rule.rel
+      && (!rule.type || tag.type === rule.type) && (!rule.sizes || tag.sizes === rule.sizes));
+    if (!found) fail(`${route}: names no ${rule.what}`);
+  }
+  for (const tag of tags) {
+    const problem = tag.href ? iconFileProblem(tag.href, tag.sizes) : "names an icon without an href";
+    if (problem) fail(`${route}: ${problem}`);
+  }
+}
+
+// The header starts with the logo (AC-1): the mark hidden from screen readers, in a link home labelled with the name.
+function checkLogo(route, html) {
+  const brand = html.match(/<a class="brand" href="\/" aria-label="([^"]*)">([\s\S]*?)<\/a>/);
+  const inHeader = brand && html.indexOf(brand[0]) > html.indexOf('<header class="site-header">')
+    && html.indexOf(brand[0]) < html.indexOf("</header>");
+  if (!inHeader || brand[1] !== escapeHtml(config.productName)
+    || !/<svg\b[^>]*class="brand-mark"[^>]*aria-hidden="true"/.test(brand[2])) {
+    fail(`${route}: the header must start with the logo: the mark, hidden from screen readers, in a link to / labelled '${config.productName}'`);
+  }
+}
+
 const sitemapLocations = new Set(Array.from(sitemapContent.matchAll(/<loc>(.*?)<\/loc>/g), (match) => match[1]));
 for (const [route, htmlPath] of htmlRoutes) {
   const html = fs.readFileSync(htmlPath, "utf8");
@@ -102,6 +165,9 @@ for (const [route, htmlPath] of htmlRoutes) {
   if (/document\.cookie|Set-Cookie/i.test(html)) {
     fail(`${route}: references cookies.`);
   }
+
+  checkIcons(route, html);
+  checkLogo(route, html);
 
   // Only actual HTML attributes matter; Markdown code examples can contain links as text.
   const linkMatches = html.matchAll(/<[a-z][^>]*?\s(href|src)="([^"]+)"/gi);
@@ -141,4 +207,4 @@ if (errors.length > 0) {
   process.exit(1);
 }
 
-console.log(`Website verification PASSED: ${htmlRoutes.size} pages, metadata, sitemap, internal links, and zero scripts/cookies verified.`);
+console.log(`Website verification PASSED: ${htmlRoutes.size} pages, metadata, sitemap, internal links, logo and icons, and zero scripts/cookies verified.`);
