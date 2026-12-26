@@ -6,7 +6,7 @@ import path from "node:path";
 import { test } from "node:test";
 import { fileURLToPath } from "node:url";
 import { buildSite } from "./build.mjs";
-import { loadRelease } from "./release.mjs";
+import { findOnNuGet, loadRelease } from "./release.mjs";
 
 const root = fileURLToPath(new URL("../", import.meta.url));
 const { repositoryUrl } = JSON.parse(fs.readFileSync(path.join(root, "site.config.json"), "utf8"));
@@ -119,8 +119,17 @@ test("one annotated release controls docs, the copied sample, and download links
   assert.doesNotMatch(started, /unreleased|--recording infra\/|git clone/);
   const download = read("download", "index.html");
   assert.ok(download.includes(releaseUrl));
-  assert.ok(download.includes(`https://www.nuget.org/packages/AgentOS.Cli/${version}`));
+  // Not on NuGet (the default): no nuget.org link or plain install line, only the .nupkg from GitHub.
+  assert.doesNotMatch(download, /nuget\.org/);
+  assert.match(download, /This version is not on NuGet/);
+  assert.doesNotMatch(started, new RegExp(`--version ${version.replace(/\./g, "\\.")}</code>`));
   assert.ok(download.includes(`ghcr.io/obaidulkabir/agentos-api:${version}`));
+  // The server starts from the release's source archive with the published image, named as Compose expects.
+  const server = download.slice(download.indexOf('id="server"'), download.indexOf("Verify before running"));
+  assert.ok(server.includes(`href="${repositoryUrl}/archive/refs/tags/${tag}.zip"`));
+  assert.ok(server.includes(`docker tag ghcr.io/obaidulkabir/agentos-api:${version} agentos-api:local`));
+  assert.ok(server.includes("docker compose -f infra/compose.yaml up --no-build -d"));
+  assert.doesNotMatch(server, /--build\b|Run Agent OS on one machine/);
   for (const file of files) assert.ok(download.includes(assetUrl(file)), file);
   const installers = download.slice(download.indexOf('id="windows-installer"'), download.indexOf(".NET 10 tool"));
   for (const platform of ["win-x64", "win-arm64"]) {
@@ -150,6 +159,36 @@ test("the project documentation and sample build from a repository snapshot", (t
   buildSite({ release: loadRelease(input), distDir });
   const result = check(distDir);
   assert.equal(result.status, 0, result.stderr);
+  // With the project's docs, the server steps link the single-machine runbook, and check found the page.
+  const download = fs.readFileSync(path.join(distDir, "download", "index.html"), "utf8");
+  assert.ok(download.includes('href="/documentation/operations/single-machine/"'));
+});
+
+test("a version listed on NuGet gets the NuGet link and install line as well as the .nupkg", (t) => {
+  const { input } = fixture(t);
+  const distDir = tempDir(t);
+  buildSite({ release: { ...loadRelease(input), onNuGet: true }, distDir });
+  const read = (...parts) => fs.readFileSync(path.join(distDir, ...parts), "utf8");
+  const download = read("download", "index.html");
+  assert.ok(download.includes(`https://www.nuget.org/packages/AgentOS.Cli/${version}`));
+  assert.ok(download.includes(assetUrl(`AgentOS.Cli.${version}.nupkg`)));
+  assert.doesNotMatch(download, /not on NuGet/);
+  const started = read("get-started", "index.html");
+  assert.ok(started.includes(`dotnet tool install --global AgentOS.Cli --version ${version}</code>`));
+  assert.ok(started.includes(`dotnet tool install --global AgentOS.Cli --version ${version} --add-source ./packages`));
+});
+
+test("findOnNuGet reads NuGet's version index, and anything else counts as not published", async () => {
+  const answer = (status, body) => async (url) => {
+    assert.equal(url, "https://api.nuget.org/v3-flatcontainer/agentos.cli/index.json");
+    return { ok: status === 200, status, json: async () => body };
+  };
+  assert.equal(await findOnNuGet("0.1.0", { fetch: answer(200, { versions: ["0.0.9", "0.1.0"] }) }), true);
+  assert.equal(await findOnNuGet("1.2.3-Beta.1", { fetch: answer(200, { versions: ["1.2.3-beta.1"] }) }), true);
+  assert.equal(await findOnNuGet("0.1.0", { fetch: answer(200, { versions: ["0.0.9"] }) }), false);
+  assert.equal(await findOnNuGet("0.1.0", { fetch: answer(404, null) }), false);
+  assert.equal(await findOnNuGet("0.1.0", { fetch: answer(200, { unexpected: true }) }), false);
+  assert.equal(await findOnNuGet("0.1.0", { fetch: async () => { throw new Error("offline"); } }), false);
 });
 
 test("release mode rejects incomplete input or metadata that would create dead or inconsistent links", (t) => {
