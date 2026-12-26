@@ -5,7 +5,7 @@
 | Status | Accepted (2026-12-26). The owner accepted it on 2026-12-26, with a contributor licence agreement for outside contributions (§6) and a first release that doesn't wait for the Windows installer (§3). Not built |
 | Date | 2026-12-26 |
 | Affects | ADR-0054 "Licence" (how the business earns) and §1 (when the Windows installer comes); `docs/README.md` "Licence"; the website's Download and Security pages |
-| DevWeave | Proposed on 2026-12-26: the decision item AOS-ADR-0059-OPEN-CORE, and a revision of AOS-ADR-LICENCE-APACHE-2. A person accepts both in Studio |
+| DevWeave | Accepted in Studio on 2026-12-26 (plan version 2.0): the decision item AOS-ADR-0059-OPEN-CORE, and a revision of AOS-ADR-LICENCE-APACHE-2. Follow-ups are in plan version 2.1 as AOS-REQ-CONTRIBUTOR-AGREEMENT, AOS-REQ-WINDOWS-INSTALLER and AOS-REQ-WEBSITE-FREE-AND-PAID |
 
 ## Context
 
