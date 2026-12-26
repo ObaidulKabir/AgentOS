@@ -516,7 +516,16 @@ jobs:
     steps:
       - uses: actions/checkout@v4
 
-      - uses: actions/setup-dotnet@v4
+      # The hosted Arm64 runner sometimes crashes while installing the .NET SDK (exit 3221225477, before any of
+      # this job's steps run). The first attempt may fail; the second runs only then, and its failure fails the job.
+      - id: dotnet
+        uses: actions/setup-dotnet@v4
+        continue-on-error: true
+        with:
+          global-json-file: global.json
+
+      - if: steps.dotnet.outcome == 'failure'
+        uses: actions/setup-dotnet@v4
         with:
           global-json-file: global.json
 
