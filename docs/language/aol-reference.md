@@ -922,17 +922,14 @@ A budget dimension has no `<=` or `>=`.
 
 - **Severity:** error, from the parser.
 - **Message:** `Expected '<=' or '>=' after a budget dimension`
-- **Cause:** Each line of a `budget { … }` block is a dimension, then `<=` or `>=`, then a limit, or else `warn at` and a share. In this version, the parser can report this code only when a new dimension, `warn` or `}` comes next. If anything else follows the dimension, such as `=` or a number, `aos check` does not finish.
+- **Cause:** Each line of a `budget { … }` block is a dimension, then `<=` or `>=`, then a limit, or else `warn at` and a share. The parser reports it once for the line, skips the rest of the line and reads the next one.
 - **Fix:** Write `<=` or `>=`, as in `money <= 10 USD`.
 
 ```aol error AOL2010
 module ref.errors
 
 application Briefing {
-  budget {
-    money
-    modelCalls <= 4
-  }
+  budget { money = 10 USD }
 }
 ```
 
