@@ -13,20 +13,23 @@ public sealed record TestResult(string Description, bool Passed, string? Failure
 public static class TestRunner
 {
     /// <summary>Tests share no state and the evaluator is pure, so they run in parallel; results keep declaration order.</summary>
-    public static List<TestResult> Run(ModuleFile module, string sourceDirectory) =>
+    public static List<TestResult> Run(ModuleFile module, string sourceDirectory) => Run(module, sourceDirectory, null);
+
+    /// <summary>Allows a caller to validate fixture paths before the runner opens them.</summary>
+    public static List<TestResult> Run(ModuleFile module, string sourceDirectory, Func<string, string>? resolveFixturePath) =>
         module.Declarations.OfType<TestDecl>()
             .AsParallel()
             .AsOrdered()
-            .Select(t => RunOne(t, sourceDirectory))
+            .Select(t => RunOne(t, sourceDirectory, resolveFixturePath))
             .ToList();
 
-    private static TestResult RunOne(TestDecl test, string sourceDirectory)
+    private static TestResult RunOne(TestDecl test, string sourceDirectory, Func<string, string>? resolveFixturePath)
     {
         var bindings = new Dictionary<string, object?>();
         try
         {
             foreach (var given in test.Givens)
-                bindings[given.Name] = EvaluateGiven(given, bindings, sourceDirectory);
+                bindings[given.Name] = EvaluateGiven(given, bindings, sourceDirectory, resolveFixturePath);
 
             var context = new EvalContext(bindings);
             foreach (var expect in test.Expects)
@@ -44,10 +47,13 @@ public static class TestRunner
         }
     }
 
-    private static object? EvaluateGiven(GivenStmt given, Dictionary<string, object?> bindings, string sourceDirectory)
+    private static object? EvaluateGiven(GivenStmt given, Dictionary<string, object?> bindings,
+        string sourceDirectory, Func<string, string>? resolveFixturePath)
     {
         if (given.Value is CallExpr { Callee: IdentifierExpr { Name: "fixture" }, Arguments: [StringLiteralExpr pathLiteral] })
-            return FixtureLoader.LoadJson(Path.Combine(sourceDirectory, pathLiteral.Value));
+            return FixtureLoader.LoadJson(resolveFixturePath is null
+                ? Path.Combine(sourceDirectory, pathLiteral.Value)
+                : resolveFixturePath(pathLiteral.Value));
 
         return Evaluator.Evaluate(given.Value, new EvalContext(bindings));
     }

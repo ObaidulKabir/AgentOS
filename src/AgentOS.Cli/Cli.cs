@@ -20,7 +20,7 @@ namespace AgentOS.Cli;
 /// <summary>
 /// The <c>aos</c> CLI's actual logic (AOL §12.1), kept separate from <see cref="Program"/> so it
 /// can be tested in-process against <see cref="TextWriter"/>s instead of spawning a process.
-/// Implements <c>check</c>, <c>build</c>, <c>fmt</c>, <c>test</c> and <c>run --local</c>.
+/// Implements <c>check</c>, <c>build</c>, <c>fmt</c>, <c>test</c>, <c>mcp</c> and <c>run --local</c>.
 /// <c>publish</c>, <c>deploy</c> and <c>explain</c> are not implemented.
 /// </summary>
 public static class Cli
@@ -38,6 +38,7 @@ public static class Cli
                                              CSM JSON instead (to <path> if given, else stdout).
           aos fmt <file.aol> [-o <path>]     Print the canonical form of a module (parse-only).
           aos test <file.aol>                Check, then run the module's 'test' declarations.
+          aos mcp                            Serve AOL docs and read-only language tools over stdio.
           aos calibrate <file.aol> --evaluator <name> --gold <file> --judge <offering> (--recording <file> | --providers <file>) -o <path>
                                              Measure agreement of a model gate criterion with labelled examples.
           aos run --local (<file.aol> | <file.aopkg>) (--offering <id> | --offerings <file>) --input <text> (--recording <file> | --turns <file> | --providers <file>) [--tools <file>] [--quality <file>] [--execution <id>] [--profile-offering Agent.profile=<id>]
@@ -101,6 +102,7 @@ public static class Cli
             "build" => RunBuild(rest, stdout, stderr),
             "fmt" => RunFmt(rest, stdout, stderr),
             "test" => RunTest(rest, stdout, stderr),
+            "mcp" => await AolMcpCommand.RunAsync(rest, stderr, cancellationToken).ConfigureAwait(false),
             "calibrate" => await CalibrateCommand.RunAsync(rest, stdout, stderr, cancellationToken).ConfigureAwait(false),
             "run" => await RunLocalAsync(rest, stdout, stderr, store, cancellationToken).ConfigureAwait(false),
             "offerings" => await PullOfferingsAsync(rest, stdout, stderr, cancellationToken).ConfigureAwait(false),
@@ -126,7 +128,7 @@ public static class Cli
         if (!TryReadSourceFile(args, stderr, out var path, out var source))
             return path is null ? 2 : 3;
 
-        var (diagnostics, _, _) = CheckFile(path!, source!);
+        var (diagnostics, _, _) = CheckSource(source!);
         PrintDiagnostics(diagnostics, path!, stdout);
         return diagnostics.HasErrors ? 1 : 0;
     }
@@ -167,7 +169,7 @@ public static class Cli
         if (!TryReadSourceFile(positional.ToArray(), stderr, out var path, out var source))
             return path is null ? 2 : 3;
 
-        var (diagnostics, module, binder) = CheckFile(path!, source!);
+        var (diagnostics, module, binder) = CheckSource(source!);
         PrintDiagnostics(diagnostics, path!, stderr);
         if (diagnostics.HasErrors)
         {
@@ -214,7 +216,8 @@ public static class Cli
         if (!TryReadSourceFile(args, stderr, out var path, out var source))
             return path is null ? 2 : 3;
 
-        var (diagnostics, module, _) = CheckFile(path!, source!);
+        var directory = Path.GetDirectoryName(Path.GetFullPath(path!)) ?? ".";
+        var (diagnostics, results) = TestSource(source!, directory);
         PrintDiagnostics(diagnostics, path!, stderr);
         if (diagnostics.HasErrors)
         {
@@ -222,8 +225,6 @@ public static class Cli
             return 1;
         }
 
-        var directory = Path.GetDirectoryName(Path.GetFullPath(path!)) ?? ".";
-        var results = TestRunner.Run(module!, directory);
         if (results.Count == 0)
         {
             stdout.WriteLine("aos: no test declarations found");
@@ -779,8 +780,7 @@ public static class Cli
         if (!TryReadSourceFile(positional.ToArray(), stderr, out var path, out var source))
             return path is null ? 2 : 3;
 
-        var diagnostics = new DiagnosticBag();
-        var module = Parser.Parse(source!, diagnostics);
+        var (diagnostics, formatted) = FormatSource(source!);
         if (diagnostics.HasErrors)
         {
             PrintDiagnostics(diagnostics, path!, stderr);
@@ -788,11 +788,10 @@ public static class Cli
             return 1;
         }
 
-        var formatted = ModulePrinter.Print(module);
         if (outputPath is null) stdout.Write(formatted);
         else
         {
-            File.WriteAllText(outputPath, formatted);
+            File.WriteAllText(outputPath, formatted!);
             stderr.WriteLine($"aos: wrote formatted output to {outputPath}");
         }
         return 0;
@@ -817,13 +816,27 @@ public static class Cli
         return true;
     }
 
-    private static (DiagnosticBag Diagnostics, ModuleFile? Module, Binder? Binder) CheckFile(string path, string source)
+    internal static (DiagnosticBag Diagnostics, ModuleFile Module, Binder Binder) CheckSource(string source)
     {
         var diagnostics = new DiagnosticBag();
         var module = Parser.Parse(source, diagnostics);
         var checker = new Checker(module, diagnostics);
         checker.Check();
         return (diagnostics, module, checker.Binder);
+    }
+
+    internal static (DiagnosticBag Diagnostics, string? Formatted) FormatSource(string source)
+    {
+        var diagnostics = new DiagnosticBag();
+        var module = Parser.Parse(source, diagnostics);
+        return (diagnostics, diagnostics.HasErrors ? null : ModulePrinter.Print(module));
+    }
+
+    internal static (DiagnosticBag Diagnostics, IReadOnlyList<TestResult> Results) TestSource(
+        string source, string sourceDirectory, Func<string, string>? resolveFixturePath = null)
+    {
+        var (diagnostics, module, _) = CheckSource(source);
+        return (diagnostics, diagnostics.HasErrors ? [] : TestRunner.Run(module, sourceDirectory, resolveFixturePath));
     }
 
     private static void PrintDiagnostics(DiagnosticBag diagnostics, string path, TextWriter writer)
@@ -842,7 +855,7 @@ public static class Cli
             writer.WriteLine($"{path}: no diagnostics");
     }
 
-    private static string VersionString()
+    internal static string VersionString()
     {
         var assembly = typeof(Cli).Assembly;
         var informational = System.Reflection.CustomAttributeExtensions
