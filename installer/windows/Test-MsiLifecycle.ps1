@@ -30,7 +30,7 @@ function Get-InstalledProduct {
                     if ($null -eq $key) { continue }
                     try {
                         if ($key.GetValue('DisplayName') -eq 'Agent4World') {
-                            [pscustomobject]@{ Id = $id; Version = $key.GetValue('DisplayVersion'); Icon = $key.GetValue('DisplayIcon') }
+                            [pscustomobject]@{ Id = $id; Version = $key.GetValue('DisplayVersion') }
                         }
                     } finally { $key.Dispose() }
                 }
@@ -59,9 +59,14 @@ function Assert-Clean {
 }
 
 # The installed-apps entry and the Start menu shortcut show the icon Windows Installer keeps for the product: it must be
-# the Agent4World icon (AOS-REQ-LOGO-BEYOND-WEBSITE).
-function Assert-InstalledIcon([string] $InstalledAppIcon) {
+# the Agent4World icon (AOS-REQ-LOGO-BEYOND-WEBSITE). Installed apps take an MSI product's icon from Windows Installer
+# (the product's ProductIcon), not from a DisplayIcon value in its uninstall entry, which Windows Installer leaves out.
+function Assert-InstalledIcon([string] $ProductId) {
     $expected = (Get-FileHash -LiteralPath (Join-Path $PSScriptRoot 'Agent4World.ico')).Hash
+    $installer = New-Object -ComObject WindowsInstaller.Installer
+    try {
+        $InstalledAppIcon = try { $installer.ProductInfo($ProductId, 'ProductIcon') } catch { "<none: $($_.Exception.Message)>" }
+    } finally { [void][Runtime.InteropServices.Marshal]::FinalReleaseComObject($installer) }
     $shell = New-Object -ComObject WScript.Shell
     try { $shortcutIcon = $shell.CreateShortcut($shortcut).IconLocation }
     finally { [void][Runtime.InteropServices.Marshal]::FinalReleaseComObject($shell) }
@@ -84,7 +89,7 @@ function Assert-Installed([string] $ExpectedVersion) {
         @((Get-MachinePathEntries) | Where-Object { $_ -eq $installDir }).Count -ne 1) {
         throw 'Expected the installed executable, Start menu shortcut and exactly one machine PATH entry.'
     }
-    Assert-InstalledIcon $entries[0].Icon
+    Assert-InstalledIcon $entries[0].Id
 
     # A new child process otherwise inherits the runner's old environment block.
     # Reconstruct the PATH a newly opened terminal would get from Windows.
