@@ -802,3 +802,25 @@ jobs:
             --notes-file release-notes.md \
             --verify-tag \
             $PRERELEASE_FLAG
+
+  update-website:
+    name: Start the website update for the published release
+    # A release created with GITHUB_TOKEN does not trigger the Website workflow's `release`
+    # event, so start that workflow here, on the default branch, the way a person would run it
+    # by hand. It checks the site against this release and deploys it when WEBSITE_DEPLOY is on.
+    # Skipped whenever publish is skipped, so a dry run never starts it.
+    needs: [prepare, publish]
+    runs-on: ubuntu-latest
+    permissions:
+      actions: write
+    steps:
+      - name: Run the Website workflow for this release
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          TAG: ${{ needs.prepare.outputs.tag }}
+          REPO: ${{ github.repository }}
+          DEFAULT_BRANCH: ${{ github.event.repository.default_branch }}
+        run: |
+          set -euo pipefail
+          gh workflow run website.yml --repo "$REPO" --ref "$DEFAULT_BRANCH" -f tag="$TAG"
+          echo "Started the Website workflow on ${DEFAULT_BRANCH} for ${TAG}."
