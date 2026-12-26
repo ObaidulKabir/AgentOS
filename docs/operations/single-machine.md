@@ -8,11 +8,11 @@ It takes about 15 minutes, most of it the first image build and downloads.
 
 - Docker Desktop on Windows or macOS, or Docker Engine with the Compose plugin on Linux. Compose 2.24 or later.
   - On Windows, Docker Desktop runs on WSL 2. If it reports that it cannot start, run `wsl --update` and start it again.
-- Git.
+- Git, unless you start from a release's source code (step 1).
 - 4 GB of free memory and 5 GB of disk.
 - Internet access the first time, to download the base images. The demo itself needs none.
 
-You need no .NET SDK: the image is built inside Docker.
+You need no .NET SDK: the image is built inside Docker, or you use a release's published image.
 
 ## 1. Get the code
 
@@ -23,6 +23,22 @@ git clone https://github.com/ObaidulKabir/AgentOS.git
 ```powershell
 cd AgentOS
 ```
+
+### Or start from a release, without building
+
+Download the source code of a release from its GitHub Release page, for example [v0.1.0 (.zip)](https://github.com/ObaidulKabir/AgentOS/archive/refs/tags/v0.1.0.zip), extract it, and open a terminal in the extracted folder, such as `AgentOS-0.1.0`. The Compose files need the `infra` folder from it, not only `compose.yaml`.
+
+Then pull that release's published server image, and give it the name the Compose files use. Use the same version as the source code:
+
+```powershell
+docker pull ghcr.io/obaidulkabir/agentos-api:0.1.0
+```
+
+```powershell
+docker tag ghcr.io/obaidulkabir/agentos-api:0.1.0 agentos-api:local
+```
+
+In step 3, write `--no-build` instead of `--build`, so Compose uses that image instead of building one.
 
 ## 2. Choose a database password
 
@@ -39,6 +55,8 @@ On macOS or Linux, use `export POSTGRES_PASSWORD=choose-one`.
 ```powershell
 docker compose -f infra/compose.yaml -f infra/compose.demo.yaml up --build -d api
 ```
+
+If you started from a release in step 1, write `--no-build` there instead of `--build`.
 
 This starts, in order:
 

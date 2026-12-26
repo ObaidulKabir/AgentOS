@@ -2,7 +2,7 @@ import fs from "node:fs";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { escapeHtml } from "./html.mjs";
-import { downloads, getStarted, loadRelease, renderDocs } from "./release.mjs";
+import { downloads, findOnNuGet, getStarted, loadRelease, renderDocs } from "./release.mjs";
 import { contactDetails, securityReporting } from "./contact.mjs";
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
@@ -300,13 +300,15 @@ ${sitemapEntries}
 }
 
 if (process.argv[1] && path.resolve(process.argv[1]) === fileURLToPath(import.meta.url)) {
-  buildSite({
-    distDir: path.join(rootDir, "dist"),
-    release: loadRelease({
-      tag: process.env.AOS_RELEASE_TAG,
-      metadata: process.env.AOS_RELEASE_METADATA,
-      repositoryUrl: config.repositoryUrl,
-      cwd: path.dirname(rootDir),
-    }),
+  const release = loadRelease({
+    tag: process.env.AOS_RELEASE_TAG,
+    metadata: process.env.AOS_RELEASE_METADATA,
+    repositoryUrl: config.repositoryUrl,
+    cwd: path.dirname(rootDir),
   });
+  if (release) {
+    release.onNuGet = await findOnNuGet(release.version);
+    console.log(`AgentOS.Cli ${release.version} ${release.onNuGet ? "is" : "is not"} on NuGet.`);
+  }
+  buildSite({ distDir: path.join(rootDir, "dist"), release });
 }
