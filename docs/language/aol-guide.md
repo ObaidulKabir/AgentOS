@@ -190,6 +190,12 @@ $env:AGENTOS_POSTGRES = "Host=127.0.0.1;Port=55432;Username=postgres;Password=ag
 dotnet run --project src/AgentOS.Cli -- run --local summarize.aol --offering pinned-1 --input "hello world" --recording pinned.txt --execution demo0001
 ```
 
+For longer documents or text with quotes and line breaks, pass `--input-file <path>` instead of `--input <text>`. The file is read as strict UTF-8 (a leading byte order mark is removed; line breaks and quotes stay unchanged). Give either `--input` or `--input-file`, not both:
+
+```text
+aos run --local summarize.aol --offering pinned-1 --input-file report.txt --recording pinned.txt --execution demo0002
+```
+
 The command prints the artifact, then every admitted event in order:
 
 ```text
