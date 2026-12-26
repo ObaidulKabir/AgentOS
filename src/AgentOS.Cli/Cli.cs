@@ -40,10 +40,12 @@ public static class Cli
           aos test <file.aol>                Check, then run the module's 'test' declarations.
           aos calibrate <file.aol> --evaluator <name> --gold <file> --judge <offering> (--recording <file> | --providers <file>) -o <path>
                                              Measure agreement of a model gate criterion with labelled examples.
-          aos run --local (<file.aol> | <file.aopkg>) (--offering <id> | --offerings <file>) --input <text> (--recording <file> | --turns <file> | --providers <file>) [--tools <file>] [--quality <file>] [--execution <id>] [--profile-offering Agent.profile=<id>]
+          aos run --local (<file.aol> | <file.aopkg>) (--offering <id> | --offerings <file>) (--input <text> | --input-file <path>) (--recording <file> | --turns <file> | --providers <file>) [--tools <file>] [--quality <file>] [--execution <id>] [--profile-offering Agent.profile=<id>]
                                          Run the first achievement objective's work items with one
                                          pinned offering (independent items run concurrently),
                                          complete the execution, then print the admitted events.
+                                         --input-file reads the application's input from a UTF-8 file
+                                         (removing a byte order mark, keeping line breaks and quotes).
                                          --recording answers every model call from a file, and
                                          --recording <offering>=<file> answers that offering's calls;
                                          --quality binds the gates' evaluators, gives calibration
@@ -246,6 +248,7 @@ public static class Cli
         string? offering = null;
         string? offeringsPath = null;
         string? input = null;
+        string? inputFilePath = null;
         string? recordingPath = null;
         var offeringRecordings = new Dictionary<string, string>(StringComparer.Ordinal);
         string? qualityPath = null;
@@ -281,6 +284,13 @@ public static class Cli
                     if (!TakeValue(args, ref i, out input))
                     {
                         stderr.WriteLine("aos: --input needs a value");
+                        return 2;
+                    }
+                    break;
+                case "--input-file":
+                    if (!TakeValue(args, ref i, out inputFilePath))
+                    {
+                        stderr.WriteLine("aos: --input-file needs a path");
                         return 2;
                     }
                     break;
@@ -367,9 +377,26 @@ public static class Cli
             stderr.WriteLine("aos: run currently requires --local");
             return 2;
         }
-        if (file is null || (offering is null) == (offeringsPath is null) || input is null || ModelSourceCount(recordingPath ?? (offeringRecordings.Count > 0 ? "" : null), turnsPath, providersPath) != 1)
+        if (input is not null && inputFilePath is not null)
         {
-            stderr.WriteLine("aos: run --local needs a file, --input, either --offering or --offerings, and exactly one of --recording, --turns or --providers");
+            stderr.WriteLine("aos: give either --input or --input-file, not both");
+            return 2;
+        }
+        if (file is null || (offering is null) == (offeringsPath is null) || (input is null && inputFilePath is null) || ModelSourceCount(recordingPath ?? (offeringRecordings.Count > 0 ? "" : null), turnsPath, providersPath) != 1)
+        {
+            stderr.WriteLine("aos: run --local needs a file, --input or --input-file, either --offering or --offerings, and exactly one of --recording, --turns or --providers");
+            return 2;
+        }
+        if (inputFilePath is not null)
+        {
+            if (!InputFileReader.TryRead(inputFilePath, stderr, out var fileInput, out var inputExit))
+            {
+                return inputExit;
+            }
+            input = fileInput;
+        }
+        else if (input is null)
+        {
             return 2;
         }
         if (!File.Exists(file))
