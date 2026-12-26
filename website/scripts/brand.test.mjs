@@ -6,10 +6,14 @@ import path from "node:path";
 import { test } from "node:test";
 import { fileURLToPath } from "node:url";
 import zlib from "node:zlib";
-import { brandFiles, colors, contrast, encodePng, iconFiles, icons, renderPixels, smallestFullMarkPx } from "./brand.mjs";
+import {
+  brandFiles, colors, contrast, encodePng, iconFiles, icons, keptPictureFiles, keptPictures, linkPreview, pictures, renderPixels,
+  siteFiles, smallestFullMarkPx, windowsIconSizes,
+} from "./brand.mjs";
 import { buildSite } from "./build.mjs";
 
 const root = fileURLToPath(new URL("../", import.meta.url));
+const repositoryRoot = path.resolve(root, "..");
 const { productName } = JSON.parse(fs.readFileSync(path.join(root, "site.config.json"), "utf8"));
 
 function tempDir(t) {
@@ -38,8 +42,43 @@ function decodePng(bytes) {
     const at = y * (width * 4 + 1) + 1 + x * 4;
     return [...rows.subarray(at, at + 4)];
   };
-  return { width, height, pixel };
+  // Every pixel, top row first, as RGBA bytes.
+  const pixels = () => {
+    const all = Buffer.alloc(width * height * 4);
+    for (let y = 0; y < height; y++) {
+      assert.equal(rows[y * (width * 4 + 1)], 0, "rows are written without filters");
+      rows.copy(all, y * width * 4, y * (width * 4 + 1) + 1, (y + 1) * (width * 4 + 1));
+    }
+    return all;
+  };
+  return { width, height, pixel, pixels };
 }
+
+// Reads back every image of a Windows .ico file: 32-bit bitmaps stored bottom row first, or PNGs.
+function decodeIco(bytes) {
+  assert.deepEqual([bytes.readUInt16LE(0), bytes.readUInt16LE(2)], [0, 1], "an icon file");
+  return Array.from({ length: bytes.readUInt16LE(4) }, (_, index) => {
+    const entry = 6 + index * 16;
+    const size = bytes[entry] || 256;
+    const data = bytes.subarray(bytes.readUInt32LE(entry + 12), bytes.readUInt32LE(entry + 12) + bytes.readUInt32LE(entry + 8));
+    if (data.toString("latin1", 1, 4) === "PNG") {
+      const png = decodePng(data);
+      assert.deepEqual([png.width, png.height], [size, size]);
+      return { size, pixels: png.pixels() };
+    }
+    assert.deepEqual([data.readUInt32LE(0), data.readInt32LE(4), data.readInt32LE(8), data.readUInt16LE(14)], [40, size, size * 2, 32]);
+    const pixels = Buffer.alloc(size * size * 4);
+    for (let y = 0; y < size; y++) {
+      for (let x = 0; x < size; x++) {
+        const from = 40 + ((size - 1 - y) * size + x) * 4;
+        pixels.set([data[from + 2], data[from + 1], data[from], data[from + 3]], (y * size + x) * 4);
+      }
+    }
+    return { size, pixels };
+  });
+}
+
+const pixelOf = (pixels, width, x, y) => [...pixels.subarray((y * width + x) * 4, (y * width + x) * 4 + 4)];
 
 const opaque = (hex) => [...[1, 3, 5].map((start) => parseInt(hex.slice(start, start + 2), 16)), 255];
 const clear = [0, 0, 0, 0];
@@ -168,5 +207,140 @@ test("the site check fails when an icon is missing, comes from another site, or 
   assert.match(result.stderr, /\/: the header must start with the logo/);
 
   fs.writeFileSync(home, html);
+  assert.equal(check(distDir).status, 0);
+});
+
+test("the GitHub pictures and the Windows icon kept in the repository are the ones the shapes make, pixel by pixel", () => {
+  for (const [file, made] of Object.entries(keptPictureFiles())) {
+    const kept = fs.readFileSync(path.join(repositoryRoot, file));
+    const outOfDate = `${file} is out of date: run node scripts/brand.mjs`;
+    if (file.endsWith(".ico")) {
+      const keptImages = decodeIco(kept);
+      const madeImages = decodeIco(made);
+      assert.deepEqual(keptImages.map(({ size }) => size), madeImages.map(({ size }) => size), outOfDate);
+      keptImages.forEach(({ pixels }, index) => assert.ok(pixels.equals(madeImages[index].pixels), outOfDate));
+    } else {
+      const keptPng = decodePng(kept);
+      const madePng = decodePng(made);
+      assert.deepEqual([keptPng.width, keptPng.height], [madePng.width, madePng.height], outOfDate);
+      assert.ok(keptPng.pixels().equals(madePng.pixels()), outOfDate);
+    }
+  }
+});
+
+test("the Windows icon is the small mark up to 32 px and the full mark above, white with the amber agent on a dark blue rounded square", () => {
+  const images = decodeIco(fs.readFileSync(path.join(repositoryRoot, keptPictures.windowsIcon)));
+  assert.deepEqual(images.map(({ size }) => size), [16, 24, 32, 48, 64, 128, 256]);
+  assert.deepEqual(windowsIconSizes, [16, 24, 32, 48, 64, 128, 256]);
+  for (const { size, pixels } of images) {
+    const small = size <= 32;
+    const markSize = size * (small ? 0.92 : 0.8);
+    const left = (size - markSize) / 2;
+    const spot = (x, y) => pixelOf(pixels, size, Math.floor(left + (x * markSize) / 64), Math.floor(left + (y * markSize) / 64));
+    const where = `${size} px`;
+    assert.deepEqual(pixelOf(pixels, size, size / 2, 0), opaque(colors.darkBlue), `${where}: the square reaches the edge`);
+    assert.ok(pixelOf(pixels, size, 0, 0)[3] < 32, `${where}: the corners are rounded off`);
+    assert.deepEqual(spot(32, 32), opaque(colors.darkBlue), `${where}: the world is hollow`);
+    assert.deepEqual(spot(32, 11), opaque(colors.white), `${where}: an agent in white`);
+    assert.deepEqual(spot(53, 32), opaque(colors.amber), `${where}: the agent at work in amber`);
+    // Halfway between two agents: background in the small mark, the white link in the full one. A 16 px pixel spans
+    // four mark units, so edges of nearby shapes may tint it a little.
+    const [red, , , alpha] = spot(42.5, 21.5);
+    if (small) assert.ok(red < 60 && alpha === 255, `${where}: the small mark has no links between the agents`);
+    else assert.ok(red > 180 && alpha === 255, `${where}: the full mark shows the links between the agents`);
+  }
+});
+
+test("the link-preview and GitHub pictures are the mark alone, in white on dark blue, at the sizes the sites ask for", () => {
+  const files = {
+    linkPreview: siteFiles()[linkPreview.route],
+    githubSocialPreview: fs.readFileSync(path.join(repositoryRoot, keptPictures.githubSocialPreview)),
+    avatar: fs.readFileSync(path.join(repositoryRoot, keptPictures.avatar)),
+  };
+  const wanted = { linkPreview: [1200, 630], githubSocialPreview: [1280, 640], avatar: [500, 500] };
+  assert.deepEqual(Object.keys(pictures).sort(), Object.keys(wanted).sort());
+  for (const [name, [width, height]] of Object.entries(wanted)) {
+    const picture = decodePng(files[name]);
+    assert.deepEqual([picture.width, picture.height], [width, height], name);
+    const { markSize } = pictures[name];
+    const spot = (x, y) => picture.pixel(Math.floor((width - markSize) / 2 + (x * markSize) / 64),
+      Math.floor((height - markSize) / 2 + (y * markSize) / 64));
+    for (const [x, y] of [[0, 0], [width - 1, 0], [0, height - 1], [width - 1, height - 1]]) {
+      assert.deepEqual(picture.pixel(x, y), opaque(colors.darkBlue), `${name}: corner ${x},${y}`);
+    }
+    assert.deepEqual(spot(32, 32), opaque(colors.darkBlue), `${name}: the world is hollow`);
+    assert.deepEqual(spot(32, 11), opaque(colors.white), `${name}: an agent in white`);
+    assert.deepEqual(spot(53, 32), opaque(colors.amber), `${name}: the agent at work in amber`);
+    assert.deepEqual(spot(42.5, 21.5), opaque(colors.white), `${name}: the links between the agents`);
+  }
+  // GitHub shows avatars in a circle: nothing of the mark may fall outside it.
+  const avatar = decodePng(files.avatar);
+  const pixels = avatar.pixels();
+  for (let y = 0; y < 500; y++) {
+    for (let x = 0; x < 500; x++) {
+      if (Math.hypot(x + 0.5 - 250, y + 0.5 - 250) > 240) assert.deepEqual(pixelOf(pixels, 500, x, y), opaque(colors.darkBlue));
+    }
+  }
+  const note = fs.readFileSync(path.join(root, "brand", "README.md"), "utf8");
+  for (const fact of [path.basename(keptPictures.githubSocialPreview), "Social preview", path.basename(keptPictures.avatar),
+    "Agent4World.ico", "1280 × 640", "500 × 500"]) {
+    assert.ok(note.includes(fact), `brand/README.md must say ${fact}`);
+  }
+});
+
+test("every page names its title, description, address and the site's own link-preview picture", (t) => {
+  const distDir = tempDir(t);
+  buildSite({ release: null, distDir });
+  const image = `https://agent4world.com${linkPreview.route}`;
+  for (const page of fs.readdirSync(distDir, { recursive: true }).filter((file) => file.endsWith(".html"))) {
+    const html = fs.readFileSync(path.join(distDir, page), "utf8");
+    const title = html.match(/<title>([^<]+)<\/title>/)[1];
+    const description = html.match(/<meta name="description" content="([^"]+)">/)[1];
+    const canonical = html.match(/<link rel="canonical" href="([^"]+)">/)[1];
+    for (const tag of [
+      `<meta property="og:title" content="${title}">`,
+      `<meta property="og:description" content="${description}">`,
+      `<meta property="og:url" content="${canonical}">`,
+      `<meta property="og:image" content="${image}">`,
+      '<meta property="og:image:width" content="1200">',
+      '<meta property="og:image:height" content="630">',
+      '<meta name="twitter:card" content="summary_large_image">',
+    ]) {
+      assert.ok(html.includes(tag), `${page} must have ${tag}`);
+    }
+  }
+  const picture = decodePng(fs.readFileSync(path.join(distDir, linkPreview.route.slice(1))));
+  assert.deepEqual([picture.width, picture.height], [1200, 630]);
+  const passed = check(distDir);
+  assert.equal(passed.status, 0, passed.stderr);
+  assert.match(passed.stdout, /link previews/);
+});
+
+test("the site check fails when a page lacks a link-preview tag or the picture is missing, the wrong size or from another site", (t) => {
+  const distDir = tempDir(t);
+  buildSite({ release: null, distDir });
+  const home = path.join(distDir, "index.html");
+  const html = fs.readFileSync(home, "utf8");
+  const card = path.join(distDir, linkPreview.route.slice(1));
+  const failsWith = (pattern) => {
+    const result = check(distDir);
+    assert.equal(result.status, 1);
+    assert.match(result.stderr, pattern);
+  };
+
+  fs.writeFileSync(home, html.replace(/\s*<meta property="og:image" [^>]*>/, ""));
+  failsWith(/\/: has no link-preview tag og:image\b/);
+  fs.writeFileSync(home, html.replace(/(<meta property="og:title" content=")[^"]*/, "$1Something else"));
+  failsWith(/\/: link-preview tag og:title is 'Something else'/);
+  fs.writeFileSync(home, html.replace(/(<meta property="og:image" content=")[^"]*/, "$1https://example.invalid/card.png"));
+  failsWith(/\/: names a link-preview picture that is not at the site's own address \(https:\/\/agent4world\.com\)/);
+  fs.writeFileSync(home, html);
+
+  fs.writeFileSync(card, iconFiles()[icons.appleTouch]);
+  failsWith(/names a link-preview picture of 180x180; it must be 1200x630/);
+  fs.rmSync(card);
+  failsWith(/names a link-preview picture that is not in the built site: https:\/\/agent4world\.com\/social-card\.png/);
+
+  fs.writeFileSync(card, siteFiles()[linkPreview.route]);
   assert.equal(check(distDir).status, 0);
 });

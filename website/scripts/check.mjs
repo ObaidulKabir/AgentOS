@@ -139,6 +139,61 @@ function checkLogo(route, html) {
   }
 }
 
+// Every page tells chat apps and social sites what to show for a link to it (AOS-REQ-LOGO-BEYOND-WEBSITE AC-4): its own
+// title, description and address, and a 1200 x 630 PNG picture that this site serves at its own address.
+const linkPreviewSize = { width: "1200", height: "630" };
+const previewImageProblems = new Map();
+
+function previewImageProblem(url) {
+  if (previewImageProblems.has(url)) return previewImageProblems.get(url);
+  let problem = null;
+  if (!url.startsWith(`${config.domain}/`)) {
+    problem = `names a link-preview picture that is not at the site's own address (${config.domain}): ${url}`;
+  } else {
+    const file = resolveInternalTarget(new URL(url).pathname);
+    const bytes = file && fs.existsSync(file) && fs.statSync(file).isFile() ? fs.readFileSync(file) : null;
+    const isPng = bytes && bytes.length >= 24 && bytes.toString("latin1", 1, 4) === "PNG";
+    const size = isPng ? `${bytes.readUInt32BE(16)}x${bytes.readUInt32BE(20)}` : null;
+    const wanted = `${linkPreviewSize.width}x${linkPreviewSize.height}`;
+    if (!bytes) problem = `names a link-preview picture that is not in the built site: ${url}`;
+    else if (!isPng) problem = `names a link-preview picture that is not a PNG image: ${url}`;
+    else if (size !== wanted) problem = `names a link-preview picture of ${size}; it must be ${wanted}: ${url}`;
+  }
+  previewImageProblems.set(url, problem);
+  return problem;
+}
+
+function checkLinkPreview(route, html, title, description) {
+  const tags = Array.from(html.matchAll(/<meta\b[^>]*>/gi), ([tag]) => attributesOf(tag));
+  const valueOf = (key) => {
+    const found = tags.filter((tag) => (tag.property ?? tag.name) === key);
+    if (found.length !== 1) fail(`${route}: ${found.length ? "names more than one" : "has no"} link-preview tag ${key}`);
+    return found.length === 1 ? found[0].content ?? "" : null;
+  };
+  const expected = {
+    "og:type": "website",
+    "og:site_name": escapeHtml(config.productName),
+    "og:title": title,
+    "og:description": description,
+    "og:url": escapeHtml(new URL(route, config.domain).toString()),
+    "og:image:type": "image/png",
+    "og:image:width": linkPreviewSize.width,
+    "og:image:height": linkPreviewSize.height,
+    "twitter:card": "summary_large_image",
+  };
+  for (const [key, want] of Object.entries(expected)) {
+    const value = valueOf(key);
+    if (value !== null && want !== undefined && value !== want) fail(`${route}: link-preview tag ${key} is '${value}'; it must be '${want}'`);
+  }
+  const alt = valueOf("og:image:alt");
+  if (alt !== null && !alt.trim()) fail(`${route}: link-preview tag og:image:alt must describe the picture`);
+  const image = valueOf("og:image");
+  if (image !== null) {
+    const problem = previewImageProblem(image.replace(/&amp;/g, "&"));
+    if (problem) fail(`${route}: ${problem}`);
+  }
+}
+
 const sitemapLocations = new Set(Array.from(sitemapContent.matchAll(/<loc>(.*?)<\/loc>/g), (match) => match[1]));
 for (const [route, htmlPath] of htmlRoutes) {
   const html = fs.readFileSync(htmlPath, "utf8");
@@ -168,6 +223,7 @@ for (const [route, htmlPath] of htmlRoutes) {
 
   checkIcons(route, html);
   checkLogo(route, html);
+  checkLinkPreview(route, html, titleMatch?.[1], descMatch?.[1]);
 
   // Only actual HTML attributes matter; Markdown code examples can contain links as text.
   const linkMatches = html.matchAll(/<[a-z][^>]*?\s(href|src)="([^"]+)"/gi);
@@ -207,4 +263,4 @@ if (errors.length > 0) {
   process.exit(1);
 }
 
-console.log(`Website verification PASSED: ${htmlRoutes.size} pages, metadata, sitemap, internal links, logo and icons, and zero scripts/cookies verified.`);
+console.log(`Website verification PASSED: ${htmlRoutes.size} pages, metadata, sitemap, internal links, logo and icons, link previews, and zero scripts/cookies verified.`);

@@ -12,11 +12,13 @@ npm run build
 npm run check
 ```
 
-The default preview writes eight pages, `styles.css`, the three icons, `sitemap.xml`, and `robots.txt` to `website/dist/` without a release or network access at build time. `npm run check` verifies all generated pages, their metadata, sitemap entries, internal links, the logo and icons, and the absence of scripts and external assets.
+The default preview writes eight pages, `styles.css`, the three icons, the link-preview picture `social-card.png`, `sitemap.xml`, and `robots.txt` to `website/dist/` without a release or network access at build time. `npm run check` verifies all generated pages, their metadata, sitemap entries, internal links, the logo and icons, the link-preview tags, and the absence of scripts and external assets.
 
 ## Logo and icons
 
-Every page's header starts with the Agent4World mark and the name, and every page names three icons: `favicon.svg` and `favicon-32.png` for the browser tab, and the 180 px `apple-touch-icon.png` for phone home screens. The build draws them from the shapes in `scripts/brand.mjs`, so they are not stored in the repository. The check fails when a page names an icon the built site does not have, or one from another site. The drawings, colours, sizes and clear space are in [`brand/README.md`](brand/README.md). Tests use temporary repositories and release metadata; they do not publish or download anything.
+Every page's header starts with the Agent4World mark and the name, and every page names three icons: `favicon.svg` and `favicon-32.png` for the browser tab, and the 180 px `apple-touch-icon.png` for phone home screens. The build draws them from the shapes in `scripts/brand.mjs`, so they are not stored in the repository. The check fails when a page names an icon the built site does not have, or one from another site.
+
+Every page also has link-preview tags, so chat apps and social sites show its title, description and address beside a 1200 × 630 picture of the mark, which the build draws and the site serves at `/social-card.png`. The check fails when a page lacks a tag, names a different title, description or address, or names a picture that is missing, the wrong size or on another site. The drawings, colours, sizes and clear space are in [`brand/README.md`](brand/README.md). Tests use temporary repositories and release metadata; they do not publish or download anything.
 
 ## Build for a published release
 

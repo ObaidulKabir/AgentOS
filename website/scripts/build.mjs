@@ -4,7 +4,7 @@ import { fileURLToPath } from "node:url";
 import { escapeHtml } from "./html.mjs";
 import { downloads, findOnNuGet, getStarted, loadRelease, renderDocs } from "./release.mjs";
 import { contactDetails, securityReporting } from "./contact.mjs";
-import { iconFiles, iconLinks, markSvg } from "./brand.mjs";
+import { iconLinks, linkPreview, markSvg, siteFiles } from "./brand.mjs";
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const rootDir = path.resolve(__dirname, "..");
@@ -19,6 +19,25 @@ const brandName = nameParts
   ? `${escapeHtml(nameParts[1])}<span class="brand-digit">${nameParts[2]}</span>${escapeHtml(nameParts[3])}`
   : escapeHtml(config.productName);
 const headIcons = iconLinks().join("\n  ");
+const previewImage = new URL(linkPreview.route, config.domain).toString();
+
+// What chat apps and social sites show for a link to the page (AOS-REQ-LOGO-BEYOND-WEBSITE AC-4): its title, description
+// and address beside a picture of the mark, which this site serves. X (Twitter) reads the og: tags too.
+function linkPreviewTags(page, canonical) {
+  return [
+    `<meta property="og:type" content="website">`,
+    `<meta property="og:site_name" content="${escapeHtml(config.productName)}">`,
+    `<meta property="og:title" content="${escapeHtml(page.title)}">`,
+    `<meta property="og:description" content="${escapeHtml(page.description)}">`,
+    `<meta property="og:url" content="${escapeHtml(canonical)}">`,
+    `<meta property="og:image" content="${escapeHtml(previewImage)}">`,
+    `<meta property="og:image:type" content="image/png">`,
+    `<meta property="og:image:width" content="${linkPreview.width}">`,
+    `<meta property="og:image:height" content="${linkPreview.height}">`,
+    `<meta property="og:image:alt" content="${escapeHtml(linkPreview.alt)}">`,
+    `<meta name="twitter:card" content="summary_large_image">`,
+  ].join("\n  ");
+}
 
 const navItems = [
   { href: "/", label: "Home" },
@@ -256,6 +275,7 @@ function renderPage(page) {
   <title>${escapeHtml(page.title)}</title>
   <meta name="description" content="${escapeHtml(page.description)}">
   <link rel="canonical" href="${escapeHtml(canonical)}">
+  ${linkPreviewTags(page, canonical)}
   ${headIcons}
   <link rel="stylesheet" href="/styles.css">
 </head>
@@ -290,7 +310,7 @@ export function buildSite({ release, distDir }) {
   fs.rmSync(distDir, { recursive: true, force: true });
   fs.mkdirSync(distDir, { recursive: true });
   fs.copyFileSync(path.join(rootDir, "src", "styles.css"), path.join(distDir, "styles.css"));
-  for (const [route, content] of Object.entries(iconFiles())) fs.writeFileSync(path.join(distDir, route.slice(1)), content);
+  for (const [route, content] of Object.entries(siteFiles())) fs.writeFileSync(path.join(distDir, route.slice(1)), content);
 
   for (const page of pages) {
     const outDir = path.join(distDir, decodeURIComponent(page.route).slice(1));

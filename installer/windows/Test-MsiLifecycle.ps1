@@ -30,7 +30,7 @@ function Get-InstalledProduct {
                     if ($null -eq $key) { continue }
                     try {
                         if ($key.GetValue('DisplayName') -eq 'Agent4World') {
-                            [pscustomobject]@{ Id = $id; Version = $key.GetValue('DisplayVersion') }
+                            [pscustomobject]@{ Id = $id; Version = $key.GetValue('DisplayVersion'); Icon = $key.GetValue('DisplayIcon') }
                         }
                     } finally { $key.Dispose() }
                 }
@@ -58,6 +58,22 @@ function Assert-Clean {
     }
 }
 
+# The installed-apps entry and the Start menu shortcut show the icon Windows Installer keeps for the product: it must be
+# the Agent4World icon (AOS-REQ-LOGO-BEYOND-WEBSITE).
+function Assert-InstalledIcon([string] $InstalledAppIcon) {
+    $expected = (Get-FileHash -LiteralPath (Join-Path $PSScriptRoot 'Agent4World.ico')).Hash
+    $shell = New-Object -ComObject WScript.Shell
+    try { $shortcutIcon = $shell.CreateShortcut($shortcut).IconLocation }
+    finally { [void][Runtime.InteropServices.Marshal]::FinalReleaseComObject($shell) }
+    foreach ($location in $InstalledAppIcon, $shortcutIcon) {
+        $file = ([string] $location -split ',', 2)[0].Trim().Trim('"')
+        if (-not $file -or -not (Test-Path -LiteralPath $file -PathType Leaf) -or
+            (Get-FileHash -LiteralPath $file).Hash -ne $expected) {
+            throw "Expected the installed-apps entry and the Start menu shortcut to show the Agent4World icon (they name '$InstalledAppIcon' and '$shortcutIcon')."
+        }
+    }
+}
+
 function Assert-Installed([string] $ExpectedVersion) {
     $entries = @(Get-InstalledProduct)
     if ($entries.Count -ne 1 -or $entries[0].Version -ne ($ExpectedVersion -split '-', 2)[0]) {
@@ -68,6 +84,7 @@ function Assert-Installed([string] $ExpectedVersion) {
         @((Get-MachinePathEntries) | Where-Object { $_ -eq $installDir }).Count -ne 1) {
         throw 'Expected the installed executable, Start menu shortcut and exactly one machine PATH entry.'
     }
+    Assert-InstalledIcon $entries[0].Icon
 
     # A new child process otherwise inherits the runner's old environment block.
     # Reconstruct the PATH a newly opened terminal would get from Windows.
@@ -86,7 +103,7 @@ function Assert-Installed([string] $ExpectedVersion) {
             throw "New shell did not resolve the installed aos $ExpectedVersion`: $($actual -join ' | ')."
         }
     } finally { $env:Path = $originalPath }
-    Write-Host "Native $Platform`: one Agent4World installed-app entry, Start menu shortcut, machine PATH and aos $ExpectedVersion verified."
+    Write-Host "Native $Platform`: one Agent4World installed-app entry, Start menu shortcut, their icon, machine PATH and aos $ExpectedVersion verified."
     $entries[0].Id
 }
 
