@@ -459,13 +459,13 @@ commandMember   = "run" expression
 commandLimits   = "limits" "{" { ( "cpu" | "memory" | "output" | "timeout" ) expression | "," | ";" } "}" ;
 ```
 
-A command is a program an agent may ask to run, and a workspace is the copy of the files it runs on ([ADR-0058](../architecture/decisions/0058-isolated-commands-and-workspace-files.md)). The compiler and the runtime check them, but **nothing runs a command yet**. The words above are not reserved, so they can still be used as names.
+A command is a program an agent may ask to run, and a workspace is the copy of the files it runs on ([ADR-0058](../architecture/decisions/0058-isolated-commands-and-workspace-files.md)). `aos run --local --sandbox <file>` runs them in containers ([how to](aol-guide.md#let-agents-run-commands)). Without `--sandbox`, and on a server, no command is offered to an agent and none runs. The words above are not reserved, so they can still be used as names.
 
-**Workspaces.** The source is a git repository at a pinned commit, or a folder that is copied. An image is pinned by its digest. The largest limits are 32 GB of memory, 50 GB of disk and 200,000 files.
+**Workspaces.** The source is a git repository at a pinned commit, or a folder that is copied. An image is pinned by its digest. The largest limits are 32 GB of memory, 50 GB of disk and 200,000 files. Without limits, a workspace gets 2 GB, 5 GB and 100,000 files. A workspace without an image cannot run commands.
 
-**Commands.** `run` is a list: the program, then its arguments. Text in quotes is fixed, and a bare name is a parameter, whose value the agent fills in. Each parameter has a type (`Text`, `Int`, `Decimal` or `Bool`) and a pattern, which is a .NET regular expression. The pattern must match the whole value, even without `^` and `$`. `hosts` lists the exact host names the command may reach. The largest limits are 1 hour, 16 cores, 32 GB of memory and 10 MB of output.
+**Commands.** `run` is a list: the program, then its arguments. Text in quotes is fixed, and a bare name is a parameter, whose value the agent fills in. Each parameter has a type (`Text`, `Int`, `Decimal` or `Bool`) and a pattern, which is a .NET regular expression. The pattern must match the whole value, even without `^` and `$`. `hosts` lists the exact host names the command may reach; it has no effect yet, because every command runs without a network. The largest limits are 1 hour, 16 cores, 32 GB of memory and 10 MB of output. Without limits, a command gets 10 minutes, 2 cores, its workspace's memory and 16,000 characters of output. It never gets more memory than its workspace, and the journal keeps at most 65,024 characters of its output: the start and the end.
 
-An agent may run a command only when one of its rules allows it.
+An agent may run a command only when one of its rules allows it. It does so with the built-in tool `run_command`, and it reads the exit code and the output as untrusted data.
 
 ```aol
 module ref.commands
