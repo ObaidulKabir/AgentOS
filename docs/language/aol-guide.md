@@ -101,7 +101,7 @@ application SummarizeOnce {
 
 `module` names the file. Each segment of the name has to be an ordinary word: `union` and `application` are reserved, so `learn.union` is not a module name. A `capability` is a typed operation. An `agent` provides that capability and carries the instruction in `role`. An `application` is what a run starts. Inside an `achievement` objective, `work` calls a capability and assigns it to an agent. `outcome` names the value the objective produces.
 
-The model call and the artifact publish are issued as that agent. An action the agent's `autonomy` block does not `allow` is denied, and a `deny` wins over an `allow`. This run needs `allow call` and `allow publish`. An `allow` with a `where` condition is not treated as an allow yet, because that condition is not evaluated at admission.
+The model call and the artifact publish are issued as that agent. An action the agent's `autonomy` block does not `allow` is denied, and a `deny` wins over an `allow`. This run needs `allow call` and `allow publish`. A `where` condition on a rule is not evaluated yet, so AgentOS takes the safe side: a conditional `allow` allows nothing, and a conditional `deny` or `require approval` applies every time. `aos run` and the API print a warning for each rule they do not apply as written, and `aos check` does not.
 
 Add `deny publish` beside the allows and the same run stops after the model call. The artifact is not published:
 
@@ -186,7 +186,7 @@ application SummarizeOnce {
 aos: run failed — Policy denies this action.
 ```
 
-An action that no policy mentions is allowed. An `allow` with a `where` condition is not treated as an allow yet.
+An action that no policy mentions is allowed, so only `deny` and `require approval` limit a run. As with autonomy, a conditional `deny` applies every time until conditions are evaluated.
 
 A budget of `modelCalls <= n` counts each work item's model call. The call is reserved before it starts, and it stays counted after the response is recorded. This module allows one call, so the second work item is refused:
 
@@ -222,7 +222,7 @@ application SummarizeOnce {
 aos: run failed — The model-call budget is exhausted.
 ```
 
-The smaller cap wins when several `modelCalls` caps are written. A `modelCalls` cap that is not a plain whole number is not treated as unlimited. Tokens are not charged yet.
+The smaller cap wins when several `modelCalls` caps are written. A `modelCalls` cap that is not a plain whole number is not treated as unlimited. Tokens and money have limits of their own, described with the reference application below.
 
 ## Run it
 
@@ -302,7 +302,7 @@ application MarketOnce {
 
 `gather` runs, then `compose`. Both calls use the one pinned recording, so both artifacts are that recorded text. The second call's input is the first artifact. Each item adds its own step, model call, and artifact to the trace.
 
-The reference application is [`samples/MarketBrief/MarketBrief.aol`](../../samples/MarketBrief/MarketBrief.aol). Researcher and Writer allow `call` and `publish`, the two commands this run issues for an agent. `allow spend <= 2 USD per assignment` and `allow message Researcher` name a narrower action, so each stays out of the catalog. `accept BriefAcceptance` remains a declaration. `on Budget.ThresholdReached` runs, as described below. With the same `pinned.txt`, the command is:
+The reference application is [`samples/MarketBrief/MarketBrief.aol`](../../samples/MarketBrief/MarketBrief.aol). Researcher and Writer allow `call` and `publish`. `allow message Writer` lets the Researcher post to the Writer, and to no one else. `allow spend <= 2 USD per assignment` is not enforced yet. `accept BriefAcceptance(gather.output)` puts a quality gate between the Writer's draft and its publication. `on Budget.ThresholdReached` runs, as described below. With the same `pinned.txt`, the command is:
 
 ```text
 dotnet run --project src/AgentOS.Cli -- run --local samples/MarketBrief/MarketBrief.aol --offering pinned-1 --input "EU payments" --recording pinned.txt --execution market-brief
@@ -310,36 +310,40 @@ dotnet run --project src/AgentOS.Cli -- run --local samples/MarketBrief/MarketBr
 
 `wallTime <= deadline` gives the execution 30 minutes, the default of its `deadline` input, counted from its start. A timer stored with the execution holds the deadline. When it fires, the execution fails with the reason, and an open model call is stopped. Running the program again does not give it more time. A limit can also be written directly, as in `wallTime <= 10 min`.
 
-The quality gate that is not run is reported on the error stream. A token limit is enforced: each call reserves its request (about four characters per token) plus the offering's `maxOutputTokens` before it is sent, then settles at the tokens the provider reports, or keeps the whole reservation when usage is missing. A reservation that would pass the limit is refused. The money limit is enforced: each planned call reserves an equal share of it before the call is sent, and a call is refused when its share no longer fits. After the call, its real cost replaces the reservation when the provider connection gives a price (see [Call a real model](#call-a-real-model)); otherwise the reservation counts as the cost. A call that costs more than was left keeps its response, and the next call is refused. The per-agent `spend` rules are not enforced yet.
+A token limit, `tokens <= n`, is enforced: each call reserves its request (about four characters per token) plus the offering's `maxOutputTokens` before it is sent, then settles at the tokens the provider reports, or keeps the whole reservation when usage is missing. A reservation that would pass the limit is refused. The money limit is enforced: each planned call reserves an equal share of it before the call is sent, and a call is refused when its share no longer fits. After the call, its real cost replaces the reservation when the provider connection gives a price (see [Call a real model](#call-a-real-model)); otherwise the reservation counts as the cost. A call that costs more than was left keeps its response, and the next call is refused. Other budget dimensions, and the per-agent `spend` rules, are not enforced yet and are reported.
 
-`warn at 80%` raises `Budget.ThresholdReached` once, after the work item during which money (spent plus reserved) or model calls reached that share of the limit. A reaction on it may `switch` an agent to one of its profiles, which affects work not yet started. With a pinned `--offering`, say which offering a profile uses with `--profile-offering Writer.fast=<offering id>`; without it the switch is recorded and the offering stays the same. With [`--offerings`](#let-agent-os-choose-the-model), the profile's own requirements choose instead. The REST API cannot map a profile to a pinned offering. Other reactions, other reaction commands and quality gates are reported as not run.
+`warn at 80%` raises `Budget.ThresholdReached` once, after the work item during which money (spent plus reserved) or model calls reached that share of the limit. A reaction on it may `switch` an agent to one of its profiles, which affects work not yet started. With a pinned `--offering`, say which offering a profile uses with `--profile-offering Writer.fast=<offering id>`; without it the switch is recorded and the offering stays the same. With [`--offerings`](#let-agent-os-choose-the-model), the profile's own requirements choose instead. The REST API cannot map a profile to a pinned offering. A reaction on any other event runs too, and may `switch` a profile or `cancel` the execution. The other reaction commands are reported as not run.
 
-The standard stream is the two artifacts and the fifteen events. A recording reports no cost, so both reservations count as spend and the 80% warning is reached after the second call. `compose` starts after `gather` has published, and both artifacts are the recording:
+The gate judges the draft before it is published. With only a recording this run fails, because nothing tells it how to run the contract's evaluators. A mandatory criterion that cannot run is `Inconclusive`, and an inconclusive draft never passes. The Writer is asked to revise, until the next call no longer fits the money limit: a recording reports no cost, so every reservation counts as spend. After the warnings, the error stream holds the progress and the reason:
 
 ```text
-execution market-brief
-work gather by Researcher
-offering pinned-1
-a short summary
-work compose by Writer
-offering pinned-1
-a short summary
+aos: progress of execution market-brief before it failed:
 event 1 Execution.Started
 event 2 Timer.Set
-event 3 Step.Started
-event 4 ModelCall.IntentRecorded
-event 5 ModelCall.Completed
-event 6 Artifact.Published
-event 7 Step.Completed
-event 8 Step.Started
-event 9 ModelCall.IntentRecorded
-event 10 ModelCall.Completed
-event 11 Artifact.Published
-event 12 Step.Completed
-event 13 Budget.ThresholdReached
-event 14 Agent.ProfileSwitched
-event 15 Execution.Completed
+event 3 Space.Defined
+event 4 Step.Started
+event 5 ModelCall.IntentRecorded
+event 6 ModelCall.Completed
+event 7 Artifact.Published
+event 8 Step.Completed
+event 9 Step.Started
+event 10 ModelCall.IntentRecorded
+event 11 ModelCall.Completed
+event 12 Quality.VerdictRecorded
+event 13 Quality.GateDecided
+event 14 ModelCall.IntentRecorded
+event 15 ModelCall.Completed
+event 16 Quality.VerdictRecorded
+event 17 Quality.GateDecided
+event 18 CommandRejected
+event 19 Execution.Failed
+aos: work 'gather' finished:
+a short summary
+aos: work 'compose' did not finish
+aos: quality check 'CitationCoverage': Inconclusive (Evaluator 'CitationCoverage' is not bound to a built-in in this deployment.)
 ```
+
+To run the gate, give the run a quality file with `--quality`. The file binds each evaluator to a built-in check, and holds the calibration record that a model judge needs before it may decide a mandatory criterion. The [Market Brief smoke test](../../samples/MarketBrief/smoke/README.md) runs the whole gate against a real provider, and the [calibration guide](../operations/calibration.md) shows how to measure the judge.
 
 Change `pinned.txt` to `a different summary` and run the first program again, with the same execution id:
 
@@ -439,7 +443,7 @@ dotnet run --project src/AgentOS.Cli -- run --local samples/MarketBrief/MarketBr
 
 A hand-written offerings file works too: `dotnet run --project src/AgentOS.Cli -- offerings pull --source file --select my-offerings.json --out offerings.json` checks it and writes it in the same format, with its families and tiers as you wrote them. ModelLattice is the default source.
 
-The snapshot also holds each offering's connection and price, so it serves as the `--providers` file. A model's developer counts as its family: two models from one developer are not independent. Only OpenAI-compatible endpoints are taken. Requirements understood are `tier >= <level>`, `contextWindow >= <n>k tokens` and capability names such as `toolUse`; any other excludes every offering. Gates are still not run, so the evaluator plan is recorded but not used.
+The snapshot also holds each offering's connection and price, so it serves as the `--providers` file. A model's developer counts as its family: two models from one developer are not independent. Only OpenAI-compatible endpoints are taken. Requirements understood are `tier >= <level>`, `contextWindow >= <n>k tokens` and capability names such as `toolUse`; any other excludes every offering. A `prefer` line does not change the choice yet, and a run reports it. `prefer lowerCost` is not reported, because taking the lowest price already meets it. The evaluator plan is a check that a judge exists: the gate itself picks its judge from the offerings in the quality file.
 
 ### Call a real model
 
@@ -487,7 +491,7 @@ A tool answer longer than 4,000 characters is cut. Set `maxAnswerChars` on a too
 
 Built-in scalars are `Bool`, `Int`, `Decimal`, `Text`, `Id`, `Url`, `Timestamp`, `Date`, `Duration`, `Money`, `Tokens`, `Percentage`, `Score`, and `Bytes`. Built-in generics are `List`, `Set`, `Map`, and `Ref`. A trailing `?` marks an optional type, as in `Text?`.
 
-A `type` is a record, or an alias of another type. `where` is a refinement: a condition the value must satisfy. In an alias the refined value is called `value`. An `artifact` is a record the application publishes. An `enum` is a closed set of names.
+A `type` is a record, or an alias of another type. `where` is a refinement: a condition the value must satisfy. In an alias the refined value is called `value`. The compiler checks how the condition is written. A run does not check an agent's answer against its type or its refinements yet: use a contract to check an answer. An `artifact` is a record the application publishes. An `enum` is a closed set of names.
 
 ```aol
 module learn.types
@@ -541,7 +545,9 @@ test "a rejected verdict binds its reason" {
 
 An agent may `provide` several capabilities and `use` tools. `model` states requirements with `require` and preferences with `prefer`. A comparison such as `contextWindow >= 128k tokens` is one requirement. `128k` is the number 128000, and `tokens` is the unit.
 
-`autonomy` is default-deny in spirit: write the `allow` and `deny` rules that govern the agent. A `where` clause narrows a rule. `require approval` is a third verdict. When several rules apply, the more restrictive one wins. A profile cannot widen that result. A profile may tighten a model requirement. It may not turn a `deny` into an `allow`.
+`autonomy` is default-deny in spirit: write the `allow` and `deny` rules that govern the agent. A `where` clause narrows a rule once conditions are evaluated; [until then](#the-smallest-program) the safe side applies. `require approval` is a third verdict. When several rules apply, the more restrictive one wins. A profile cannot widen that result. A profile may tighten a model requirement. It may not turn a `deny` into an `allow`. The compiler checks this, but a run does not apply a profile's `autonomy` yet: switching to a profile changes only the model.
+
+An agent keeps one rule for each action. Two rules for `message`, such as `allow message Writer` and `allow message Editor`, do not add up: the first is kept, and a run reports the other. `call`, `run`, `read` and `write` are the exception, and keep one rule for each name. `allow delegate depth <= 1` is checked, but a run gives an agent no way to delegate yet.
 
 ```aol
 module learn.agents
@@ -586,7 +592,7 @@ The deadline defaults to one hour. Set an earlier or later deadline with a rule 
 
 ## Traits
 
-A trait holds a `model` block, an `autonomy` block, or both. An agent composes one or more traits with `with`. The trait must be declared in the same module. Effective autonomy is the more restrictive of the agent's own rules and every trait it composes.
+A trait holds a `model` block, an `autonomy` block, or both. An agent composes one or more traits with `with`. The trait must be declared in the same module. Effective autonomy is the more restrictive of the agent's own rules and every trait it composes. Until conditions are evaluated, the `deny publish where …` in this example stops its agent from publishing at all.
 
 ```aol
 module learn.traits
@@ -605,9 +611,11 @@ agent Researcher with Cites {
 
 An evaluator is a check. It is either a host extension or a model judgment. A model evaluator needs a `rubric`.
 
-A contract is a gate for one artifact type. `require` must pass. `advise` is recorded and does not fail the gate. `independent by modelFamily` says the check must not share a model family with the producer. The other forms are `independent by provider`, `independent by human`, and `independent L2`.
+A contract is a gate for one artifact type. `require` must pass. `advise` is recorded and does not fail the gate. `independent by modelFamily` says the check must not share a model family with the producer. The other forms are `independent by provider`, `independent by human`, and `independent L2`. A run does not support `by human` yet, so that criterion is `Inconclusive`.
 
-`remediate` lists what may happen after a failure, in order. A step may carry `max`. `request waiver from editor` is checked against a role declared with `requires role editor` on an application in the same module.
+A run needs a [quality file](#run-it) that binds each evaluator to a built-in check, or to a calibrated model judge. A mandatory criterion that cannot run is `Inconclusive`, and its draft does not pass.
+
+`remediate` lists what may happen after a failure, in order. A step may carry `max`. `request waiver from editor` is checked against a role declared with `requires role editor` on an application in the same module. Today a run carries out `revise`, `retry` and `fail`: `revise` asks the producer for a new draft, quoting what failed, and `retry` asks an inconclusive judge again. It reports `escalate model`, `reassign`, `request waiver` and `request human review` as not run.
 
 ```aol
 module learn.gates
@@ -683,17 +691,19 @@ application MarketBrief {
 
 An application collects the inputs a run receives, optional outputs and config, one budget, collaboration spaces, objectives, policies, and reactions.
 
-A budget limit uses `<=` or `>=`. `warn at 80%` is a threshold, not a limit. `80%` is a percentage quantity. Other quantity units are `USD`, `EUR`, `GBP`, `tokens`, `min`, `sec`, `hour`, `hours`, `day`, `days`, and `ms`. The local run enforces `modelCalls <= n` for a whole number `n`. Each work item reserves one call. `wallTime` takes a duration, or an input whose default is one, and fails the execution when that time has passed since its start. Token limits are not enforced yet.
+A budget limit uses `<=` or `>=`. `warn at 80%` is a threshold, not a limit. `80%` is a percentage quantity. Other quantity units are `USD`, `EUR`, `GBP`, `tokens`, `min`, `sec`, `hour`, `hours`, `day`, `days`, and `ms`. The local run enforces `modelCalls <= n` for a whole number `n`. Each work item reserves one call. `wallTime` takes a duration, or an input whose default is one, and fails the execution when that time has passed since its start. `money <= n USD` and `tokens <= n` are enforced too. A lower limit, written `>=`, is not enforced, and neither is any other dimension; a run reports both.
 
-A space lists its members. The pattern name, such as `directed`, is recorded.
+`requires source` names data the application needs. It is checked by the compiler and not connected yet, so no agent is given it.
 
-A work item may depend on another. Writing `gather.output` in a later call makes that dependency. `after gather` says it explicitly. `after gather soft` is accepted and stored as an ordinary `after`. The checker rejects a cycle.
+A space lists its members and names a pattern. In a `directed` space, an agent whose autonomy allows `message <Recipient>` is offered a built-in `post` tool, and the recipient reads the message in its next model call. A run with any other pattern fails when it starts.
 
-Objective kinds are `achievement`, `maintenance`, `optimization`, and `reactive`. The local runner executes the achievement work items of the first achievement objective, each as soon as its dependencies have published, so independent items run concurrently.
+A work item may depend on another. Writing `gather.output` in a later call makes that dependency. `after gather` says it explicitly. `after gather soft` is accepted, treated as an ordinary `after`, and reported. The checker rejects a cycle.
+
+Objective kinds are `achievement`, `maintenance`, `optimization`, and `reactive`. The local runner executes the achievement work items of the first achievement objective, each as soon as its dependencies have published, so independent items run concurrently. It reports any other objective, and any other application in the module, as not run.
 
 A policy is a named `allow` / `deny` block, the same shape as autonomy. The local run enforces it after autonomy. `deny` wins, and an action no policy mentions is allowed.
 
-A reaction listens for an event. The family before the first dot must be one the runtime knows, such as `Budget` or `Execution`. `Budget.*` listens for every event in that family. The body may only issue commands:
+A reaction listens for an event. The family before the first dot must be one the runtime knows, such as `Budget` or `Execution`. `Budget.*` listens for every event in that family. The body may only issue the commands below. A run carries out `switch`, and `cancel` for the whole execution, and reports the others as not run.
 
 | Command | Form |
 |---|---|
@@ -803,10 +813,10 @@ These words are reserved or described in the architecture, and the compiler reje
 - Contract clauses `calibrated`, `fallback`, `inconclusive`, and `audit`.
 - Objective `plan`, `trigger`, and `deadline`.
 - Competing work (`competing`, `select`, `best`).
-- A real `soft` dependency. The word is accepted and stored as a normal `after`.
+- A real `soft` dependency. The word is accepted and treated as a normal `after`.
 - Package files (`package`, `version`, `edition`, `depends`).
 - Resolving an `import` against another file.
 - A language server, and the CLI commands `publish`, `deploy`, and `explain`.
 - The expression function `matches` (regular expressions).
 
-The local runtime is narrower than the language. [Run it](#run-it) executes the achievement work items of the first achievement objective, each as one step around a model call to the same pinned offering (recorded, or sent to an OpenAI-compatible provider), running independent items concurrently, then completes the execution. A `modelCalls` cap is enforced. Reactions, contracts, and other budget dimensions are checked, and they are not executed by that command; a cap it does not enforce is reported as a warning. An autonomy or policy `allow` with a qualifier or a `where` condition is not enforceable yet, so it is left out, and the action stays denied.
+The runtime is narrower than the language. [Run it](#run-it) executes the achievement work items of the first achievement objective, running independent items concurrently, then completes the execution. It enforces `modelCalls`, `money`, `tokens` and `wallTime` limits, quality gates whose evaluators are bound, and autonomy and policy rules without a condition. When a run does not apply something as written, it prints a warning that starts with `aos: warning:` and names the rule. Three gaps are not reported yet: an answer is not checked against its declared type, a capability's `effects` is not compared with the tools its agent calls, and a trait's rule is not mentioned when another rule for the same action replaces it.
