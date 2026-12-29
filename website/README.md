@@ -12,7 +12,13 @@ npm run build
 npm run check
 ```
 
-The default preview writes eight pages, `styles.css`, `sitemap.xml`, and `robots.txt` to `website/dist/` without a release or network access at build time. `npm run check` verifies all generated pages, their metadata, sitemap entries, internal links, and the absence of scripts and external assets. Tests use temporary repositories and release metadata; they do not publish or download anything.
+The default preview writes eight pages, `styles.css`, the three icons, the link-preview picture `social-card.png`, `sitemap.xml`, and `robots.txt` to `website/dist/` without a release or network access at build time. `npm run check` verifies all generated pages, their metadata, sitemap entries, internal links, the logo and icons, the link-preview tags, and the absence of scripts and external assets.
+
+## Logo and icons
+
+Every page's header starts with the Agent4World mark and the name, and every page names three icons: `favicon.svg` and `favicon-32.png` for the browser tab, and the 180 px `apple-touch-icon.png` for phone home screens. The build draws them from the shapes in `scripts/brand.mjs`, so they are not stored in the repository. The check fails when a page names an icon the built site does not have, or one from another site.
+
+Every page also has link-preview tags, so chat apps and social sites show its title, description and address beside a 1200 × 630 picture of the mark, which the build draws and the site serves at `/social-card.png`. The check fails when a page lacks a tag, names a different title, description or address, or names a picture that is missing, the wrong size or on another site. The drawings, colours, sizes and clear space are in [`brand/README.md`](brand/README.md). Tests use temporary repositories and release metadata; they do not publish or download anything.
 
 ## Build for a published release
 
@@ -31,11 +37,11 @@ unset AOS_RELEASE_TAG AOS_RELEASE_METADATA
 
 The tag supplies the Markdown documentation and recorded CLI sample. The build rejects unpublished or mismatched release metadata and missing release assets. Download links point to the original GitHub release assets, the matching NuGet version (when published there), and the versioned GHCR image. The site does not copy release assets or embed remote images or scripts.
 
-Run **Website → Run workflow** with the published tag to verify the site and run its recorded sample from the released Linux binary in an empty directory with networking disabled. Release publications can also trigger this job, but a release created by the repository’s `GITHUB_TOKEN` does not trigger a second workflow; use the manual run, on `master`, for those releases. Once publishing is on (below), both paths deploy the site after the check passes.
+Run **Website → Run workflow** with the published tag to verify the site and run its recorded sample from the released Linux binary in an empty directory with networking disabled. The Release workflow starts this run itself, on `master`, once it has published a release: its `update-website` job runs the workflow with the new tag, because a release created with the repository’s `GITHUB_TOKEN` does not trigger a second workflow on its own. A release that a person publishes triggers the job directly. Once publishing is on (below), each of these paths deploys the site after the check passes.
 
 ## Publish to agent4world.com
 
-The Website workflow's `deploy` job publishes `dist/` to GitHub Pages: after every push to `master` that changes the site, when a release is published, and after a manual run on `master`. It builds with the newest published release (excluding prereleases), so the Documentation and Download pages follow that release; with no release yet it publishes the preview site. The job does nothing until the repository variable `WEBSITE_DEPLOY` is `true`.
+The Website workflow's `deploy` job publishes `dist/` to GitHub Pages: after every push to `master` that changes the site, after each published release (started by the Release workflow, or by the release itself when a person publishes it), and after a manual run on `master`. It builds with the newest published release (excluding prereleases), so the Documentation and Download pages follow that release; with no release yet it publishes the preview site. The job does nothing until the repository variable `WEBSITE_DEPLOY` is `true`.
 
 To switch it on, once (an owner or admin of the repository):
 

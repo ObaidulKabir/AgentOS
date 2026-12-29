@@ -1,0 +1,51 @@
+name: CLA
+
+# The contributor licence agreement check (CONTRIBUTING.md, ADR-0059 §6). On every pull request it
+# sets the commit status named "CLA": success when the person who opened it and every commit author
+# have signed or are exempt (.github/cla/exempt.json), failure otherwise, with a comment that says
+# how to sign. Posting the signing sentence as a comment records the signature on the
+# cla-signatures branch and sets the status again. Merging is blocked only once the owner requires
+# the "CLA" status on master (.github/cla/README.md).
+#
+# Security: pull_request_target and issue_comment runs get a token that can write, even for pull
+# requests from forks. So this workflow never checks out, builds or runs the pull request's code:
+# it checks out only .github/cla from the default branch, the script reads the pull request through
+# the GitHub API, and no value from the event is put into a shell command.
+
+on:
+  pull_request_target:
+    types: [opened, synchronize, reopened]
+  issue_comment:
+    types: [created]
+
+permissions: {}
+
+concurrency:
+  group: cla-${{ github.event.pull_request.number || github.event.issue.number }}
+  cancel-in-progress: false
+
+jobs:
+  check:
+    name: Run the CLA check (its result is the CLA status)
+    # For comments: only on pull requests, and only when the comment could be the signing sentence.
+    if: >-
+      github.event_name == 'pull_request_target'
+      || (github.event.issue.pull_request && contains(github.event.comment.body, 'Contributor Licence Agreement'))
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    permissions:
+      contents: write # the signature store on the cla-signatures branch
+      pull-requests: write # the comment that says how to sign
+      statuses: write # the CLA status on the pull request's head commit
+    steps:
+      - name: Check out the CLA check from the default branch, never the pull request
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ github.event.repository.default_branch }}
+          persist-credentials: false
+          sparse-checkout: .github/cla
+
+      - name: Check the pull request and set the CLA status
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
+        run: node .github/cla/main.mjs

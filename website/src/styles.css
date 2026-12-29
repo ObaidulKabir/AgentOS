@@ -54,10 +54,30 @@ header.site-header {
 }
 
 .brand {
-  font-weight: 700;
-  font-size: 1.1rem;
+  display: inline-flex;
+  align-items: center;
+  gap: 9px; /* a quarter of the mark's width: website/brand/README.md */
+  font-weight: 500;
+  font-size: 1.3rem;
+  letter-spacing: -0.01em;
+  line-height: 1;
   color: var(--text);
   text-decoration: none;
+}
+
+.brand:hover {
+  color: var(--text);
+}
+
+.brand-mark {
+  flex: none;
+  width: 36px;
+  height: 36px;
+}
+
+.brand-digit {
+  font-weight: 700;
+  color: var(--accent);
 }
 
 nav.site-nav {

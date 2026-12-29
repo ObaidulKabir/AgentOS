@@ -1,6 +1,6 @@
 # AOL, as it works today
 
-AOL is the language you use to describe an Agent OS application: the data, the agents, what they are allowed to do, and how their work is accepted. This guide is the language the compiler implements now. The [language architecture](../architecture/02-aol-language.md) is the larger design. Where the two differ, this guide follows the compiler.
+AOL is the language you use to describe an Agent OS application: the data, the agents, what they are allowed to do, and how their work is accepted. This guide is the language the compiler implements now. The [language architecture](../architecture/02-aol-language.md) is the larger design. Where the two differ, this guide follows the compiler. For the exact syntax, see the [language reference](aol-reference.md): the grammar, every keyword and every error code, with its cause and fix.
 
 A program is one module in a `.aol` file. The compiler parses it, checks names and autonomy, and can evaluate the expressions inside `test` declarations. It does not call a model to do that.
 
@@ -730,7 +730,7 @@ test "collections, strings, ranges, and quantities" {
 }
 ```
 
-Operators, from tightest to loosest: unary `!` and `-`, then `*`, `/`, `%`, then `+` and `-`, then comparisons and `in`, then `&&`, then `||`, then `??`, then `condition ? whenTrue : whenFalse`. `==` and `!=` are equality. `in` tests a range (`3 in 3..50` is true at both ends) or membership.
+Operators, from tightest to loosest: unary `!` and `-`, then `*`, `/`, `%`, then `+` and `-`, then `<`, `<=`, `>`, `>=` and `in`, then `==` and `!=`, then `&&`, then `||`, then `??`, then `condition ? whenTrue : whenFalse`. So `a < b == c < d` compares two results. The [reference](aol-reference.md#expressions) has the full table. `in` tests a range (`3 in 3..50` is true at both ends) or membership.
 
 List and map macros take a loop variable and a body: `claims.all(c, size(c) >= 1)`. The macros are `all`, `exists`, `exists_one`, `filter`, and `map`. A macro body can see a variable from an outer macro.
 

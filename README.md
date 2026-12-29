@@ -8,6 +8,7 @@ Agent OS runs applications declared in Agent Objective Language (AOL). It record
 - [Ask a how-to question](https://github.com/ObaidulKabir/AgentOS/discussions)
 - [Report a bug or suggest a feature](https://github.com/ObaidulKabir/AgentOS/issues/new/choose)
 - [Report a security vulnerability privately](SECURITY.md)
+- [Contribute a change](CONTRIBUTING.md): outside contributors sign the contributor licence agreement once
 
 ## Build from source
 

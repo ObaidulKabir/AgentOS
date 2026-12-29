@@ -57,6 +57,22 @@ jobs:
           name: test-results
           path: "**/*.trx"
 
+  cla-check-tests:
+    # The CLA check's own tests (.github/cla). They run the pull request's code here, with this job's
+    # read-only token; the CLA workflow itself only ever runs the copy on the default branch.
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+
+      - name: Test the CLA check
+        run: node --test .github/cla/*.test.mjs
+
   devweave-adapter:
     # src/AgentOS.DevWeave and its tests, which need the private DevWeave repository. Reading it needs
     # DEVWEAVE_READ_TOKEN: a token with read access to the contents of ObaidulKabir/DevWeave. Without one that

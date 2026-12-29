@@ -1,0 +1,14 @@
+<Project Sdk="WixToolset.Sdk/5.0.2">
+  <PropertyGroup>
+    <OutputType>Package</OutputType>
+    <OutputName>Agent4World</OutputName>
+    <!-- Equal numeric versions intentionally replace each other for prerelease-to-stable upgrades. -->
+    <SuppressIces>ICE61</SuppressIces>
+    <DefineConstants>BinaryDir=$(BinaryDir);ProductVersion=$(ProductVersion);RepositoryRoot=$(MSBuildThisFileDirectory)..\..\</DefineConstants>
+  </PropertyGroup>
+  <Target Name="ValidateInstallerInputs" BeforeTargets="CoreCompile">
+    <Error Condition="'$(InstallerPlatform)' != 'x64' and '$(InstallerPlatform)' != 'arm64'" Text="Set InstallerPlatform to x64 or arm64." />
+    <Error Condition="'$(ProductVersion)' == ''" Text="Set ProductVersion to the MSI version." />
+    <Error Condition="'$(BinaryDir)' == '' or !Exists('$(BinaryDir)\aos.exe')" Text="Set BinaryDir to the published Windows CLI directory." />
+  </Target>
+</Project>

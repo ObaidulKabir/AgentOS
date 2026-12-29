@@ -17,7 +17,7 @@
 
 This document defines the architecture of **AOL (Agent Operating Language)**, the provisional name of the language for writing Agent Applications (Charter §6). It covers what the language is for, how programs are structured, the type system, expressions, reactive rules, imperative extensions, the canonical specification model and the compiler pipeline.
 
-It is an **architecture** document, not the language reference. The full grammar, the standard library reference and the formal semantics come later, as separate specifications, once the decisions here are reviewed. All syntax shown is a **proposal** meant to make the decisions concrete; it is not frozen.
+It is an **architecture** document, not the language reference. For what the compiler accepts today, the [AOL language reference](../language/aol-reference.md) gives the full grammar, every keyword and every error code. The standard library reference and the formal semantics come later, as separate specifications, once the decisions here are reviewed. All syntax shown is a **proposal** meant to make the decisions concrete; it is not frozen.
 
 ### 0.2 Status markers
 
@@ -803,6 +803,8 @@ Deferred: traits, unions and pattern matching, maintenance/optimization/reactive
 ---
 
 ## Appendix A — Grammar Sketch (non-normative)
+
+This sketch is the design's intended grammar. The grammar the compiler accepts today is in the [AOL language reference](../language/aol-reference.md#grammar).
 
 ```ebnf
 module          = { docComment } "module" qualifiedName { import } { declaration } ;

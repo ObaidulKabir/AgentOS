@@ -1,0 +1,10 @@
+{
+  "about": "Accounts that never sign the CLA: the project owner, and the accounts of the project's coding agents. The owner edits this list through a pull request to master. The check matches by the GitHub account number (id), which stays the same when an account is renamed; the login is only for people reading the list. The project's coding agents commit under the owner's account today, so this list has no separate agent accounts yet. Add one here when an agent gets its own account.",
+  "accounts": [
+    {
+      "login": "ObaidulKabir",
+      "id": 94361454,
+      "why": "The project owner. The project's coding agents also commit under this account."
+    }
+  ]
+}

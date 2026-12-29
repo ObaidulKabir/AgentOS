@@ -76,6 +76,124 @@ for (const route of requiredRoutes) {
   if (!htmlRoutes.has(route)) fail(`Missing required page: ${route}`);
 }
 
+// Every page names these icons (AOS-REQ-WEBSITE-LOGO-AND-ICON AC-2), each a file of this site of the right kind and size.
+const iconRules = [
+  { rel: "icon", type: "image/svg+xml", what: "SVG browser-tab icon" },
+  { rel: "icon", type: "image/png", sizes: "32x32", what: "32 px PNG browser-tab icon" },
+  { rel: "apple-touch-icon", sizes: "180x180", what: "180 px home-screen icon" },
+];
+const iconFileProblems = new Map();
+
+function attributesOf(tag) {
+  return Object.fromEntries(Array.from(tag.matchAll(/\s([a-z][a-z-]*)="([^"]*)"/gi), ([, name, value]) => [name.toLowerCase(), value]));
+}
+
+function iconFileProblem(href, sizes) {
+  const key = `${href} ${sizes ?? ""}`;
+  if (iconFileProblems.has(key)) return iconFileProblems.get(key);
+  let problem = null;
+  if (/^([a-z][a-z0-9+.-]*:|\/\/)/i.test(href)) {
+    problem = `names an icon from another site: ${href}`;
+  } else if (!href.startsWith("/")) {
+    problem = `names an icon by a path that is not root-relative: ${href}`;
+  } else {
+    const file = resolveInternalTarget(href);
+    if (!file || !fs.existsSync(file) || !fs.statSync(file).isFile()) {
+      problem = `names an icon that is not in the built site: ${href}`;
+    } else if (href.endsWith(".svg")) {
+      if (!/^\s*<svg\b/.test(fs.readFileSync(file, "utf8"))) problem = `names an icon that is not an SVG drawing: ${href}`;
+    } else {
+      const bytes = fs.readFileSync(file);
+      const isPng = bytes.length >= 24 && bytes.toString("latin1", 1, 4) === "PNG";
+      const size = isPng ? `${bytes.readUInt32BE(16)}x${bytes.readUInt32BE(20)}` : null;
+      if (!isPng) problem = `names an icon that is not a PNG image: ${href}`;
+      else if (sizes && size !== sizes) problem = `names ${href} as ${sizes}, but it is ${size}`;
+    }
+  }
+  iconFileProblems.set(key, problem);
+  return problem;
+}
+
+function checkIcons(route, html) {
+  const tags = Array.from(html.matchAll(/<link\b[^>]*>/gi), ([tag]) => attributesOf(tag))
+    .filter((tag) => ["icon", "apple-touch-icon"].includes((tag.rel ?? "").toLowerCase()));
+  for (const rule of iconRules) {
+    const found = tags.some((tag) => tag.rel.toLowerCase() === rule.rel
+      && (!rule.type || tag.type === rule.type) && (!rule.sizes || tag.sizes === rule.sizes));
+    if (!found) fail(`${route}: names no ${rule.what}`);
+  }
+  for (const tag of tags) {
+    const problem = tag.href ? iconFileProblem(tag.href, tag.sizes) : "names an icon without an href";
+    if (problem) fail(`${route}: ${problem}`);
+  }
+}
+
+// The header starts with the logo (AC-1): the mark hidden from screen readers, in a link home labelled with the name.
+function checkLogo(route, html) {
+  const brand = html.match(/<a class="brand" href="\/" aria-label="([^"]*)">([\s\S]*?)<\/a>/);
+  const inHeader = brand && html.indexOf(brand[0]) > html.indexOf('<header class="site-header">')
+    && html.indexOf(brand[0]) < html.indexOf("</header>");
+  if (!inHeader || brand[1] !== escapeHtml(config.productName)
+    || !/<svg\b[^>]*class="brand-mark"[^>]*aria-hidden="true"/.test(brand[2])) {
+    fail(`${route}: the header must start with the logo: the mark, hidden from screen readers, in a link to / labelled '${config.productName}'`);
+  }
+}
+
+// Every page tells chat apps and social sites what to show for a link to it (AOS-REQ-LOGO-BEYOND-WEBSITE AC-4): its own
+// title, description and address, and a 1200 x 630 PNG picture that this site serves at its own address.
+const linkPreviewSize = { width: "1200", height: "630" };
+const previewImageProblems = new Map();
+
+function previewImageProblem(url) {
+  if (previewImageProblems.has(url)) return previewImageProblems.get(url);
+  let problem = null;
+  if (!url.startsWith(`${config.domain}/`)) {
+    problem = `names a link-preview picture that is not at the site's own address (${config.domain}): ${url}`;
+  } else {
+    const file = resolveInternalTarget(new URL(url).pathname);
+    const bytes = file && fs.existsSync(file) && fs.statSync(file).isFile() ? fs.readFileSync(file) : null;
+    const isPng = bytes && bytes.length >= 24 && bytes.toString("latin1", 1, 4) === "PNG";
+    const size = isPng ? `${bytes.readUInt32BE(16)}x${bytes.readUInt32BE(20)}` : null;
+    const wanted = `${linkPreviewSize.width}x${linkPreviewSize.height}`;
+    if (!bytes) problem = `names a link-preview picture that is not in the built site: ${url}`;
+    else if (!isPng) problem = `names a link-preview picture that is not a PNG image: ${url}`;
+    else if (size !== wanted) problem = `names a link-preview picture of ${size}; it must be ${wanted}: ${url}`;
+  }
+  previewImageProblems.set(url, problem);
+  return problem;
+}
+
+function checkLinkPreview(route, html, title, description) {
+  const tags = Array.from(html.matchAll(/<meta\b[^>]*>/gi), ([tag]) => attributesOf(tag));
+  const valueOf = (key) => {
+    const found = tags.filter((tag) => (tag.property ?? tag.name) === key);
+    if (found.length !== 1) fail(`${route}: ${found.length ? "names more than one" : "has no"} link-preview tag ${key}`);
+    return found.length === 1 ? found[0].content ?? "" : null;
+  };
+  const expected = {
+    "og:type": "website",
+    "og:site_name": escapeHtml(config.productName),
+    "og:title": title,
+    "og:description": description,
+    "og:url": escapeHtml(new URL(route, config.domain).toString()),
+    "og:image:type": "image/png",
+    "og:image:width": linkPreviewSize.width,
+    "og:image:height": linkPreviewSize.height,
+    "twitter:card": "summary_large_image",
+  };
+  for (const [key, want] of Object.entries(expected)) {
+    const value = valueOf(key);
+    if (value !== null && want !== undefined && value !== want) fail(`${route}: link-preview tag ${key} is '${value}'; it must be '${want}'`);
+  }
+  const alt = valueOf("og:image:alt");
+  if (alt !== null && !alt.trim()) fail(`${route}: link-preview tag og:image:alt must describe the picture`);
+  const image = valueOf("og:image");
+  if (image !== null) {
+    const problem = previewImageProblem(image.replace(/&amp;/g, "&"));
+    if (problem) fail(`${route}: ${problem}`);
+  }
+}
+
 const sitemapLocations = new Set(Array.from(sitemapContent.matchAll(/<loc>(.*?)<\/loc>/g), (match) => match[1]));
 for (const [route, htmlPath] of htmlRoutes) {
   const html = fs.readFileSync(htmlPath, "utf8");
@@ -102,6 +220,10 @@ for (const [route, htmlPath] of htmlRoutes) {
   if (/document\.cookie|Set-Cookie/i.test(html)) {
     fail(`${route}: references cookies.`);
   }
+
+  checkIcons(route, html);
+  checkLogo(route, html);
+  checkLinkPreview(route, html, titleMatch?.[1], descMatch?.[1]);
 
   // Only actual HTML attributes matter; Markdown code examples can contain links as text.
   const linkMatches = html.matchAll(/<[a-z][^>]*?\s(href|src)="([^"]+)"/gi);
@@ -141,4 +263,4 @@ if (errors.length > 0) {
   process.exit(1);
 }
 
-console.log(`Website verification PASSED: ${htmlRoutes.size} pages, metadata, sitemap, internal links, and zero scripts/cookies verified.`);
+console.log(`Website verification PASSED: ${htmlRoutes.size} pages, metadata, sitemap, internal links, logo and icons, link previews, and zero scripts/cookies verified.`);

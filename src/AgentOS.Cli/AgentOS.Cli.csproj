@@ -28,6 +28,12 @@
     <PackageTags>agentos;aol;ai-agents;cli</PackageTags>
   </PropertyGroup>
 
+  <!-- Windows builds of aos.exe carry the Agent4World icon (AOS-REQ-LOGO-BEYOND-WEBSITE), drawn by website/scripts/brand.mjs.
+       Builds for other systems and the .NET tool package, which name no Windows runtime, are unchanged. -->
+  <PropertyGroup Condition="$(RuntimeIdentifier.StartsWith('win-'))">
+    <ApplicationIcon>..\..\installer\windows\Agent4World.ico</ApplicationIcon>
+  </PropertyGroup>
+
   <ItemGroup>
     <None Include="..\..\README.md" Pack="true" PackagePath="\" />
     <None Include="..\..\LICENSE" Pack="true" PackagePath="\" />

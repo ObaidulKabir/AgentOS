@@ -7,6 +7,7 @@ Agent OS is a declarative, event-driven, objective-oriented operating environmen
 | Document | What it is |
 |---|---|
 | [AOL guide](language/aol-guide.md) | The language the compiler implements today, with examples you can check, test, and run |
+| [AOL language reference](language/aol-reference.md) | The exact syntax the compiler accepts: the grammar, every keyword, and every error code with its cause, fix and an example |
 | [Run Agent OS on one machine](operations/single-machine.md) | Install the server with Docker Compose, over HTTPS, and run the Market Brief demo with a token |
 | [Sales kit](sales-kit/README.md) | One-page brief, recorded Market Brief demo, security questionnaire answers, architecture overview, and release review checklist |
 | [Release dry run](operations/release-dry-run.md) | How to run the release workflow without publishing and verify all channels on clean runners |
@@ -42,4 +43,4 @@ The codebase scaffold from the [MVP Build Plan](delivery/mvp-build-plan.md) §5 
 
 ## Licence
 
-Agent OS is licensed under the [Apache License, Version 2.0](../LICENSE). You may use, change and distribute it, including commercially, under its terms. See [NOTICE](../NOTICE) for the copyright notice. The licence does not grant use of the Agent OS name or logo (Apache License 2.0, section 6). The choice is recorded in [ADR-0054](architecture/decisions/0054-how-agent-os-is-distributed.md).
+Agent OS is licensed under the [Apache License, Version 2.0](../LICENSE). You may use, change and distribute it, including commercially, under its terms. See [NOTICE](../NOTICE) for the copyright notice. The licence does not grant use of the Agent OS name or logo (Apache License 2.0, section 6). The choice is recorded in [ADR-0054](architecture/decisions/0054-how-agent-os-is-distributed.md). [ADR-0059](architecture/decisions/0059-open-core.md) keeps it open source, plans paid add-ons in a separate repository, and asks outside contributors to sign a contributor licence agreement ([CONTRIBUTING.md](../CONTRIBUTING.md) says how).

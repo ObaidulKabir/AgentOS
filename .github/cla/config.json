@@ -1,0 +1,18 @@
+{
+  "claVersion": "1.0-draft",
+  "acceptedVersions": ["1.0-draft"],
+  "draft": true,
+  "signingSentence": "I have read the Agent4World Individual Contributor Licence Agreement, version {version}, and I agree to it.",
+  "documents": {
+    "individual": "docs/legal/cla-individual.md",
+    "company": "docs/legal/cla-company.md",
+    "contributing": "CONTRIBUTING.md#contributor-licence-agreement"
+  },
+  "statusContext": "CLA",
+  "signatures": {
+    "branch": "cla-signatures",
+    "path": "signatures/cla.json"
+  },
+  "commentMarker": "<!-- agent4world-cla-check -->",
+  "botLogin": "github-actions[bot]"
+}

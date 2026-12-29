@@ -2,12 +2,42 @@ import fs from "node:fs";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { escapeHtml } from "./html.mjs";
-import { downloads, getStarted, loadRelease, renderDocs } from "./release.mjs";
+import { downloads, findOnNuGet, getStarted, loadRelease, renderDocs } from "./release.mjs";
 import { contactDetails, securityReporting } from "./contact.mjs";
+import { iconLinks, linkPreview, markSvg, siteFiles } from "./brand.mjs";
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const rootDir = path.resolve(__dirname, "..");
 const config = JSON.parse(fs.readFileSync(path.join(rootDir, "site.config.json"), "utf8"));
+
+// The header logo: the mark, hidden from screen readers, then the name; the link is announced once, by its label.
+const headerMark = markSvg("full", { attributes: 'class="brand-mark" width="36" height="36" aria-hidden="true" focusable="false"' }).trim()
+  .replace(/\n/g, "\n        ");
+// Set as in the logo: "agent", a bold blue "4", "world".
+const nameParts = config.productName.toLowerCase().match(/^(\D*)(\d+)(.*)$/);
+const brandName = nameParts
+  ? `${escapeHtml(nameParts[1])}<span class="brand-digit">${nameParts[2]}</span>${escapeHtml(nameParts[3])}`
+  : escapeHtml(config.productName);
+const headIcons = iconLinks().join("\n  ");
+const previewImage = new URL(linkPreview.route, config.domain).toString();
+
+// What chat apps and social sites show for a link to the page (AOS-REQ-LOGO-BEYOND-WEBSITE AC-4): its title, description
+// and address beside a picture of the mark, which this site serves. X (Twitter) reads the og: tags too.
+function linkPreviewTags(page, canonical) {
+  return [
+    `<meta property="og:type" content="website">`,
+    `<meta property="og:site_name" content="${escapeHtml(config.productName)}">`,
+    `<meta property="og:title" content="${escapeHtml(page.title)}">`,
+    `<meta property="og:description" content="${escapeHtml(page.description)}">`,
+    `<meta property="og:url" content="${escapeHtml(canonical)}">`,
+    `<meta property="og:image" content="${escapeHtml(previewImage)}">`,
+    `<meta property="og:image:type" content="image/png">`,
+    `<meta property="og:image:width" content="${linkPreview.width}">`,
+    `<meta property="og:image:height" content="${linkPreview.height}">`,
+    `<meta property="og:image:alt" content="${escapeHtml(linkPreview.alt)}">`,
+    `<meta name="twitter:card" content="summary_large_image">`,
+  ].join("\n  ");
+}
 
 const navItems = [
   { href: "/", label: "Home" },
@@ -245,12 +275,17 @@ function renderPage(page) {
   <title>${escapeHtml(page.title)}</title>
   <meta name="description" content="${escapeHtml(page.description)}">
   <link rel="canonical" href="${escapeHtml(canonical)}">
+  ${linkPreviewTags(page, canonical)}
+  ${headIcons}
   <link rel="stylesheet" href="/styles.css">
 </head>
 <body>
   <header class="site-header">
     <div class="container header-inner">
-      <a class="brand" href="/">${escapeHtml(config.productName)}</a>
+      <a class="brand" href="/" aria-label="${escapeHtml(config.productName)}">
+        ${headerMark}
+        <span class="brand-name">${brandName}</span>
+      </a>
       <nav class="site-nav" aria-label="Primary">
           ${navLinks}
       </nav>
@@ -275,6 +310,7 @@ export function buildSite({ release, distDir }) {
   fs.rmSync(distDir, { recursive: true, force: true });
   fs.mkdirSync(distDir, { recursive: true });
   fs.copyFileSync(path.join(rootDir, "src", "styles.css"), path.join(distDir, "styles.css"));
+  for (const [route, content] of Object.entries(siteFiles())) fs.writeFileSync(path.join(distDir, route.slice(1)), content);
 
   for (const page of pages) {
     const outDir = path.join(distDir, decodeURIComponent(page.route).slice(1));
@@ -300,13 +336,15 @@ ${sitemapEntries}
 }
 
 if (process.argv[1] && path.resolve(process.argv[1]) === fileURLToPath(import.meta.url)) {
-  buildSite({
-    distDir: path.join(rootDir, "dist"),
-    release: loadRelease({
-      tag: process.env.AOS_RELEASE_TAG,
-      metadata: process.env.AOS_RELEASE_METADATA,
-      repositoryUrl: config.repositoryUrl,
-      cwd: path.dirname(rootDir),
-    }),
+  const release = loadRelease({
+    tag: process.env.AOS_RELEASE_TAG,
+    metadata: process.env.AOS_RELEASE_METADATA,
+    repositoryUrl: config.repositoryUrl,
+    cwd: path.dirname(rootDir),
   });
+  if (release) {
+    release.onNuGet = await findOnNuGet(release.version);
+    console.log(`AgentOS.Cli ${release.version} ${release.onNuGet ? "is" : "is not"} on NuGet.`);
+  }
+  buildSite({ distDir: path.join(rootDir, "dist"), release });
 }
