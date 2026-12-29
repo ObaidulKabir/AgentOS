@@ -16,7 +16,7 @@ jobs:
   timing:
     runs-on: ubuntu-latest
     env:
-      SDK_IMAGE: mcr.microsoft.com/dotnet/sdk@sha256:fed59b875e4d0ec4fe9c44935e16ef8a88e78ef5f87eb6d7f50b3c26becd3289
+      SDK_IMAGE: mcr.microsoft.com/dotnet/sdk@sha256:20ea3ff66cb468380b277c332b64cf816a385e44179a11f43fbd9385de4b0f60
     steps:
       - uses: actions/checkout@v4
 
