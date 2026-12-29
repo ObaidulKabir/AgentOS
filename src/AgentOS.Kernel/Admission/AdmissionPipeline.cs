@@ -16,6 +16,8 @@ public sealed class AdmissionPipeline
     public const int MaxNameLength = 256;
     public const int MaxReasonLength = 1024;
     public const int MaxPayloadChars = 65_536;
+    /// <summary>Maximum size of an execution's starting input text, allowing long documents via --input-file.</summary>
+    public const int MaxExecutionInputChars = 1_000_000;
     /// <summary>The longest question an agent may ask, and the most choices it may offer, each at most <see cref="MaxChoiceChars"/> (ADR-0056).</summary>
     public const int MaxQuestionChars = 2_000;
     public const int MaxChoices = 10;
@@ -939,9 +941,9 @@ public sealed class AdmissionPipeline
         switch (command.Type)
         {
             case CommandTypes.StartExecution when command.Payload is StartExecutionPayload start:
-                if (start.Input is null || start.Input.Length > MaxPayloadChars)
+                if (start.Input is null || start.Input.Length > MaxExecutionInputChars)
                 {
-                    problem = new CheckProblem("input", $"Input is required and must not exceed {MaxPayloadChars} characters; it may be empty.");
+                    problem = new CheckProblem("input", $"Input is required and must not exceed {MaxExecutionInputChars} characters; it may be empty.");
                     return false;
                 }
 
