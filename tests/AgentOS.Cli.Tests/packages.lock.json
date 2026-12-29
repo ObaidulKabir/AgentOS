@@ -206,7 +206,8 @@
           "AgentOS.Kernel": "[1.0.0, )",
           "AgentOS.Language": "[1.0.0, )",
           "AgentOS.Persistence": "[1.0.0, )",
-          "AgentOS.Runtime.Services": "[1.0.0, )"
+          "AgentOS.Runtime.Services": "[1.0.0, )",
+          "ModelContextProtocol": "[2.4.1, )"
         }
       },
       "agentos.client": {

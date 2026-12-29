@@ -1,7 +1,7 @@
 <Project Sdk="Microsoft.NET.Sdk">
 
   <ItemGroup>
-    <PackageReference Include="ModelContextProtocol" Version="2.4.1" />
+    <PackageReference Include="ModelContextProtocol" />
     <EmbeddedResource Include="../../docs/language/aol-reference.md;../../docs/language/aol-guide.md"
                       LogicalName="AolDocs/%(Filename)%(Extension)" />
     <EmbeddedResource Include="../../samples/**/*.aol"
