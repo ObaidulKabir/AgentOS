@@ -1,0 +1,167 @@
+{
+  "version": 2,
+  "dependencies": {
+    "net10.0": {
+      "Microsoft.Bcl.Cryptography": {
+        "type": "Direct",
+        "requested": "[10.0.16, )",
+        "resolved": "10.0.16",
+        "contentHash": "RwBTKBhOWE9vu8iX9RQPoEooRSaBwGdQMK+fRRjzan21cmjstnitC5d31xmxzdtXnpxXSFVhw1GZFOIo7NTHkA=="
+      },
+      "Microsoft.IdentityModel.JsonWebTokens": {
+        "type": "Direct",
+        "requested": "[8.25.0, )",
+        "resolved": "8.25.0",
+        "contentHash": "++8ZR14h98rpr1RLQ2tInp5WQ3l5jYr8FKm2qsl9V4Mjmgsd0oqazo42gWZg280xaXdTkMGBfHNWND14fp/yjg==",
+        "dependencies": {
+          "Microsoft.IdentityModel.Tokens": "8.25.0"
+        }
+      },
+      "Microsoft.IdentityModel.Protocols.OpenIdConnect": {
+        "type": "Direct",
+        "requested": "[8.25.0, )",
+        "resolved": "8.25.0",
+        "contentHash": "ffPXk/tjOS4DdoDO2f5gaOT5JUgEGz5nEnjPcrh4kuadCAQy8/LSCkihIBPwPHH98Uu148SCBB5YnmFlfOdXrQ==",
+        "dependencies": {
+          "Microsoft.IdentityModel.Protocols": "8.25.0",
+          "System.IdentityModel.Tokens.Jwt": "8.25.0"
+        }
+      },
+      "Microsoft.Extensions.AI.Abstractions": {
+        "type": "Transitive",
+        "resolved": "10.11.0",
+        "contentHash": "h4DX/TdJU4fk1GGaf19n6Kujkj6VXbGeL4UEOsQ8+ZJC5fVApPauokCtvBP684BYbczUYZQNfo1mbmyHG4WVSg=="
+      },
+      "Microsoft.IdentityModel.Abstractions": {
+        "type": "Transitive",
+        "resolved": "8.25.0",
+        "contentHash": "Su5wiPvKLl+KdDKA1X7+Wz7LvFGA+h2c9xoJ1MmeHZ7VET81gn1eTSfgHDYz2FuAMJAAmd03/Nr+Xo//x9oWYw=="
+      },
+      "Microsoft.IdentityModel.Logging": {
+        "type": "Transitive",
+        "resolved": "8.25.0",
+        "contentHash": "0mvUTes3Ep4GJJV1lEd/IMn8Ymd55YHI4F6KtF9dOYEDVuj8csCoF2PioiiiX8Ng6PFcL9iH1hXBE1C9zVaLhA==",
+        "dependencies": {
+          "Microsoft.IdentityModel.Abstractions": "8.25.0"
+        }
+      },
+      "Microsoft.IdentityModel.Protocols": {
+        "type": "Transitive",
+        "resolved": "8.25.0",
+        "contentHash": "Wv3hn0tIXGr4iEIeWGuF1IimeYNt9dxuK+1Sx5T+EnlcxpR5hoti/yT26X3HdC0dREKgA1sfJiJiHyv/ir2fiQ==",
+        "dependencies": {
+          "Microsoft.IdentityModel.Tokens": "8.25.0"
+        }
+      },
+      "Microsoft.IdentityModel.Tokens": {
+        "type": "Transitive",
+        "resolved": "8.25.0",
+        "contentHash": "mW6KmgkJlnD6TpHeRzaevgHdpCMsHAqA3/u6E7f/LBMvuzwDzxfvVpp/M0UOZxcF0ozL/6ZuzeMvngqCi9Bdxg==",
+        "dependencies": {
+          "Microsoft.Bcl.Cryptography": "10.0.2",
+          "Microsoft.IdentityModel.Logging": "8.25.0"
+        }
+      },
+      "ModelContextProtocol.Core": {
+        "type": "Transitive",
+        "resolved": "2.4.1",
+        "contentHash": "wo7SzY5Ro6+YEPFpONnODZVz5rQQ/mKw0NziJr0iM6fvMpmbUAvlVBdK8DlXDeQS93YS3EmYCt4UueCxPSYzBg==",
+        "dependencies": {
+          "Microsoft.Extensions.AI.Abstractions": "10.11.0"
+        }
+      },
+      "System.IdentityModel.Tokens.Jwt": {
+        "type": "Transitive",
+        "resolved": "8.25.0",
+        "contentHash": "U+k7OUddECAW1A+6WK4qMMTMIc6oXPlEEgJwT4xFJ9xYzQF56UI/UgWIsBAzWLE8WoNdpyx/mDclkEMjUh9fJg==",
+        "dependencies": {
+          "Microsoft.IdentityModel.JsonWebTokens": "8.25.0",
+          "Microsoft.IdentityModel.Tokens": "8.25.0"
+        }
+      },
+      "agentos.abstractions": {
+        "type": "Project"
+      },
+      "agentos.agent": {
+        "type": "Project",
+        "dependencies": {
+          "AgentOS.Abstractions": "[1.0.0, )",
+          "AgentOS.Gateways": "[1.0.0, )",
+          "AgentOS.Kernel": "[1.0.0, )",
+          "AgentOS.Resources": "[1.0.0, )"
+        }
+      },
+      "agentos.compiler": {
+        "type": "Project",
+        "dependencies": {
+          "AgentOS.Language": "[1.0.0, )"
+        }
+      },
+      "agentos.eventfabric": {
+        "type": "Project",
+        "dependencies": {
+          "AgentOS.Abstractions": "[1.0.0, )",
+          "AgentOS.Kernel": "[1.0.0, )",
+          "AgentOS.Language": "[1.0.0, )"
+        }
+      },
+      "agentos.gateways": {
+        "type": "Project",
+        "dependencies": {
+          "ModelContextProtocol": "[2.4.1, )"
+        }
+      },
+      "agentos.kernel": {
+        "type": "Project",
+        "dependencies": {
+          "AgentOS.Abstractions": "[1.0.0, )"
+        }
+      },
+      "agentos.language": {
+        "type": "Project"
+      },
+      "agentos.persistence": {
+        "type": "Project",
+        "dependencies": {
+          "AgentOS.Kernel": "[1.0.0, )",
+          "Npgsql": "[9.0.4, )"
+        }
+      },
+      "agentos.resources": {
+        "type": "Project"
+      },
+      "agentos.runtime.services": {
+        "type": "Project",
+        "dependencies": {
+          "AgentOS.Agent": "[1.0.0, )",
+          "AgentOS.EventFabric": "[1.0.0, )",
+          "AgentOS.Gateways": "[1.0.0, )",
+          "AgentOS.Kernel": "[1.0.0, )",
+          "AgentOS.Language": "[1.0.0, )",
+          "AgentOS.Resources": "[1.0.0, )"
+        }
+      },
+      "ModelContextProtocol": {
+        "type": "CentralTransitive",
+        "requested": "[2.4.1, )",
+        "resolved": "2.4.1",
+        "contentHash": "12asNu6jYqePI7hYq6JaH4NkUhaX4PCYRPEzCTI7wb70NR85wTSlsVqyJVZ1meXgRyrliricRro9p4+QN9srMQ==",
+        "dependencies": {
+          "ModelContextProtocol.Core": "[2.4.1]"
+        }
+      },
+      "Npgsql": {
+        "type": "CentralTransitive",
+        "requested": "[9.0.4, )",
+        "resolved": "9.0.4",
+        "contentHash": "68BASXH0FAEuL/J4J0eRfYC8/3vzqQTmoW8zDzNf0JgaVxc7LZeEkS6jaG0ib3voFLxY5ZiCwJG+uQM+mzuu0Q=="
+      }
+    },
+    "net10.0/linux-arm64": {},
+    "net10.0/linux-x64": {},
+    "net10.0/osx-arm64": {},
+    "net10.0/osx-x64": {},
+    "net10.0/win-arm64": {},
+    "net10.0/win-x64": {}
+  }
+}

@@ -24,6 +24,29 @@ Thank you for helping. Agent4World is the public name of Agent OS. The code, pac
 5. **Leave out secrets and private data:** no keys, passwords, tokens or customer data in code, tests, commits or pull requests.
 6. **Sign the contributor licence agreement**, once, as described next.
 
+## Adding or upgrading a package
+
+Third-party NuGet packages follow [ADR-0061](docs/architecture/decisions/0061-dependency-policy.md). The owner approves each new one.
+
+1. **Set the version in `Directory.Packages.props`**, as one exact version. In the project file, name the package without a version.
+2. **Update the lock files** and commit every `packages.lock.json` that changed:
+
+   ```text
+   dotnet restore AgentOS.Core.slnf
+   ```
+
+   The two DevWeave projects need the private DevWeave repository beside this one. With it, also run `dotnet restore tests/AgentOS.DevWeave.Tests`. Without it, say so in the pull request, and a maintainer does it.
+3. **Check the licences**, including those of the packages it brings in. This needs Node.js 22:
+
+   ```text
+   node .github/dependencies/check.mjs
+   ```
+
+   If a licence isn't allowed, or the package doesn't name one, add an exception to `.github/dependencies/licences.json` and say why. The owner decides.
+4. **In the pull request, give the package's name, version, licence and reason.**
+
+**If restore reports a known vulnerability** (NU1901 to NU1904), move to a fixed version. If there is none, ask the owner. Don't silence the warning.
+
 ## Contributor licence agreement
 
 Every outside contributor signs a contributor licence agreement (CLA) **once, before their first pull request is merged**. [ADR-0059](docs/architecture/decisions/0059-open-core.md) §6 records this decision.
