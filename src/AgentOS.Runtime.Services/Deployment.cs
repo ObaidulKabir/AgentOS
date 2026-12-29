@@ -152,8 +152,6 @@ public sealed record Deployment(
             grants.Add(new Grant(tenant, agent, AdmissionActions.WorkSplit));
             grants.Add(new Grant(tenant, agent, AdmissionActions.Ask));
             grants.Add(new Grant(tenant, agent, AdmissionActions.CommandRun));
-            grants.Add(new Grant(tenant, agent, AdmissionActions.ReadInternal));
-            grants.Add(new Grant(tenant, agent, AdmissionActions.WriteInternal));
             var definition = compiled.Nodes.OfType<AgentDefinitionCsm>().FirstOrDefault(a => a.Name == name);
             foreach (var rule in definition?.EffectiveAutonomy ?? [])
             {
@@ -284,7 +282,7 @@ public sealed record Deployment(
             .Select(cmd => new DeclaredCommand(
                 cmd.Name,
                 cmd.WorkspaceName,
-                cmd.Arguments,
+                cmd.Arguments.Select(a => new DeclaredCommandArgument(a.Value, a.IsParameter)).ToArray(),
                 cmd.Parameters.Select(p => new DeclaredCommandParameter(p.Name, p.Type, p.Pattern)).ToArray(),
                 cmd.Hosts,
                 SandboxPlatformLimits.TryParseDuration(cmd.TimeoutSource, out var timeout) ? timeout : null,

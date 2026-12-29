@@ -46,9 +46,8 @@ public static class SandboxPlatformLimits
             _ => 0L,
         };
         if (scale == 0) return false;
-        var product = amount * scale;
-        if (product > long.MaxValue) return false;
-        bytes = (long)product;
+        // A size too large to hold is reported as past the maximum, not as unreadable.
+        bytes = amount > long.MaxValue / scale ? long.MaxValue : (long)(amount * scale);
         return bytes > 0;
     }
 
@@ -82,8 +81,8 @@ public static class SandboxPlatformLimits
             "d" or "day" or "days" => TimeSpan.TicksPerDay,
             _ => 0L,
         };
-        if (ticks == 0 || amount > long.MaxValue / ticks) return false;
-        duration = TimeSpan.FromTicks((long)(amount * ticks));
+        if (ticks == 0) return false;
+        duration = amount > long.MaxValue / ticks ? TimeSpan.MaxValue : TimeSpan.FromTicks((long)(amount * ticks));
         return duration > TimeSpan.Zero;
     }
 
@@ -159,7 +158,10 @@ public sealed class Checker
                 case AgentDecl a: CheckAgent(a); break;
                 case ContractDecl c: CheckContract(c); break;
                 case EvaluatorDecl e: CheckEvaluator(e); break;
-                case TraitDecl t: CheckAskRules($"trait '{t.Name}'", t.Autonomy); break;
+                case TraitDecl t:
+                    CheckAskRules($"trait '{t.Name}'", t.Autonomy);
+                    CheckSandboxRules($"trait '{t.Name}'", t.Autonomy);
+                    break;
                 case UnionDecl u: CheckUnion(u); break;
                 case TestDecl t: CheckTestDecl(t); break;
                 case WorkspaceDecl w: CheckWorkspace(w); break;
@@ -437,8 +439,12 @@ public sealed class Checker
         }
 
         CheckAskRules($"agent '{agent.Name}'", agent.Autonomy);
+        CheckSandboxRules($"agent '{agent.Name}'", agent.Autonomy);
         foreach (var profile in agent.Profiles)
+        {
             CheckAskRules($"profile '{profile.Name}' of agent '{agent.Name}'", profile.Autonomy);
+            CheckSandboxRules($"profile '{profile.Name}' of agent '{agent.Name}'", profile.Autonomy);
+        }
 
         var seenProfiles = new HashSet<string>();
         foreach (var profile in agent.Profiles)
@@ -602,7 +608,10 @@ public sealed class Checker
     private void CheckApplication(ApplicationDecl app)
     {
         foreach (var policy in app.Policies)
+        {
             CheckAskRules($"policy '{policy.Name}'", policy.Rules.Where(rule => rule.Verdict == AutonomyVerdict.RequireApproval).ToArray());
+            CheckSandboxRules($"policy '{policy.Name}'", policy.Rules);
+        }
 
         foreach (var r in app.Requires)
             if (r.Type is not null) Binder.Resolve(r.Type);
@@ -765,8 +774,46 @@ public sealed class Checker
 
     private static readonly HashSet<string> FreeShellPrograms = new(StringComparer.OrdinalIgnoreCase)
     {
-        "sh", "bash", "zsh", "dash", "fish", "cmd", "cmd.exe", "powershell", "pwsh",
+        "sh", "bash", "zsh", "dash", "ash", "ksh", "csh", "tcsh", "fish", "busybox", "cmd", "powershell", "pwsh",
     };
+
+    private static bool IsFreeShell(string program)
+    {
+        var fileName = program.Split(['/', '\\'])[^1];
+        foreach (var extension in (string[])[".exe", ".com", ".cmd", ".bat"])
+            if (fileName.EndsWith(extension, StringComparison.OrdinalIgnoreCase))
+                fileName = fileName[..^extension.Length];
+        return FreeShellPrograms.Contains(fileName);
+    }
+
+    /// <summary>
+    /// An exact DNS name of two or more labels: no wildcard, port or IP address (ADR-0058, decision 13). A last label that
+    /// starts with a letter rules out every written form of an IPv4 address, such as <c>0xa9.0xfe.0xa9.0xfe</c>.
+    /// </summary>
+    private static readonly Regex HostName = new(
+        @"\A(?=.{1,253}\z)(?:[A-Za-z0-9](?:[A-Za-z0-9-]{0,61}[A-Za-z0-9])?\.)+[A-Za-z](?:[A-Za-z0-9-]{0,61}[A-Za-z0-9])?\z", RegexOptions.CultureInvariant);
+
+    private static readonly Regex ImageDigest = new(@"\A[^\s@]+@sha256:[0-9a-f]{64}\z", RegexOptions.CultureInvariant);
+
+    /// <summary>
+    /// A <c>run</c>, <c>read</c> or <c>write</c> rule must name something declared here: a mistyped <c>deny</c> would
+    /// otherwise deny nothing, and nobody would be told (ADR-0058, decision 5).
+    /// </summary>
+    private void CheckSandboxRules(string owner, IReadOnlyList<AutonomyRule> rules)
+    {
+        foreach (var rule in rules)
+        {
+            var action = rule.Action;
+            if (rule.Verdict == AutonomyVerdict.RequireApproval && !TryReadApprovalRule(rule.Action, out action, out _, out _))
+                continue;
+            if (action.Split(' ', StringSplitOptions.RemoveEmptyEntries) is not [("run" or "read" or "write") and var verb, var name])
+                continue;
+
+            var declared = verb == "run" ? Binder.FindCommand(name) is not null : Binder.FindWorkspace(name) is not null;
+            if (!declared)
+                _diagnostics.ReportError("AOL3046", $"A '{verb}' rule of {owner} names {(verb == "run" ? "command" : "workspace")} '{name}', which is not declared in this module", rule.Span);
+        }
+    }
 
     private static readonly HashSet<string> AllowedCommandParameterTypes =
         ["Text", "Int", "Decimal", "Bool"];
@@ -788,6 +835,9 @@ public sealed class Checker
         {
             _diagnostics.ReportError("AOL3041", $"Workspace '{w.Name}' folder source needs a non-empty path", w.Source.Span);
         }
+
+        if (w.Image is not null && !ImageDigest.IsMatch(w.Image))
+            _diagnostics.ReportError("AOL3045", $"Workspace '{w.Name}' must pin its image by digest, written 'name@sha256:' and 64 lowercase hex characters", w.Span);
 
         if (w.Limits is { } lim)
         {
@@ -833,7 +883,8 @@ public sealed class Checker
             }
             else
             {
-                try { _ = new Regex(p.Pattern, RegexOptions.None, TimeSpan.FromMilliseconds(100)); }
+                // Admission matches the whole value, so the pattern must also be valid inside that wrapper.
+                try { _ = new Regex(p.Pattern); _ = new Regex($@"\A(?:{p.Pattern})\z"); }
                 catch (ArgumentException ex)
                 {
                     _diagnostics.ReportError("AOL3038", $"Parameter '{p.Name}' of command '{c.Name}' has an invalid pattern regex: {ex.Message}", p.Span);
@@ -861,8 +912,7 @@ public sealed class Checker
             }
             else
             {
-                var fileName = programLit.Value.Split(['/', '\\'])[^1];
-                if (FreeShellPrograms.Contains(fileName))
+                if (IsFreeShell(programLit.Value))
                     _diagnostics.ReportWarning("AOL3043", $"Command '{c.Name}' declares a free shell '{programLit.Value}'; prefer a fixed program with typed parameters", programLit.Span);
             }
 
@@ -890,11 +940,9 @@ public sealed class Checker
             {
                 foreach (var elem in hostList.Elements)
                 {
-                    if (elem is not StringLiteralExpr hostLit || string.IsNullOrWhiteSpace(hostLit.Value)
-                        || hostLit.Value.Contains("://", StringComparison.Ordinal) || hostLit.Value.Contains('/')
-                        || hostLit.Value.Any(char.IsWhiteSpace))
+                    if (elem is not StringLiteralExpr hostLit || !HostName.IsMatch(hostLit.Value))
                     {
-                        _diagnostics.ReportError("AOL3044", $"Command '{c.Name}': each entry in 'hosts' must be a bare hostname string literal", elem.Span);
+                        _diagnostics.ReportError("AOL3044", $"Command '{c.Name}': each entry in 'hosts' must be an exact host name such as \"api.nuget.org\", without a wildcard, a port or an IP address", elem.Span);
                     }
                 }
             }

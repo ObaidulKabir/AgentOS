@@ -39,6 +39,8 @@ public static class AutonomyActions
 {
     public const string CapabilityInvoke = "capability.invoke";
 
+    private const string NoFileTools = "agents have no workspace file tools yet, so no admitted command reads or writes a workspace";
+
     private static readonly Dictionary<string, (string Key, VerbEnforcement Enforcement)> Table = new(StringComparer.Ordinal)
     {
         ["start"] = (AdmissionActions.StartExecution, VerbEnforcement.Admission),
@@ -56,8 +58,8 @@ public static class AutonomyActions
         ["allocate"] = ("resource.allocate", VerbEnforcement.Admission),
         ["ask"] = (AdmissionActions.Ask, VerbEnforcement.Admission),
         ["run"] = (AdmissionActions.CommandRun, VerbEnforcement.Admission),
-        ["read"] = (AdmissionActions.ReadInternal, VerbEnforcement.Admission),
-        ["write"] = (AdmissionActions.WriteInternal, VerbEnforcement.Admission),
+        ["read"] = (AdmissionActions.ReadInternal, VerbEnforcement.NotYet),
+        ["write"] = (AdmissionActions.WriteInternal, VerbEnforcement.NotYet),
     };
 
     /// <summary>
@@ -120,14 +122,14 @@ public static class AutonomyActions
         if (verb == "read" && words.Length > 1)
         {
             return words.Length == 2
-                ? new AutonomyAction(verb, AdmissionActions.ReadWorkspace(words[1]), VerbEnforcement.Admission)
+                ? new AutonomyAction(verb, AdmissionActions.ReadWorkspace(words[1]), VerbEnforcement.NotYet, NoFileTools)
                 : new AutonomyAction(verb, AdmissionActions.ReadInternal, VerbEnforcement.NotYet, "a read rule reads 'read <Workspace>'");
         }
 
         if (verb == "write" && words.Length > 1)
         {
             return words.Length == 2
-                ? new AutonomyAction(verb, AdmissionActions.WriteWorkspace(words[1]), VerbEnforcement.Admission)
+                ? new AutonomyAction(verb, AdmissionActions.WriteWorkspace(words[1]), VerbEnforcement.NotYet, NoFileTools)
                 : new AutonomyAction(verb, AdmissionActions.WriteInternal, VerbEnforcement.NotYet, "a write rule reads 'write <Workspace>'");
         }
 

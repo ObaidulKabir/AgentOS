@@ -17,7 +17,7 @@ public class CommandRunAdmissionTests
     private static readonly Principal Caller = new(new PrincipalId("alice"), CommandOrigin.Human);
     private static readonly Principal Coder = new(new PrincipalId("Coder"), CommandOrigin.Agent);
 
-    private static string SampleApp(string coderAutonomy) => $$"""
+    private static string SampleApp(string coderAutonomy, string pattern = "^[A-Za-z0-9_.=&|~]{1,100}$", string policy = "") => $$"""
         module sandbox_admit
 
         capability Work(prompt: Text) -> Text { effects none }
@@ -29,7 +29,7 @@ public class CommandRunAdmissionTests
 
         command Test in Repo {
           run ["dotnet", "test", "--no-restore", "--filter", filter]
-          parameter filter: Text matching "^[A-Za-z0-9_.=&|~]{1,100}$"
+          parameter filter: Text matching "{{pattern}}"
           timeout 5 minutes
           limits { cpu 2, memory 2 GB, output 64 KB }
         }
@@ -50,6 +50,7 @@ public class CommandRunAdmissionTests
         application CodingApp {
           input prompt: Text
           requires role reviewer
+          {{policy}}
           objective Main achievement {
             work code = Work(prompt) by Coder
           }
@@ -57,9 +58,9 @@ public class CommandRunAdmissionTests
         """;
 
     private static async Task<(AdmissionPipeline Pipeline, InMemoryExecutionStore Store, ExecutionId ExecutionId, long Revision)> StartOpenStepAsync(
-        string coderAutonomy, AccessRegistry? access = null)
+        string coderAutonomy, AccessRegistry? access = null, string? pattern = null, string policy = "")
     {
-        var compiled = Deployment.Compile(SampleApp(coderAutonomy), Tenant, Host, [Caller.Id]);
+        var compiled = Deployment.Compile(pattern is null ? SampleApp(coderAutonomy, policy: policy) : SampleApp(coderAutonomy, pattern, policy), Tenant, Host, [Caller.Id]);
         Assert.Null(compiled.Error);
         var catalog = access is null ? compiled.Deployment!.Catalog : compiled.Deployment!.Catalog.WithAccess(access);
         var store = new InMemoryExecutionStore();
@@ -102,11 +103,11 @@ public class CommandRunAdmissionTests
 
         var read = AutonomyActions.Resolve("read Repo");
         Assert.Equal(AdmissionActions.ReadWorkspace("Repo"), read.Key);
-        Assert.Equal(VerbEnforcement.Admission, read.Enforcement);
+        Assert.Equal(VerbEnforcement.NotYet, read.Enforcement);
 
         var write = AutonomyActions.Resolve("write Repo");
         Assert.Equal(AdmissionActions.WriteWorkspace("Repo"), write.Key);
-        Assert.Equal(VerbEnforcement.Admission, write.Enforcement);
+        Assert.Equal(VerbEnforcement.NotYet, write.Enforcement);
     }
 
     [Fact]
@@ -211,5 +212,78 @@ public class CommandRunAdmissionTests
         Assert.NotNull(parked.State?.Approvals);
         var approval = Assert.Single(parked.State!.Approvals!);
         Assert.Equal("reviewer", approval.Role);
+    }
+
+    private static RunCommandPayload RunTest(string filter) => new("code", "Test", new Dictionary<string, string> { ["filter"] = filter });
+
+    [Theory]
+    [InlineData("[a-z]+", "ok; rm -rf /")]
+    [InlineData("^[a-z]+$", "ok\n")]
+    [InlineData("^ok|no$", "ok; rm -rf /")]
+    public async Task APatternMustMatchTheWholeValue(string pattern, string value)
+    {
+        var (pipeline, _, execId, rev) = await StartOpenStepAsync("allow run Test", pattern: pattern);
+        var refused = await pipeline.SubmitAsync(Envelope(execId, "partial", CommandTypes.RunCommand, rev, Coder, RunTest(value)));
+        Assert.False(refused.Accepted);
+        Assert.Equal("command-parameter-pattern", refused.Rule);
+
+        var whole = await pipeline.SubmitAsync(Envelope(execId, "whole", CommandTypes.RunCommand, refused.State!.Revision, Coder, RunTest("ok")));
+        Assert.True(whole.Accepted);
+    }
+
+    [Theory]
+    [InlineData(CommandOrigin.System)]
+    [InlineData(CommandOrigin.Human)]
+    public async Task ACommandIsCheckedWhateverItsOrigin(CommandOrigin origin)
+    {
+        var (pipeline, _, execId, rev) = await StartOpenStepAsync("allow run Test");
+        var sender = new Principal(Coder.Id, origin);
+
+        var undeclared = await pipeline.SubmitAsync(Envelope(execId, "undeclared", CommandTypes.RunCommand, rev, sender, new RunCommandPayload("code", "rm_rf")));
+        Assert.Equal("command-undeclared", undeclared.Rule);
+        var unallowed = await pipeline.SubmitAsync(Envelope(execId, "unallowed", CommandTypes.RunCommand, undeclared.State!.Revision, sender, new RunCommandPayload("code", "Build")));
+        Assert.Equal("default-deny", unallowed.Rule);
+        var badValue = await pipeline.SubmitAsync(Envelope(execId, "bad", CommandTypes.RunCommand, unallowed.State!.Revision, sender, RunTest("x; rm -rf /")));
+        Assert.Equal("command-parameter-pattern", badValue.Rule);
+        Assert.DoesNotContain(await pipeline.ExecutionEventsAsync(execId), e => e.Type == EventTypes.CommandRunRequested);
+    }
+
+    [Fact]
+    public async Task NobodyIsAskedToApproveACommandWithABadParameter()
+    {
+        var (pipeline, _, execId, rev) = await StartOpenStepAsync("require approval for run Test by role reviewer");
+        var refused = await pipeline.SubmitAsync(Envelope(execId, "bad", CommandTypes.RunCommand, rev, Coder, RunTest("x; rm -rf /")));
+        Assert.Equal("command-parameter-pattern", refused.Rule);
+        Assert.Empty(refused.State!.Approvals ?? []);
+    }
+
+    [Theory]
+    [InlineData("require approval run by role reviewer within 30m", "", 30)]
+    [InlineData("require approval run by role reviewer within 30m\n require approval run Build by role reviewer within 2h", "", 30)]
+    [InlineData("allow run Build", "policy Safe { require approval run by role reviewer within 30m }", 30)]
+    [InlineData("allow run Build", "policy Safe { require approval run Build by role reviewer within 45m }", 45)]
+    public async Task AnApprovalKeepsTheRoleAndDeadlineOfItsRule(string autonomy, string policy, int minutes)
+    {
+        var (pipeline, _, execId, rev) = await StartOpenStepAsync(autonomy, policy: policy);
+        var before = DateTimeOffset.UtcNow;
+        var parked = await pipeline.SubmitAsync(Envelope(execId, "park", CommandTypes.RunCommand, rev, Coder, new RunCommandPayload("code", "Build")));
+        var approval = Assert.Single(parked.State!.Approvals!);
+        Assert.Equal("reviewer", approval.Role);
+        Assert.InRange(approval.Deadline!.Value, before.AddMinutes(minutes).AddSeconds(-1), DateTimeOffset.UtcNow.AddMinutes(minutes).AddSeconds(1));
+    }
+
+    [Fact]
+    public void AReadOrWriteRuleSaysThatItIsNotEnforcedYet()
+    {
+        var compiled = Deployment.Compile(SampleApp("allow run Test\n deny write Repo"), Tenant, Host, [Caller.Id]);
+        Assert.Contains(compiled.Deployment!.Warnings, w => w.Contains("'deny write Repo'", StringComparison.Ordinal) && w.Contains("not enforced yet", StringComparison.Ordinal));
+    }
+
+    [Fact]
+    public void ATraitThatDeniesMessagesIsNotWidenedByOneRecipient()
+    {
+        var compiled = Deployment.Compile("trait Quiet { autonomy { deny message } }".Insert(0, SampleApp("allow run Test\n allow message Helper")
+            .Replace("agent Coder {", "agent Coder with Quiet {", StringComparison.Ordinal) + "\n"), Tenant, Host, [Caller.Id]);
+        Assert.True(compiled.Deployment is null || compiled.Deployment.Catalog.AutonomyFor(Coder.Id, AdmissionActions.MessageTo("Helper")) != AutonomyDecision.Allow);
     }
 }

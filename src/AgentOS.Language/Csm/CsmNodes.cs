@@ -106,9 +106,12 @@ public sealed record WorkspaceCsm(
 /// <summary>One parameter of a declared command: its name, type and matching regex pattern (ADR-0058, decision 4).</summary>
 public sealed record CsmCommandParameter(string Name, string Type, string Pattern);
 
+/// <summary>One item of a command's <c>run</c> list: fixed text, or, when <see cref="IsParameter"/>, the name of the parameter whose value goes there.</summary>
+public sealed record CsmCommandArgument(string Value, bool IsParameter);
+
 /// <summary>A declared command bound to a workspace (ADR-0058, decision 4).</summary>
 public sealed record CommandCsm(
-    string Id, string Name, string WorkspaceName, IReadOnlyList<string> Arguments,
+    string Id, string Name, string WorkspaceName, IReadOnlyList<CsmCommandArgument> Arguments,
     IReadOnlyList<CsmCommandParameter> Parameters, IReadOnlyList<string> Hosts,
     string? TimeoutSource, string? CpuLimitSource, string? MemoryLimitSource, string? OutputLimitSource)
     : CsmNode(Id, "command", Name);

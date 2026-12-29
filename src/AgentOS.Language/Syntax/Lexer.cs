@@ -261,14 +261,27 @@ public sealed class Lexer
         if (!isDecimal && MagnitudeSuffixes.TryGetValue(Current, out var multiplier) && !char.IsLetterOrDigit(Peek()))
         {
             Advance();
-            var scaled = long.Parse(numText, CultureInfo.InvariantCulture) * multiplier;
+            if (!long.TryParse(numText, NumberStyles.None, CultureInfo.InvariantCulture, out var amount) || amount > long.MaxValue / multiplier)
+                return NumberTooLarge(start, SyntaxKind.IntLiteral, long.MaxValue);
+            var scaled = amount * multiplier;
             return new Token(SyntaxKind.IntLiteral, _text[start.._pos], SpanFrom(start), scaled);
         }
 
         if (isDecimal)
-            return new Token(SyntaxKind.DecimalLiteral, numText, SpanFrom(start), decimal.Parse(numText, CultureInfo.InvariantCulture));
+            return decimal.TryParse(numText, NumberStyles.AllowDecimalPoint, CultureInfo.InvariantCulture, out var number)
+                ? new Token(SyntaxKind.DecimalLiteral, numText, SpanFrom(start), number)
+                : NumberTooLarge(start, SyntaxKind.DecimalLiteral, decimal.MaxValue);
 
-        return new Token(SyntaxKind.IntLiteral, numText, SpanFrom(start), long.Parse(numText, CultureInfo.InvariantCulture));
+        return long.TryParse(numText, NumberStyles.None, CultureInfo.InvariantCulture, out var whole)
+            ? new Token(SyntaxKind.IntLiteral, numText, SpanFrom(start), whole)
+            : NumberTooLarge(start, SyntaxKind.IntLiteral, long.MaxValue);
+    }
+
+    private Token NumberTooLarge(int start, SyntaxKind kind, object largest)
+    {
+        var text = _text[start.._pos];
+        _diagnostics.ReportError("AOL1004", $"The number '{text}' is too large", SpanFrom(start));
+        return new Token(kind, text, SpanFrom(start), largest);
     }
 
     private Token LexIdentifierOrKeyword(int start)

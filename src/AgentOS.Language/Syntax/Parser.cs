@@ -27,7 +27,7 @@ public sealed class Parser
     private int _pos;
 
     private static readonly HashSet<string> UnitWords =
-        ["USD", "EUR", "GBP", "tokens", "min", "minute", "minutes", "sec", "second", "seconds", "s", "m", "h", "d", "hour", "hours", "day", "days", "ms", "B", "KB", "MB", "GB", "KiB", "MiB", "GiB", "cores"];
+        ["USD", "EUR", "GBP", "tokens", "min", "minute", "minutes", "sec", "second", "seconds", "hour", "hours", "day", "days", "ms", "B", "KB", "MB", "GB", "KiB", "MiB", "GiB", "cores"];
 
     public Parser(List<Token> tokens, DiagnosticBag diagnostics)
     {

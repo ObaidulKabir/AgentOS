@@ -187,7 +187,7 @@ public sealed class Lowering
     private CommandCsm LowerCommand(string module, CommandDecl c)
     {
         var args = c.Run is ListExpr list
-            ? list.Elements.Select(e => e is StringLiteralExpr s ? s.Value : Slice(e)).ToList()
+            ? list.Elements.Select(e => e is StringLiteralExpr s ? new CsmCommandArgument(s.Value, false) : new CsmCommandArgument(Slice(e), true)).ToList()
             : [];
         var parameters = c.Parameters
             .Select(p => new CsmCommandParameter(p.Name, p.Type?.Name ?? "", p.Pattern ?? ""))

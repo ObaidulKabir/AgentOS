@@ -28,7 +28,7 @@ public class SandboxDeclarationTests
 
             workspace Repo {
               source git "https://github.com/acme/shop" at commit "0123456789abcdef0123456789abcdef01234567"
-              image "mcr.microsoft.com/dotnet/sdk@sha256:abcdef0123456789"
+              image "mcr.microsoft.com/dotnet/sdk@sha256:0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef"
               limits { memory 4 GB, disk 10 GB, files 50000 }
             }
 
@@ -72,7 +72,9 @@ public class SandboxDeclarationTests
         var cmd = Assert.Single(lowered.Nodes.OfType<CommandCsm>());
         Assert.Equal("Test", cmd.Name);
         Assert.Equal("Repo", cmd.WorkspaceName);
-        Assert.Equal(["dotnet", "test", "--no-restore", "--filter", "filter"], cmd.Arguments);
+        Assert.Equal(
+            [new("dotnet", false), new("test", false), new("--no-restore", false), new("--filter", false), new CsmCommandArgument("filter", true)],
+            cmd.Arguments);
         Assert.Equal(["api.nuget.org"], cmd.Hosts);
         var param = Assert.Single(cmd.Parameters);
         Assert.Equal("filter", param.Name);
@@ -232,5 +234,119 @@ public class SandboxDeclarationTests
         var warning = Assert.Single(diagnostics.Diagnostics, d => d.Code == "AOL3043");
         Assert.Equal(DiagnosticSeverity.Warning, warning.Severity);
         Assert.Contains("free shell", warning.Message);
+    }
+
+    private static string WithCommand(string run, string rest = "") => $$"""
+        module m
+        workspace Repo { source folder "./r" }
+        command Test in Repo {
+          run {{run}}
+          parameter filter: Text matching "^[a-z]+$"
+          {{rest}}
+        }
+        """;
+
+    [Fact]
+    public void AParameterAndFixedTextOfTheSameNameCompileDifferently()
+    {
+        CommandCsm Compiled(string run)
+        {
+            var (module, checker, diagnostics) = Check(WithCommand(run));
+            Assert.Empty(diagnostics.Diagnostics);
+            return Assert.Single(Lowering.Lower(module, checker.Binder).Nodes.OfType<CommandCsm>());
+        }
+
+        Assert.Equal(new CsmCommandArgument("filter", true), Compiled("""["dotnet", filter]""").Arguments[1]);
+        Assert.Equal(new CsmCommandArgument("filter", false), Compiled("""["dotnet", "filter"]""").Arguments[1]);
+    }
+
+    [Theory]
+    [InlineData("ubuntu:latest")]
+    [InlineData("ubuntu@sha256:0123456789abcdef")]
+    [InlineData("")]
+    public void AnImageThatIsNotPinnedByDigestIsRefused(string image)
+    {
+        var (_, _, diagnostics) = Check($$"""
+            module m
+            workspace Repo { source folder "./r"
+              image "{{image}}" }
+            """);
+        Assert.Equal("AOL3045", Assert.Single(diagnostics.Diagnostics).Code);
+    }
+
+    [Theory]
+    [InlineData("deny run Tset")]
+    [InlineData("allow run Repo")]
+    [InlineData("require approval for run Tset by role reviewer within 30m")]
+    [InlineData("deny write Rebo")]
+    [InlineData("allow read Test")]
+    public void ARuleThatNamesNothingDeclaredIsRefusedWhereverItIsWritten(string rule)
+    {
+        foreach (var owner in new[]
+        {
+            $"agent Coder {{ autonomy {{ {rule} }} }}",
+            $"agent Coder {{ profile fast {{ autonomy {{ {rule} }} }} }}",
+            $"trait Careful {{ autonomy {{ {rule} }} }}",
+            $"application App {{ policy Safe {{ {rule} }} }}",
+        })
+        {
+            var (_, _, diagnostics) = Check(WithCommand("""["dotnet", filter]""") + "\n" + owner);
+            Assert.Equal("AOL3046", Assert.Single(diagnostics.Diagnostics).Code);
+        }
+    }
+
+    [Theory]
+    [InlineData("*")]
+    [InlineData("*.nuget.org")]
+    [InlineData("169.254.169.254")]
+    [InlineData("0xa9.0xfe.0xa9.0xfe")]
+    [InlineData("2852039166")]
+    [InlineData("[::1]")]
+    [InlineData("localhost")]
+    [InlineData("api.nuget.org:443")]
+    [InlineData("https://api.nuget.org")]
+    [InlineData("api.nuget.org/v3")]
+    [InlineData("api..org")]
+    public void AHostThatIsNotAnExactNameIsRefused(string host)
+    {
+        var (_, _, diagnostics) = Check(WithCommand("""["dotnet", filter]""", $"hosts [\"{host}\"]"));
+        Assert.Equal("AOL3044", Assert.Single(diagnostics.Diagnostics).Code);
+    }
+
+    [Theory]
+    [InlineData("api.nuget.org")]
+    [InlineData("mirror-1.corp.internal")]
+    [InlineData("xn--bcher-kva.example")]
+    public void AnExactHostNameIsAccepted(string host)
+    {
+        var (_, _, diagnostics) = Check(WithCommand("""["dotnet", filter]""", $"hosts [\"{host}\"]"));
+        Assert.Empty(diagnostics.Diagnostics);
+    }
+
+    [Theory]
+    [InlineData("9000000000000000000 GB", "AOL3040")]
+    [InlineData("79228162514264337593543950335 GB", "AOL1004")]
+    [InlineData("9999999999999b", "AOL1004")]
+    [InlineData("99999999999999999999999999999999.5 GB", "AOL1004")]
+    public void AHugeLimitIsAnErrorAndNotACrash(string size, string code)
+    {
+        var (_, _, diagnostics) = Check($$"""
+            module m
+            workspace Repo { source folder "./r"
+              limits { disk {{size}} } }
+            """);
+        Assert.Equal(code, diagnostics.Diagnostics[0].Code);
+        Assert.True(diagnostics.HasErrors);
+    }
+
+    [Theory]
+    [InlineData("bash.exe")]
+    [InlineData("C:/Windows/System32/PowerShell.EXE")]
+    [InlineData("/bin/sh")]
+    [InlineData("busybox")]
+    public void AShellIsWarnedAboutUnderAnyFileName(string program)
+    {
+        var (_, _, diagnostics) = Check(WithCommand($"[\"{program}\", \"-c\", filter]"));
+        Assert.Equal("AOL3043", Assert.Single(diagnostics.Diagnostics).Code);
     }
 }

@@ -287,11 +287,14 @@ public sealed record DeclaredExternalAgent(string Name, string Skill, decimal Pr
 /// <summary>One parameter of a declared command: its name, scalar type and regex pattern (ADR-0058, decision 4).</summary>
 public sealed record DeclaredCommandParameter(string Name, string Type, string Pattern);
 
+/// <summary>One item of a declared command's argument list: fixed text, or, when <see cref="IsParameter"/>, the name of the parameter whose value goes there.</summary>
+public sealed record DeclaredCommandArgument(string Value, bool IsParameter);
+
 /// <summary>A command declared by the application for isolated execution (ADR-0058, decisions 4 and 5).</summary>
 public sealed record DeclaredCommand(
     string Name,
     string Workspace,
-    IReadOnlyList<string> Arguments,
+    IReadOnlyList<DeclaredCommandArgument> Arguments,
     IReadOnlyList<DeclaredCommandParameter> Parameters,
     IReadOnlyList<string>? Hosts = null,
     TimeSpan? Timeout = null,
@@ -544,6 +547,30 @@ public sealed class AdmissionCatalog
     public TimeSpan PolicyApprovalTimeoutFor(string actionKey, string? role) =>
         _policies.Where(rule => rule.ActionKey == actionKey && rule.Verdict == AutonomyVerdict.RequireApproval && rule.Role == role)
             .Select(rule => rule.ApprovalTimeout ?? ApprovalTimeout).DefaultIfEmpty(ApprovalTimeout).Min();
+
+    /// <summary>
+    /// Who approves a declared command, and by when. Rules for that command and for every command both count: the
+    /// command's own rule names the role first, and the shortest deadline of the rules that role answers wins (ADR-0056, ADR-0058).
+    /// </summary>
+    public (string? Role, TimeSpan Timeout) AutonomyApprovalForCommand(PrincipalId agent, string commandName) =>
+        ApprovalForCommand(commandName, _autonomy.Where(rule => rule.Agent == agent && rule.Verdict == AutonomyVerdict.RequireApproval)
+            .Select(rule => (rule.ActionKey, rule.Role, rule.ApprovalTimeout)));
+
+    /// <summary>The same for the application's policy rules.</summary>
+    public (string? Role, TimeSpan Timeout) PolicyApprovalForCommand(string commandName) =>
+        ApprovalForCommand(commandName, _policies.Where(rule => rule.Verdict == AutonomyVerdict.RequireApproval)
+            .Select(rule => (rule.ActionKey, rule.Role, rule.ApprovalTimeout)));
+
+    private (string? Role, TimeSpan Timeout) ApprovalForCommand(string commandName, IEnumerable<(string ActionKey, string? Role, TimeSpan? Timeout)> rules)
+    {
+        var specific = AdmissionActions.RunCommand(commandName);
+        var matching = rules.Where(rule => rule.ActionKey == specific || rule.ActionKey == AdmissionActions.CommandRun)
+            .OrderBy(rule => rule.ActionKey == specific ? 0 : 1).ToArray();
+        var role = matching.Select(rule => rule.Role).FirstOrDefault(name => !string.IsNullOrWhiteSpace(name));
+        var timeout = matching.Where(rule => string.IsNullOrWhiteSpace(rule.Role) || rule.Role == role)
+            .Select(rule => rule.Timeout ?? ApprovalTimeout).DefaultIfEmpty(ApprovalTimeout).Min();
+        return (role, timeout);
+    }
 
     /// <summary>
     /// One new model call needs a free reservation. The smallest hard cap wins.

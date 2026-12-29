@@ -17,7 +17,7 @@ public class CsmReaderTests
         capability A(x: Text) -> Text { effects none }
         workspace Repo {
           source git "https://github.com/acme/shop" at commit "0123456789abcdef0123456789abcdef01234567"
-          image "mcr.microsoft.com/dotnet/sdk@sha256:0123456789abcdef"
+          image "mcr.microsoft.com/dotnet/sdk@sha256:0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef"
           limits { memory 4 GB, disk 10 GB, files 10000 }
         }
         command Test in Repo {

@@ -153,7 +153,8 @@ public sealed class AdmissionPipeline
 
         trace.Add(new StageTrace(AdmissionStage.StateValidity, "state-allows", StageOutcome.Passed));
 
-        if (command.Issuer.Origin == CommandOrigin.Agent)
+        // A declared command is checked whoever sends it: it always runs as the agent of its open step (ADR-0058, decision 5).
+        if (command.Issuer.Origin == CommandOrigin.Agent || command.Payload is RunCommandPayload)
         {
             // Declared command checks run at the autonomy stage before anything runs (ADR-0058, decision 5).
             if (command.Payload is RunCommandPayload runCmd)
@@ -166,27 +167,7 @@ public sealed class AdmissionPipeline
                 }
 
                 var runDecision = _catalog.AutonomyForCommand(command.Issuer.Id, runCmd.CommandName);
-                if (runDecision == AutonomyDecision.RequireApproval)
-                {
-                    var specificKey = AdmissionActions.RunCommand(runCmd.CommandName);
-                    var role = _catalog.AutonomyApprovalRoleFor(command.Issuer.Id, specificKey)
-                        ?? _catalog.AutonomyApprovalRoleFor(command.Issuer.Id, AdmissionActions.CommandRun);
-                    if (IsApprovalSatisfied(visible, satisfiedApproval, AdmissionStage.Autonomy, role ?? "approver", command))
-                    {
-                        trace.Add(new StageTrace(AdmissionStage.Autonomy, "approval-satisfied", StageOutcome.Passed));
-                    }
-                    else if (visible is not null)
-                    {
-                        var timeout = _catalog.AutonomyApprovalTimeoutFor(command.Issuer.Id, specificKey, role);
-                        return await ParkForApprovalAsync(epoch, command, visible, AdmissionStage.Autonomy, "require-approval", role ?? "approver", timeout, trace, cancellationToken).ConfigureAwait(false);
-                    }
-                    else
-                    {
-                        return await RejectAsync(epoch, command, AdmissionStage.Autonomy, "require-approval", "autonomy",
-                            "This action requires approval, which cannot be parked without a running execution.", trace, appendToExecution: false, cancellationToken).ConfigureAwait(false);
-                    }
-                }
-                else if (runDecision != AutonomyDecision.Allow)
+                if (runDecision is not (AutonomyDecision.Allow or AutonomyDecision.RequireApproval))
                 {
                     var (rule, message) = runDecision switch
                     {
@@ -196,10 +177,29 @@ public sealed class AdmissionPipeline
                     return await RejectAsync(epoch, command, AdmissionStage.Autonomy, rule, "autonomy", message, trace, appendToExecution: true, cancellationToken).ConfigureAwait(false);
                 }
 
+                // Before any approval, so a person is never asked about a command that cannot run.
                 if (!TryCheckCommandParameters(declared, runCmd, out var paramProblem))
                 {
                     return await RejectAsync(epoch, command, AdmissionStage.Autonomy, paramProblem.Rule, "autonomy",
                         paramProblem.Message, trace, appendToExecution: true, cancellationToken).ConfigureAwait(false);
+                }
+
+                if (runDecision == AutonomyDecision.RequireApproval)
+                {
+                    var (role, timeout) = _catalog.AutonomyApprovalForCommand(command.Issuer.Id, runCmd.CommandName);
+                    if (IsApprovalSatisfied(visible, satisfiedApproval, AdmissionStage.Autonomy, role ?? "approver", command))
+                    {
+                        trace.Add(new StageTrace(AdmissionStage.Autonomy, "approval-satisfied", StageOutcome.Passed));
+                    }
+                    else if (visible is not null)
+                    {
+                        return await ParkForApprovalAsync(epoch, command, visible, AdmissionStage.Autonomy, "require-approval", role ?? "approver", timeout, trace, cancellationToken).ConfigureAwait(false);
+                    }
+                    else
+                    {
+                        return await RejectAsync(epoch, command, AdmissionStage.Autonomy, "require-approval", "autonomy",
+                            "This action requires approval, which cannot be parked without a running execution.", trace, appendToExecution: false, cancellationToken).ConfigureAwait(false);
+                    }
                 }
 
                 if (runDecision == AutonomyDecision.Allow)
@@ -301,14 +301,15 @@ public sealed class AdmissionPipeline
 
         if (policy == PolicyDecision.RequireApproval)
         {
-            var role = _catalog.PolicyApprovalRoleFor(action);
+            var (role, timeout) = command.Payload is RunCommandPayload approvedRun
+                ? _catalog.PolicyApprovalForCommand(approvedRun.CommandName)
+                : (_catalog.PolicyApprovalRoleFor(action), _catalog.PolicyApprovalTimeoutFor(action, _catalog.PolicyApprovalRoleFor(action)));
             if (IsApprovalSatisfied(visible, satisfiedApproval, AdmissionStage.Policy, role ?? "approver", command))
             {
                 trace.Add(new StageTrace(AdmissionStage.Policy, "approval-satisfied", StageOutcome.Passed));
             }
             else if (visible is not null)
             {
-                var timeout = _catalog.PolicyApprovalTimeoutFor(action, role);
                 return await ParkForApprovalAsync(epoch, command, visible, AdmissionStage.Policy, "require-approval", role ?? "approver", timeout, trace, cancellationToken).ConfigureAwait(false);
             }
             else
@@ -2893,7 +2894,8 @@ public sealed class AdmissionPipeline
 
             try
             {
-                if (!Regex.IsMatch(value, param.Pattern, RegexOptions.None, TimeSpan.FromMilliseconds(100)))
+                // The whole value must match, whether or not the pattern has ^ and $. In .NET, $ also matches before a final line break.
+                if (!Regex.IsMatch(value, $@"\A(?:{param.Pattern})\z", RegexOptions.None, TimeSpan.FromMilliseconds(100)))
                 {
                     problem = new CheckProblem("command-parameter-pattern",
                         $"Parameter '{param.Name}' of command '{declared.Name}' does not match its declared pattern.");
