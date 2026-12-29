@@ -58,8 +58,10 @@ public sealed class ServerLiveTests : LiveContainerTests
             return;
         }
 
-        var result = await sandbox.RunAsync(Scope(), "k", Shell("dmesg"), false);
-        Assert.Contains("gVisor", result.Output, StringComparison.Ordinal);
+        // gVisor reports its own kernel release without granting access to the kernel log.
+        var result = await sandbox.RunAsync(Scope(), "k", Shell("uname -r"), false);
+        Assert.Equal((SandboxOutcome.Exited, 0), (result.Outcome, result.ExitCode));
+        Assert.EndsWith("-gvisor", result.Output.Trim(), StringComparison.Ordinal);
     }
 }
 

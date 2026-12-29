@@ -16,7 +16,8 @@ jobs:
   timing:
     runs-on: ubuntu-latest
     env:
-      SDK_IMAGE: mcr.microsoft.com/dotnet/sdk@sha256:fed59b875e4d0ec4fe9c44935e16ef8a88e78ef5f87eb6d7f50b3c26becd3289
+      # .NET SDK 10.0.404 (global.json); the sandbox requires an immutable image reference.
+      SDK_IMAGE: mcr.microsoft.com/dotnet/sdk@sha256:cf3f65c82e25016f002204a1940137934f5a368b4fa7084b6b744b08a4832eff
     steps:
       - uses: actions/checkout@v4
 
@@ -34,7 +35,6 @@ jobs:
           mkdir "$RUNNER_TEMP/bench"
           git archive HEAD | tar -x -C "$RUNNER_TEMP/bench"
           find "$RUNNER_TEMP/bench" -name .gitignore -delete
-          rm "$RUNNER_TEMP/bench/global.json"
           docker run --rm --user "$(id -u):$(id -g)" --env HOME=/tmp --env NUGET_PACKAGES=/workspace/.packages \
             --volume "$RUNNER_TEMP/bench:/workspace" --workdir /workspace "$SDK_IMAGE" \
             dotnet restore tests/AgentOS.Language.Tests
