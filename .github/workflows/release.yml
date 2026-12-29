@@ -400,6 +400,9 @@ jobs:
           echo "$OUT"
           grep -q "Execution.Completed" <<<"$OUT"
 
+      - name: Check AOL over MCP using the installed .NET tool
+        run: node scripts/release/verify-aol-mcp.mjs /tmp/aos-tool/aos infra/smoke/summarize.aol
+
   verify-binary-and-no-outbound:
     name: Verify self-contained program & zero outbound traffic on clean runner
     needs: [prepare, build-binaries]
@@ -435,6 +438,9 @@ jobs:
           sudo apt-get update -qq && sudo apt-get install -y -qq strace >/dev/null
           bash scripts/release/verify-no-outbound.sh /tmp/aos-bin/aos infra/smoke/summarize.aol infra/smoke/pinned.txt
 
+      - name: Check AOL over MCP using the Linux archive
+        run: node scripts/release/verify-aol-mcp.mjs /tmp/aos-bin/aos infra/smoke/summarize.aol
+
   verify-binary-windows:
     name: Verify self-contained aos on clean Windows runner
     needs: [prepare, build-binaries]
@@ -463,6 +469,10 @@ jobs:
           $out = (& "$env:RUNNER_TEMP/aos-win/aos.exe" run --local infra/smoke/summarize.aol --offering pinned-1 --input "hello world" --recording infra/smoke/pinned.txt) -join "`n"
           Write-Output $out
           if ($out -notmatch "Execution\.Completed") { throw "Expected Execution.Completed on Windows runner" }
+
+      - name: Check AOL over MCP using the Windows archive
+        shell: pwsh
+        run: node scripts/release/verify-aol-mcp.mjs "$env:RUNNER_TEMP/aos-win/aos.exe" infra/smoke/summarize.aol
 
   verify-msi-artifacts:
     name: Verify the contents and Authenticode status of both Windows installers
@@ -618,6 +628,9 @@ jobs:
           OUT="$(/tmp/aos-mac/aos run --local infra/smoke/summarize.aol --offering pinned-1 --input "hello world" --recording infra/smoke/pinned.txt)"
           echo "$OUT"
           grep -q "Execution.Completed" <<<"$OUT"
+
+      - name: Check AOL over MCP using the macOS archive
+        run: node scripts/release/verify-aol-mcp.mjs /tmp/aos-mac/aos infra/smoke/summarize.aol
 
   verify-image:
     name: Verify server image with Compose and offline check on clean runner

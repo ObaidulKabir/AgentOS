@@ -21,6 +21,56 @@ dotnet run --project src/AgentOS.Cli -- build path/to/file.aol
 
 `publish`, `deploy`, and `explain` are not implemented. An `import` is recorded, and names from another file are not resolved yet. Declare everything you use in the same module.
 
+## Use AOL in Cursor or Claude Code
+
+Install a version of `aos` that lists `mcp` in `aos --help`, and install Node.js. The server uses its working directory as the boundary for file reads. Save this launcher as `aos-mcp.cjs` in your project root so it starts `aos mcp` there regardless of where the editor launches Node:
+
+```js
+const { spawn } = require("node:child_process");
+const aos = spawn("aos", ["mcp"], { cwd: __dirname, stdio: "inherit" });
+aos.on("error", (error) => {
+  console.error(error.message);
+  process.exitCode = 1;
+});
+aos.on("exit", (code) => { process.exitCode = code ?? 1; });
+```
+
+The editor must be able to find both `node` and `aos` on its PATH. If it cannot find `aos`, replace `"aos"` in the launcher with the full executable path (with doubled backslashes in a Windows JavaScript string).
+
+**Cursor.** Open the project root and add this server to the project's [`.cursor/mcp.json`](https://cursor.com/docs/context/mcp):
+
+```json
+{
+  "mcpServers": {
+    "aos": {
+      "type": "stdio",
+      "command": "node",
+      "args": ["${workspaceFolder}/aos-mcp.cjs"]
+    }
+  }
+}
+```
+
+In Cursor Settings, open **Tools & MCP**, enable `aos` if needed, and confirm the server is connected and lists tools such as `aol_check`. If the client fails to resolve `${workspaceFolder}`, use the absolute path to the launcher.
+
+**Claude Code.** Add this server to the project's [`.mcp.json`](https://code.claude.com/docs/en/mcp). Replace the example path with the absolute path to the launcher in your project root. On Windows, use forward slashes, for example `C:/My Projects/demo/aos-mcp.cjs`.
+
+```json
+{
+  "mcpServers": {
+    "aos": {
+      "type": "stdio",
+      "command": "node",
+      "args": ["/absolute/path/to/project/aos-mcp.cjs"]
+    }
+  }
+}
+```
+
+Start Claude Code in the project, approve the project MCP server when prompted, and run `/mcp`. `aos` should show as connected. From the project terminal, `claude mcp get aos` also checks the connection.
+
+Save [`summarize.aol`](../../infra/smoke/summarize.aol) in the project root, then ask either agent: “Use `aol_read_section` to read `keywords` from the AOL reference, then use `aol_check` on `summarize.aol`.” The first call should return the bundled reference section and the installed version; the second should report `passed: true`. Upgrade `aos` and restart the MCP connection to pick up the reference, diagnostics, and examples bundled with the new version.
+
 ## The smallest program
 
 ```aol

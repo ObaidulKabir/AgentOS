@@ -116,7 +116,7 @@ test("one annotated release controls docs, the copied sample, and download links
   assert.ok(started.includes("tagged &amp; recording"));
   assert.ok(started.includes("aos run --local summarize.aol --offering pinned-1 --input &quot;hello world&quot; --recording pinned.txt"));
   assert.ok(started.includes(assetUrl(`AgentOS.Cli.${version}.nupkg`)));
-  assert.doesNotMatch(started, /unreleased|--recording infra\/|git clone/);
+  assert.doesNotMatch(started, /unreleased|--recording infra\/|git clone|aos mcp/);
   const download = read("download", "index.html");
   assert.ok(download.includes(releaseUrl));
   // Not on NuGet (the default): no nuget.org link or plain install line, only the .nupkg from GitHub.
@@ -165,6 +165,12 @@ test("the project documentation and sample build from a repository snapshot", (t
   // With the project's docs, the server steps link the single-machine runbook, and check found the page.
   const download = fs.readFileSync(path.join(distDir, "download", "index.html"), "utf8");
   assert.ok(download.includes('href="/documentation/operations/single-machine/"'));
+  const started = fs.readFileSync(path.join(distDir, "get-started", "index.html"), "utf8");
+  assert.match(started, /href="\/documentation\/language\/aol-guide\/#use-aol-in-cursor-or-claude-code"/);
+  assert.match(started, /\.cursor\/mcp\.json.*Tools &amp; MCP/);
+  assert.match(started, /Claude Code:.*\.mcp\.json.*\/mcp/);
+  assert.match(started, /aol_read_section.*aol_check/s);
+  assert.match(started, /Upgrading <code>aos<\/code> updates the bundled rules/);
 });
 
 test("a version listed on NuGet gets the NuGet link and install line as well as the .nupkg", (t) => {
