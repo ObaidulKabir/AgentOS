@@ -159,6 +159,19 @@ export function getStarted(release) {
       then install it from there:</p>`
     : `<p>If you have the .NET 10 SDK, download <a href="${escapeHtml(assetUrl(tool))}">${tool}</a> into an empty <code>packages</code>
       directory, then install it from there. This version is not on NuGet.</p>`;
+  const guideFile = "docs/language/aol-guide.md";
+  const guide = release.routes.get(guideFile);
+  // Only surface setup when the selected release ships the documented server.
+  const mcp = guide && /^## Use AOL in Cursor or Claude Code[ \t]*\r?$/m.test(release.read(guideFile)) ? `
+    <h2>3. Connect AOL to Cursor or Claude Code</h2>
+    <p>Install Node.js and use the <a href="${escapeHtml(guide)}#use-aol-in-cursor-or-claude-code">AOL guide's MCP setup</a>
+      to save a launcher in your project root. It runs <code>aos mcp</code> from that directory, so file checks use your project.</p>
+    <ul>
+      <li><strong>Cursor:</strong> add the server to <code>.cursor/mcp.json</code> and check for <code>aos</code> and its tools in <strong>Tools &amp; MCP</strong>.</li>
+      <li><strong>Claude Code:</strong> add the server to <code>.mcp.json</code>, approve it for the project, and check that <code>aos</code> is connected in <code>/mcp</code>.</li>
+    </ul>
+    <p>Ask the agent to read the reference's <code>keywords</code> section using <code>aol_read_section</code> and check <code>summarize.aol</code> using
+      <code>aol_check</code>. Upgrading <code>aos</code> updates the bundled rules; restart the MCP connection after an upgrade.</p>` : "";
   return `
     <h2>1. Install <code>aos</code> ${version}</h2>
     <p>On Windows, the simplest way is the <a href="/download/#windows-installer">Windows installer</a>: it puts <code>aos</code> on
@@ -172,7 +185,7 @@ export function getStarted(release) {
     <p>In an empty directory, save these two files from ${tag}. No repository clone, model account, or API key is needed.</p>
     ${quickstartFiles(release).map(([file, text]) => `<h3><code>${file}</code></h3>\n    <pre><code>${escapeHtml(text)}</code></pre>`).join("\n    ")}
     <pre><code>${escapeHtml(quickstartCommand)}</code></pre>
-    <p>The output includes the recorded answer and <code>Execution.Completed</code>. No model calls are sent or billed.</p>`;
+    <p>The output includes the recorded answer and <code>Execution.Completed</code>. No model calls are sent or billed.</p>${mcp}`;
 }
 
 export function downloads(release, repositoryUrl, productName = "Agent4World") {
