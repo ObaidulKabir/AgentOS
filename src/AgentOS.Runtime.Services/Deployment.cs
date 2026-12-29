@@ -1,7 +1,9 @@
 using System.Globalization;
 using AgentOS.Abstractions;
+using AgentOS.Agent;
 using AgentOS.Agent.Quality;
 using AgentOS.EventFabric;
+using AgentOS.Gateways.Sandbox;
 using AgentOS.Kernel.Admission;
 using AgentOS.Kernel.State;
 using AgentOS.Language.Csm;
@@ -305,8 +307,58 @@ public sealed record Deployment(
             Spaces = spaces,
             Models = ModelNeeds.From(compiled, plan),
             Gates = gates,
+            Commands = RunnableCommands(compiled, warnings),
         };
     }
+
+    /// <summary>The declared commands with the limits they run under (ADR-0058, decisions 4 and 6). A limit the application leaves out gets a default.</summary>
+    private static RunnableCommand[] RunnableCommands(CompiledModule compiled, List<string> warnings)
+    {
+        var workspaces = compiled.Nodes.OfType<WorkspaceCsm>().ToDictionary(node => node.Name, node => new SandboxWorkspace(
+            node.Name,
+            node.SourceKind == nameof(WorkspaceSourceKind.Git) ? WorkspaceSourceKind.Git : WorkspaceSourceKind.Folder,
+            node.SourceLocation,
+            node.SourceCommit,
+            node.Image,
+            SandboxPlatformLimits.TryParseSizeBytes(node.MemoryLimitSource, out var memory) ? memory : CommandDefaults.MemoryBytes,
+            SandboxPlatformLimits.TryParseSizeBytes(node.DiskLimitSource, out var disk) ? disk : CommandDefaults.DiskBytes,
+            node.FileCountLimit ?? CommandDefaults.Files), StringComparer.Ordinal);
+        var commands = new List<RunnableCommand>();
+        foreach (var node in compiled.Nodes.OfType<CommandCsm>())
+        {
+            if (!workspaces.TryGetValue(node.WorkspaceName, out var workspace))
+            {
+                continue;
+            }
+
+            if (node.Hosts.Count > 0)
+            {
+                warnings.Add($"command '{node.Name}' names hosts, and commands run without a network until the egress proxy is built (ADR-0058, decision 13), so it reaches none");
+            }
+
+            var output = SandboxPlatformLimits.TryParseSizeBytes(node.OutputLimitSource, out var bytes) ? bytes : CommandDefaults.OutputChars;
+            if (output > AdmissionPipeline.MaxCommandOutputChars)
+            {
+                warnings.Add($"command '{node.Name}' may keep {node.OutputLimitSource} of output, and the journal keeps at most {AdmissionPipeline.MaxCommandOutputChars} characters of it");
+            }
+
+            var ownMemory = SandboxPlatformLimits.TryParseSizeBytes(node.MemoryLimitSource, out var limit) ? limit : workspace.MemoryBytes;
+            commands.Add(new RunnableCommand(
+                node.Name,
+                workspace,
+                node.Arguments.Select(argument => new DeclaredCommandArgument(argument.Value, argument.IsParameter)).ToArray(),
+                node.Parameters.Select(parameter => new DeclaredCommandParameter(parameter.Name, parameter.Type, parameter.Pattern)).ToArray(),
+                SandboxPlatformLimits.TryParseDuration(node.TimeoutSource, out var timeout) ? timeout : CommandDefaults.Timeout,
+                SandboxPlatformLimits.TryParseCpu(node.CpuLimitSource, out var cpus) ? cpus : CommandDefaults.Cpus,
+                Math.Min(ownMemory, workspace.MemoryBytes),
+                (int)Math.Clamp(output, CommandDefaults.MinOutputChars, AdmissionPipeline.MaxCommandOutputChars)));
+        }
+
+        return [.. commands];
+    }
+
+    /// <summary>The commands the application declares, ready for a sandbox (ADR-0058). An agent is offered only those its rules let it ask for.</summary>
+    public IReadOnlyList<RunnableCommand> Commands { get; init; } = [];
 
     /// <summary>Reads "80%" as 0.8; anything outside 0% to 100% is null.</summary>
     private static decimal? ParseShare(string? source)
@@ -343,7 +395,8 @@ public sealed record Deployment(
             Catalog.SplitDepthFor(new PrincipalId(item.Assignee)) > 0,
             chains,
             OutputLimitsOf(offerings),
-            Catalog.AskRoleFor(new PrincipalId(item.Assignee)) is not null)).ToArray();
+            Catalog.AskRoleFor(new PrincipalId(item.Assignee)) is not null,
+            Commands.Where(command => Catalog.MayRun(new PrincipalId(item.Assignee), command.Name)).ToArray() is { Length: > 0 } allowed ? allowed : null)).ToArray();
     }
 
     /// <summary>Maximum output tokens by offering id, from the offerings catalog.</summary>

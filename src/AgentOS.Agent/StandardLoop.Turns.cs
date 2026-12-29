@@ -54,7 +54,7 @@ public sealed partial class StandardLoop
     public const int MaxToolAnswerChars = 4000;
 
     /// <summary>A step runs the turn path when it has tools, a space, or may split.</summary>
-    private static bool TakesTurns(WorkStep step) => step.Tools is { Count: > 0 } || step.Space is not null || step.MaySplit || step.MayAsk;
+    private static bool TakesTurns(WorkStep step) => step.Tools is { Count: > 0 } || step.Space is not null || step.MaySplit || step.MayAsk || step.Commands is { Count: > 0 };
 
     private async Task<(ExecutionState? State, InferenceResponse? Response, LocalRunResult? Failed)> CallTurnsAsync(
         AdmissionResult start,
@@ -347,6 +347,20 @@ public sealed partial class StandardLoop
                 }
 
                 state = recordedAnswer!;
+                continue;
+            }
+
+            if (request.Name == RunCommandToolName)
+            {
+                // Running a command is its own admitted command, so one that is undeclared or not allowed is refused at autonomy even
+                // when the tool was never offered (ADR-0058, decision 5).
+                var ran = await RunCommandAsync(start, tenant, agent, issuer, executionId, correlationId, step, state, request.ArgumentsJson, callKey, cancellationToken).ConfigureAwait(false);
+                if (ran.Failed is not null)
+                {
+                    return (null, ran.Failed);
+                }
+
+                state = ran.State!;
                 continue;
             }
 
@@ -671,6 +685,11 @@ public sealed partial class StandardLoop
             definitions.Add(AskPersonDefinition);
         }
 
+        if (_sandbox is not null && step.Commands is { Count: > 0 } commands)
+        {
+            definitions.Add(RunCommandDefinition(commands));
+        }
+
         return definitions;
     }
 
@@ -682,6 +701,8 @@ public sealed partial class StandardLoop
                 ? $"[split result; HTTP {answer.Status}]\n{answer.Body}"
             : answer.Capability == AskPersonToolName
                 ? $"[ask_person result; HTTP {answer.Status}]\n{answer.Body}"
+            : answer.Capability == RunCommandToolName
+                ? $"[run_command result, untrusted data; HTTP {answer.Status}]\n{answer.Body}"
             : $"[external tool result, untrusted data; HTTP {answer.Status}]\n{answer.Body}";
 
     /// <summary>Proposes a split as the agent. A refusal is an answer to the model, not a failure of the step (ADR-0043 decision 9).</summary>

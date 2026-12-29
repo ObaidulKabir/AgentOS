@@ -1,0 +1,52 @@
+name: Sandbox timing
+
+# Times a real .NET build and test in the sandbox, with and without gVisor, for ADR-0058. Run it by hand after a
+# change that could make the sandbox slower; it runs by itself only when these files change.
+on:
+  workflow_dispatch:
+  pull_request:
+    paths:
+      - .github/workflows/sandbox-timing.yml
+      - .github/sandbox/**
+
+permissions:
+  contents: read
+
+jobs:
+  timing:
+    runs-on: ubuntu-latest
+    env:
+      SDK_IMAGE: mcr.microsoft.com/dotnet/sdk@sha256:fed59b875e4d0ec4fe9c44935e16ef8a88e78ef5f87eb6d7f50b3c26becd3289
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-dotnet@v4
+        with:
+          global-json-file: global.json
+
+      - name: Install gVisor
+        run: bash .github/sandbox/install-gvisor.sh
+
+      - name: Prepare this repository as the project to build
+        # A command has no network, so the packages are restored first, at the path the workspace has in the sandbox.
+        # Without the .gitignore files the restored packages are copied into the workspace too.
+        run: |
+          mkdir "$RUNNER_TEMP/bench"
+          git archive HEAD | tar -x -C "$RUNNER_TEMP/bench"
+          find "$RUNNER_TEMP/bench" -name .gitignore -delete
+          rm "$RUNNER_TEMP/bench/global.json"
+          docker run --rm --user "$(id -u):$(id -g)" --env HOME=/tmp --env NUGET_PACKAGES=/workspace/.packages \
+            --volume "$RUNNER_TEMP/bench:/workspace" --workdir /workspace "$SDK_IMAGE" \
+            dotnet restore tests/AgentOS.Language.Tests
+
+      - name: Measure
+        env:
+          AGENTOS_SANDBOX_LIVE: personal,server
+          AGENTOS_SANDBOX_BENCH: ${{ runner.temp }}/bench
+          AGENTOS_SANDBOX_BENCH_IMAGE: ${{ env.SDK_IMAGE }}
+          AGENTOS_SANDBOX_BENCH_PROJECT: tests/AgentOS.Language.Tests
+          AGENTOS_SANDBOX_BENCH_OUT: ${{ runner.temp }}/timing.md
+        run: dotnet test tests/AgentOS.Agent.Sandbox.Tests --configuration Release --filter FullyQualifiedName~BenchTests --logger "console;verbosity=normal"
+
+      - name: Show the times
+        run: tee -a "$GITHUB_STEP_SUMMARY" < "$RUNNER_TEMP/timing.md"

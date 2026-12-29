@@ -3,6 +3,7 @@ using AgentOS.Agent;
 using AgentOS.Agent.Quality;
 using AgentOS.EventFabric;
 using AgentOS.Gateways.Inference;
+using AgentOS.Gateways.Sandbox;
 using AgentOS.Kernel.Admission;
 using AgentOS.Kernel.State;
 using AgentOS.Language.Diagnostics;
@@ -20,16 +21,19 @@ public sealed class LocalWorkRunner
     private readonly CommandSender _sender;
     private readonly AdmissionPipeline _pipeline;
     private readonly ToolCatalog? _tools;
+    private readonly ICommandSandbox? _sandbox;
 
     /// <param name="maxFailedAttempts">Failed attempts a model call gets, counted across runs, before the execution fails.</param>
     /// <param name="tools">The tools this run can call. A step offers the model only the ones its agent uses (AOL <c>uses</c>).</param>
     /// <param name="output">Where agents' model text goes as it is written, for readers (ADR-0057). Without one, calls do not stream.</param>
     /// <param name="clock">The clock that paces batches of model text.</param>
+    /// <param name="sandbox">Where declared commands run (ADR-0058). Without one, no command is offered and none runs.</param>
     public LocalWorkRunner(
         AdmissionPipeline pipeline, IInferenceGateway gateway, int maxFailedAttempts = StandardLoop.DefaultMaxFailedAttempts, ToolCatalog? tools = null,
-        IModelOutputRelay? output = null, TimeProvider? clock = null)
+        IModelOutputRelay? output = null, TimeProvider? clock = null, ICommandSandbox? sandbox = null)
     {
-        _loop = new StandardLoop(pipeline, gateway, maxFailedAttempts, tools, output, clock);
+        _loop = new StandardLoop(pipeline, gateway, maxFailedAttempts, tools, output, clock, sandbox);
+        _sandbox = sandbox;
         _tools = tools;
         _sender = new CommandSender(pipeline);
         _pipeline = pipeline;
@@ -528,7 +532,8 @@ public sealed class LocalWorkRunner
             item.MaySplit,
             item.FallbackChains?.GetValueOrDefault(offering),
             item.OutputLimits,
-            item.MayAsk);
+            item.MayAsk,
+            _sandbox is null ? null : item.Commands);
         var ran = await RunWithSplitsAsync(tenant, issuer, executionId, correlationId, workStep, opening, cancellationToken).ConfigureAwait(false);
         return await ReactAsync(tenant, issuer, executionId, correlationId, ran, dispatcher, cancellationToken).ConfigureAwait(false);
     }
@@ -652,7 +657,8 @@ public sealed class LocalWorkRunner
             Space: null,
             MaySplit: parent.MaySplit,
             MayAsk: parent.MayAsk,
-            OutputLimits: parent.OutputLimits);
+            OutputLimits: parent.OutputLimits,
+            Commands: parent.Commands);
     }
 
     /// <summary>The versions a step pinned when it began, by work item name (ADR-0041 decision 4).</summary>
@@ -771,7 +777,8 @@ public sealed record PlannedWork(
     bool MaySplit = false,
     IReadOnlyDictionary<string, IReadOnlyList<string>>? FallbackChains = null,
     IReadOnlyDictionary<string, long>? OutputLimits = null,
-    bool MayAsk = false);
+    bool MayAsk = false,
+    IReadOnlyList<RunnableCommand>? Commands = null);
 
 /// <summary>Choose each work item's offering from <paramref name="Catalog"/> instead of pinning one.</summary>
 public sealed record ModelSelection(AgentOS.Resources.OfferingCatalog Catalog, ModelNeeds Needs);

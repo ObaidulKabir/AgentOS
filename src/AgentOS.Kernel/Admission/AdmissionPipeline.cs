@@ -18,6 +18,9 @@ public sealed class AdmissionPipeline
     public const int MaxNameLength = 256;
     public const int MaxReasonLength = 1024;
     public const int MaxPayloadChars = 65_536;
+
+    /// <summary>The most of a command's output that is journaled: what fits an answer, with room for the line that says how it ended.</summary>
+    public const int MaxCommandOutputChars = MaxPayloadChars - 512;
     /// <summary>Maximum size of an execution's starting input text, allowing long documents via --input-file.</summary>
     public const int MaxExecutionInputChars = 1_000_000;
     /// <summary>The longest question an agent may ask, and the most choices it may offer, each at most <see cref="MaxChoiceChars"/> (ADR-0056).</summary>
@@ -666,7 +669,34 @@ public sealed class AdmissionPipeline
                     callKey = runCmd.CallKey,
                     parameters = runCmd.Parameters ?? new Dictionary<string, string>(),
                 })),
-                command.ExpectedRevision ?? throw new InvalidOperationException("State stage requires a revision.")),
+                command.ExpectedRevision ?? throw new InvalidOperationException("State stage requires a revision."),
+                runCmd.CallKey is null ? null : new CapabilityCallJournal(runCmd.WorkItemName, BuiltInTools.RunCommand, AdmissionActions.CommandRun, runCmd.CallKey)),
+            BeginCommandRunPayload starting => new InvokeCapabilityCommit(
+                command.Tenant,
+                command.ExecutionId,
+                record,
+                EventFor(command, EventTypes.CommandRunStarted, JsonSerializer.Serialize(new { workItemName = starting.WorkItemName, callKey = starting.CallKey })),
+                command.ExpectedRevision ?? throw new InvalidOperationException("State stage requires a revision."),
+                new CapabilityCallJournal(starting.WorkItemName, BuiltInTools.RunCommand, AdmissionActions.CommandRun, BuiltInTools.StartedKey(starting.CallKey), 102, "started")),
+            CompleteCommandRunPayload ended => new CompleteCapabilityInvocationCommit(
+                command.Tenant,
+                command.ExecutionId,
+                record,
+                EventFor(command, EventTypes.CommandRunCompleted, JsonSerializer.Serialize(new
+                {
+                    workItemName = ended.WorkItemName,
+                    callKey = ended.CallKey,
+                    outcome = ended.Outcome,
+                    exitCode = ended.ExitCode,
+                    durationMs = ended.DurationMs,
+                    output = ended.Output,
+                })),
+                command.ExpectedRevision ?? throw new InvalidOperationException("State stage requires a revision."),
+                ended.WorkItemName,
+                BuiltInTools.RunCommand,
+                ended.CallKey,
+                CommandRunStatus(ended.Outcome),
+                CommandRunAnswer(ended)),
             AnswerQuestionPayload answered => new AnswerQuestionCommit(
                 command.Tenant,
                 command.ExecutionId,
@@ -1180,6 +1210,25 @@ public sealed class AdmissionPipeline
                     }
                 }
                 return true;
+            case CommandTypes.BeginCommandRun when command.Payload is BeginCommandRunPayload starting:
+                return CheckText(starting.WorkItemName, "work-item-name", "Work item name", MaxNameLength, out problem)
+                    && CheckText(starting.CallKey, "call-key", "Call key", MaxIdempotencyKeyLength, out problem);
+            case CommandTypes.CompleteCommandRun when command.Payload is CompleteCommandRunPayload ended:
+                if (!CommandRunOutcomes.IsKnown(ended.Outcome) || ended.DurationMs < 0
+                    || (ended.Outcome == CommandRunOutcomes.Exited) != ended.ExitCode.HasValue)
+                {
+                    problem = new CheckProblem("command-outcome", "A command's result has a known outcome and a duration, and an exit code only when the program ended by itself.");
+                    return false;
+                }
+
+                if (ended.Output is null || ended.Output.Length > MaxCommandOutputChars)
+                {
+                    problem = new CheckProblem("command-output", $"A command's recorded output is at most {MaxCommandOutputChars} characters.");
+                    return false;
+                }
+
+                return CheckText(ended.WorkItemName, "work-item-name", "Work item name", MaxNameLength, out problem)
+                    && CheckText(ended.CallKey, "call-key", "Call key", MaxIdempotencyKeyLength, out problem);
             case CommandTypes.RecordArtifactIntegrityFailure when command.Payload is RecordArtifactIntegrityFailurePayload integrity:
                 if (integrity.Version < 1)
                 {
@@ -1375,6 +1424,8 @@ public sealed class AdmissionPipeline
             case CommandTypes.AnswerQuestion:
             case CommandTypes.DecideApproval:
             case CommandTypes.RunCommand:
+            case CommandTypes.BeginCommandRun:
+            case CommandTypes.CompleteCommandRun:
                 problem = new CheckProblem("payload-type-mismatch", "Payload does not match the command type.");
                 return false;
             default:
@@ -1814,6 +1865,9 @@ public sealed class AdmissionPipeline
         return Accepted(record, finalState, trace);
     }
 
+    /// <summary>The workspace a declared command runs in, or null when the application does not declare the command (ADR-0058).</summary>
+    public string? WorkspaceOf(string commandName) => _catalog.Command(commandName)?.Workspace;
+
     /// <summary>Finishes a decision that committed before the host stopped. Re-read state and use the same result key as the deciding call.</summary>
     public async Task RecoverApprovalResolutionAsync(TenantId tenant, PendingApprovalResolution pending, CancellationToken cancellationToken = default)
     {
@@ -2102,6 +2156,10 @@ public sealed class AdmissionPipeline
                 return false;
             case InvokeCapabilityPayload when command.ExpectedRevision != visible.Revision:
                 problem = new CheckProblem("revision-mismatch", "Expected revision does not match the execution.");
+                return false;
+            case InvokeCapabilityPayload { Capability: BuiltInTools.RunCommand } or CompleteCapabilityInvocationPayload { Capability: BuiltInTools.RunCommand }:
+                // Otherwise an agent could journal a command's result without the command.
+                problem = new CheckProblem("command-by-invocation", "A command runs only as an admitted RunCommand, and only the runtime records its result.");
                 return false;
             case InvokeCapabilityPayload invoke when visible.CapabilityCallOf(invoke.WorkItemName, invoke.IdempotencyKey) is not null
                 || visible.QuestionOf(invoke.WorkItemName, invoke.IdempotencyKey) is not null:
@@ -2527,6 +2585,16 @@ public sealed class AdmissionPipeline
             return TryCheckRunCommand(command, visible, runCmd, out problem);
         }
 
+        if (command.Payload is BeginCommandRunPayload starting)
+        {
+            return TryCheckCommandRecord(command, visible, starting.WorkItemName, starting.CallKey, started: false, out problem);
+        }
+
+        if (command.Payload is CompleteCommandRunPayload ended)
+        {
+            return TryCheckCommandRecord(command, visible, ended.WorkItemName, ended.CallKey, started: true, out problem);
+        }
+
         if (command.Payload is RecordArtifactIntegrityFailurePayload integrity)
         {
             return TryCheckIntegrity(command, visible, integrity, out problem);
@@ -2850,7 +2918,72 @@ public sealed class AdmissionPipeline
             return false;
         }
 
+        if (runCmd.CallKey is not null
+            && (visible.CapabilityCallOf(runCmd.WorkItemName, runCmd.CallKey) is not null || visible.QuestionOf(runCmd.WorkItemName, runCmd.CallKey) is not null))
+        {
+            problem = new CheckProblem("command-exists", "This tool call is already journaled.");
+            return false;
+        }
+
         return true;
+    }
+
+    /// <summary>
+    /// State rules for the runtime's own record of a command (ADR-0058, decision 5): it was admitted, it starts once, and its result is
+    /// recorded once, after it started. Only the runtime writes this record, so an agent can never claim a result.
+    /// </summary>
+    private static bool TryCheckCommandRecord(CommandEnvelope command, ExecutionState? visible, string workItem, string callKey, bool started, out CheckProblem problem)
+    {
+        if (command.Issuer!.Origin != CommandOrigin.System)
+        {
+            problem = new CheckProblem("command-record-not-runtime", "Only the runtime records that a command started or how it ended.");
+            return false;
+        }
+
+        if (!TryCheckRunning(command, visible, out problem))
+        {
+            return false;
+        }
+
+        if (visible!.CapabilityCallOf(workItem, callKey) is not { Capability: BuiltInTools.RunCommand, EffectClass: AdmissionActions.CommandRun, Status: null })
+        {
+            problem = new CheckProblem("command-not-open", "No admitted command without a result is journaled under this key.");
+            return false;
+        }
+
+        if (visible.CapabilityCallOf(workItem, BuiltInTools.StartedKey(callKey)) is not null != started)
+        {
+            problem = started
+                ? new CheckProblem("command-not-started", "This command has not started.")
+                : new CheckProblem("command-started", "This command already started; it is never started twice.");
+            return false;
+        }
+
+        return true;
+    }
+
+    private static int CommandRunStatus(string outcome) => outcome switch
+    {
+        CommandRunOutcomes.Exited => 200,
+        CommandRunOutcomes.Stopped => 408,
+        CommandRunOutcomes.OutOfMemory => 507,
+        CommandRunOutcomes.Interrupted => 409,
+        _ => 503,
+    };
+
+    /// <summary>What the model reads: how the command ended, then its cut output.</summary>
+    private static string CommandRunAnswer(CompleteCommandRunPayload ended)
+    {
+        var ran = (ended.DurationMs / 1000m).ToString("0.0", CultureInfo.InvariantCulture) + " s";
+        var ending = ended.Outcome switch
+        {
+            CommandRunOutcomes.Exited => $"exit code {ended.ExitCode!.Value.ToString(CultureInfo.InvariantCulture)} after {ran}",
+            CommandRunOutcomes.Stopped => $"stopped at its time limit, after {ran}; it did not finish",
+            CommandRunOutcomes.OutOfMemory => $"killed at its memory limit, after {ran}; it did not finish",
+            CommandRunOutcomes.Interrupted => "interrupted: the runtime stopped while the command was running, so how it ended is not known. It was not run again. Its changes to the workspace may be incomplete",
+            _ => "the sandbox could not run the command",
+        };
+        return ended.Output.Length == 0 ? ending + "\n[no output]" : ending + "\n" + ended.Output;
     }
 
     /// <summary>Validates supplied command parameters against the declared parameter names, scalar types and regex patterns (ADR-0058, decision 4).</summary>
@@ -2947,6 +3080,8 @@ public sealed class AdmissionPipeline
         CommandTypes.AnswerQuestion => AdmissionActions.Answer,
         CommandTypes.DecideApproval => AdmissionActions.DecideApproval,
         CommandTypes.RunCommand => AdmissionActions.CommandRun,
+        CommandTypes.BeginCommandRun => AdmissionActions.RecordStep,
+        CommandTypes.CompleteCommandRun => AdmissionActions.RecordStep,
         CommandTypes.SetTimer => AdmissionActions.SetTimer,
         CommandTypes.CancelTimer => AdmissionActions.SetTimer,
         CommandTypes.FireTimer => AdmissionActions.FireTimer,

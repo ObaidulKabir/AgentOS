@@ -151,7 +151,14 @@ public static class BuiltInTools
     /// <summary>Asks a person a question; its effect is an admitted <c>AskQuestion</c> (ADR-0056, decision 8).</summary>
     public const string AskPerson = "ask_person";
 
-    public static bool AnswersByRecord(string tool) => tool is Split or AskPerson;
+    /// <summary>Runs a declared command in the execution's workspace; its effect is an admitted <c>RunCommand</c> (ADR-0058).</summary>
+    public const string RunCommand = "run_command";
+
+    /// <summary>Marks a journaled command as started, in a row of its own beside the command's (ADR-0058, decision 5).</summary>
+    public static string StartedKey(string callKey) => callKey + ":started";
+
+    /// <summary>A command that was refused has its refusal recorded this way; the result of one that was admitted never is.</summary>
+    public static bool AnswersByRecord(string tool) => tool is Split or AskPerson or RunCommand;
 }
 
 /// <summary>
@@ -502,6 +509,10 @@ public sealed class AdmissionCatalog
             return AutonomyDecision.Allow;
         return AutonomyDecision.DefaultDeny;
     }
+
+    /// <summary>True when an agent may ask for a command: its autonomy allows it, perhaps after an approval, and no policy denies it.</summary>
+    public bool MayRun(PrincipalId agent, string commandName) =>
+        AutonomyForCommand(agent, commandName) is AutonomyDecision.Allow or AutonomyDecision.RequireApproval && PolicyForCommand(commandName) != PolicyDecision.Deny;
 
     /// <summary>Deny wins over require-approval, which wins over allow. No rule allows the action.</summary>
     public PolicyDecision PolicyFor(string actionKey)

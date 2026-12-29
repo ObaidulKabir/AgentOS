@@ -1,6 +1,7 @@
 using AgentOS.Abstractions;
 using AgentOS.Agent.Quality;
 using AgentOS.Gateways.Inference;
+using AgentOS.Gateways.Sandbox;
 using AgentOS.Kernel.Admission;
 using AgentOS.Kernel.State;
 
@@ -26,7 +27,8 @@ public sealed record WorkStep(
     bool MaySplit = false,
     IReadOnlyList<string>? FallbackOfferings = null,
     IReadOnlyDictionary<string, long>? OutputLimits = null,
-    bool MayAsk = false);
+    bool MayAsk = false,
+    IReadOnlyList<RunnableCommand>? Commands = null);
 
 /// <summary>
 /// The command that opens the execution. Every run re-sends it with the same key, which the
@@ -80,13 +82,18 @@ public sealed partial class StandardLoop
     private readonly ToolCatalog? _tools;
     private readonly IModelOutputRelay? _output;
     private readonly TimeProvider _clock;
+    private readonly AdmissionPipeline _pipeline;
+    private readonly ICommandSandbox? _sandbox;
 
     /// <param name="output">Where an agent's model text goes as it is written, for readers (ADR-0057). Without one, calls do not stream.</param>
     /// <param name="clock">The clock that paces batches of model text; the system clock by default.</param>
+    /// <param name="sandbox">Where declared commands run (ADR-0058). Without one, no command is offered and none runs.</param>
     public StandardLoop(
         AdmissionPipeline pipeline, IInferenceGateway gateway, int maxFailedAttempts = DefaultMaxFailedAttempts, ToolCatalog? tools = null,
-        IModelOutputRelay? output = null, TimeProvider? clock = null)
+        IModelOutputRelay? output = null, TimeProvider? clock = null, ICommandSandbox? sandbox = null)
     {
+        _sandbox = sandbox;
+        _pipeline = pipeline;
         _sender = new CommandSender(pipeline ?? throw new ArgumentNullException(nameof(pipeline)));
         _gateway = gateway ?? throw new ArgumentNullException(nameof(gateway));
         ArgumentOutOfRangeException.ThrowIfLessThan(maxFailedAttempts, 1);

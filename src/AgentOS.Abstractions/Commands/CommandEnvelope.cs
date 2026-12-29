@@ -52,6 +52,8 @@ public static class CommandTypes
     public const string AnswerQuestion = "AnswerQuestion";
     public const string DecideApproval = "DecideApproval";
     public const string RunCommand = "RunCommand";
+    public const string BeginCommandRun = "BeginCommandRun";
+    public const string CompleteCommandRun = "CompleteCommandRun";
     public const string SetTimer = "SetTimer";
     public const string CancelTimer = "CancelTimer";
     public const string FireTimer = "FireTimer";
@@ -92,6 +94,8 @@ public static class EventTypes
     public const string ApprovalRequested = "Approval.Requested";
     public const string ApprovalDecided = "Approval.Decided";
     public const string CommandRunRequested = "Command.RunRequested";
+    public const string CommandRunStarted = "Command.RunStarted";
+    public const string CommandRunCompleted = "Command.RunCompleted";
     public const string TimerSet = "Timer.Set";
     public const string TimerCancelled = "Timer.Cancelled";
     public const string TimerFired = "Timer.Fired";
@@ -274,6 +278,37 @@ public sealed record RunCommandPayload(
     string CommandName,
     IReadOnlyDictionary<string, string>? Parameters = null,
     string? CallKey = null) : CommandPayload;
+
+/// <summary>
+/// The runtime is about to start an admitted command (ADR-0058, decision 5). A request alone does not say this: a person may approve
+/// a parked command while no run is there to start it. A command that started and has no result was cut off, and is never run again.
+/// </summary>
+public sealed record BeginCommandRunPayload(string WorkItemName, string CallKey) : CommandPayload;
+
+/// <summary>How a command that started came to its end (ADR-0058, decisions 5 and 6).</summary>
+public static class CommandRunOutcomes
+{
+    /// <summary>The program ended by itself, with an exit code.</summary>
+    public const string Exited = "exited";
+
+    /// <summary>It passed its time limit and was killed.</summary>
+    public const string Stopped = "stopped";
+
+    /// <summary>It passed its memory limit and was killed.</summary>
+    public const string OutOfMemory = "out-of-memory";
+
+    /// <summary>The runtime stopped while it ran, so how it ended is not known. It is not run again.</summary>
+    public const string Interrupted = "interrupted";
+
+    /// <summary>The sandbox could not run it.</summary>
+    public const string Failed = "failed";
+
+    public static bool IsKnown(string? outcome) => outcome is Exited or Stopped or OutOfMemory or Interrupted or Failed;
+}
+
+/// <summary>The runtime records how a started command ended: its exit code when it had one, how long it ran, and its cut output.</summary>
+public sealed record CompleteCommandRunPayload(
+    string WorkItemName, string CallKey, string Outcome, int? ExitCode, long DurationMs, string Output) : CommandPayload;
 
 /// <summary>Opens the one step for a work item. A later begin of the same item is rejected; recovery continues this step.</summary>
 /// <summary>Begins a step. <see cref="Inputs"/> are the versions the step pins for its whole run (ADR-0041 decision 4).</summary>
