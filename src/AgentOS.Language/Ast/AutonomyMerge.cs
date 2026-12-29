@@ -17,13 +17,21 @@ public static class AutonomyMerge
     /// <c>deny message</c> has to stop a later <c>allow message Researcher</c> (ADR-0037).</summary>
     public static string ActionKey(AutonomyRule rule)
     {
-        var words = rule.Action.Split(' ', 4, StringSplitOptions.RemoveEmptyEntries);
+        ArgumentNullException.ThrowIfNull(rule);
+        return ActionKey(rule.Verdict, rule.Action);
+    }
+
+    /// <summary>The same key for a rule read from a compiled module.</summary>
+    public static string ActionKey(AutonomyVerdict verdict, string action)
+    {
+        ArgumentNullException.ThrowIfNull(action);
+        var words = action.Split(' ', 4, StringSplitOptions.RemoveEmptyEntries);
         if (words.Length == 0)
         {
             return "";
         }
 
-        var index = rule.Verdict == AutonomyVerdict.RequireApproval && words[0] == "for" ? 1 : 0;
+        var index = verdict == AutonomyVerdict.RequireApproval && words[0] == "for" ? 1 : 0;
         if (index >= words.Length)
         {
             return "";

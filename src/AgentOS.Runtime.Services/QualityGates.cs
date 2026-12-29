@@ -59,7 +59,7 @@ public static partial class QualityGates
 
             var revise = contract.Remediation.FirstOrDefault(step => step.Kind == "revise");
             var retry = contract.Remediation.FirstOrDefault(step => step.Kind == "retry");
-            foreach (var step in contract.Remediation.Where(step => step.Kind is "escalate model" or "request human review"))
+            foreach (var step in contract.Remediation.Where(step => step.Kind is "escalate model" or "reassign" or "request human review"))
             {
                 warnings.Add($"{where}: remediation step '{step.Kind}' is not run yet");
             }
