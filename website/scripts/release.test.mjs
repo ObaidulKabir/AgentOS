@@ -137,6 +137,9 @@ test("one annotated release controls docs, the copied sample, and download links
   }
   assert.match(installers, /Windows installer/);
   assert.match(installers, /SHA256SUMS\.txt/);
+  // The installed product is named as the installer names it, and says how to remove it (AOS-REQ-RUNTIME-INSTALLER-NAME-AND-UNINSTALL AC-4).
+  assert.match(installers, /<strong>Agent4World Runtime<\/strong>/);
+  assert.match(installers, /Uninstall Agent4World Runtime/);
   assert.ok(started.includes('href="/download/#windows-installer"'));
   assert.equal(fs.readdirSync(distDir, { recursive: true }).some((file) => files.includes(path.basename(file))), false);
   assert.ok(read("sitemap.xml").includes("/documentation/guide/Install%20Guide/"));

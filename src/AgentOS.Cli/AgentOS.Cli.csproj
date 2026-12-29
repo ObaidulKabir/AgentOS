@@ -1,6 +1,14 @@
 <Project Sdk="Microsoft.NET.Sdk">
 
   <ItemGroup>
+    <PackageReference Include="ModelContextProtocol" Version="2.4.1" />
+    <EmbeddedResource Include="../../docs/language/aol-reference.md;../../docs/language/aol-guide.md"
+                      LogicalName="AolDocs/%(Filename)%(Extension)" />
+    <EmbeddedResource Include="../../samples/**/*.aol"
+                      LogicalName="AolSamples/%(RecursiveDir)%(Filename)%(Extension)" />
+  </ItemGroup>
+
+  <ItemGroup>
     <ProjectReference Include="..\AgentOS.Client\AgentOS.Client.csproj" />
     <ProjectReference Include="..\AgentOS.Compiler\AgentOS.Compiler.csproj" />
     <ProjectReference Include="..\AgentOS.Gateways\AgentOS.Gateways.csproj" />

@@ -1,21 +1,25 @@
 <Wix xmlns="http://wixtoolset.org/schemas/v4/wxs">
-  <Package Name="Agent4World" Manufacturer="Md. Obaidul Kabir Chowdhury"
+  <!-- The installed product is "Agent4World Runtime", so it is not confused with Agent4World the website and brand
+       (AOS-REQ-RUNTIME-INSTALLER-NAME-AND-UNINSTALL). The upgrade code is unchanged, so this replaces an earlier
+       "Agent4World" install in place. -->
+  <Package Name="Agent4World Runtime" Manufacturer="Md. Obaidul Kabir Chowdhury"
            Version="$(var.ProductVersion)" UpgradeCode="D8D6EA7F-1FF1-482C-BC85-FD96E41862A6"
            Scope="perMachine">
     <!-- MSI compares only the numeric tag core. Replace packages with the
          same core (for example 0.1.0-rc.1 to 0.1.0) without leaving two installs. -->
     <MajorUpgrade AllowSameVersionUpgrades="yes" Schedule="afterInstallInitialize"
-                  DowngradeErrorMessage="A newer version of Agent4World is already installed." />
+                  DowngradeErrorMessage="A newer version of Agent4World Runtime is already installed." />
     <MediaTemplate EmbedCab="yes" />
 
-    <!-- The Agent4World icon for the Start menu shortcut and the installed-apps entry (AOS-REQ-LOGO-BEYOND-WEBSITE).
-         website/scripts/brand.mjs draws it; Test-MsiArtifacts.ps1 checks that both name it. -->
+    <!-- The Agent4World icon for the Start menu shortcuts and the installed-apps entry (AOS-REQ-LOGO-BEYOND-WEBSITE).
+         website/scripts/brand.mjs draws it; Test-MsiArtifacts.ps1 checks that the entry and the shortcuts name it. -->
     <Icon Id="Agent4World.ico" SourceFile="Agent4World.ico" />
     <Property Id="ARPPRODUCTICON" Value="Agent4World.ico" />
 
     <StandardDirectory Id="ProgramFiles64Folder">
-      <Directory Id="InstallFolder" Name="Agent4World">
-        <Component Id="Cli" Guid="81A687B5-32E7-417E-B0FD-3F93993DE36A">
+      <Directory Id="InstallFolder" Name="Agent4World Runtime">
+        <!-- A new component code: its files moved from the "Agent4World" folder. -->
+        <Component Id="Cli" Guid="5AE672AD-2A5A-4F04-9F19-12F54B51AE8A">
           <File Id="AosExe" Source="$(var.BinaryDir)\aos.exe" KeyPath="yes" />
           <Environment Id="MachinePath" Name="PATH" Value="[InstallFolder]" Action="set" Part="last" System="yes" />
         </Component>
@@ -27,7 +31,7 @@
         </Component>
         <Component Id="StartMenuShortcut">
           <File Source="Open-Help.cmd" KeyPath="yes">
-            <Shortcut Id="Agent4WorldShortcut" Directory="Agent4WorldMenuFolder" Name="Agent4World"
+            <Shortcut Id="Agent4WorldShortcut" Directory="Agent4WorldMenuFolder" Name="Agent4World Runtime"
                       WorkingDirectory="InstallFolder" Advertise="yes" Icon="Agent4World.ico" />
           </File>
           <RemoveFolder Id="RemoveStartMenuFolder" Directory="Agent4WorldMenuFolder" On="uninstall" />
@@ -36,14 +40,28 @@
     </StandardDirectory>
 
     <StandardDirectory Id="ProgramMenuFolder">
-      <Directory Id="Agent4WorldMenuFolder" Name="Agent4World" />
+      <Directory Id="Agent4WorldMenuFolder" Name="Agent4World Runtime">
+        <!-- "Uninstall Agent4World Runtime" asks Windows Installer to remove this product; Windows asks the person to
+             confirm and for administrator rights. Test-MsiLifecycle.ps1 removes the product with this shortcut's command.
+             Windows Installer counts Start menu shortcuts as per-user, so the component's key path is a per-user
+             registry value (ICE38, ICE43, ICE57). -->
+        <Component Id="UninstallShortcut" Guid="93E6905E-C62C-4770-8277-E86E50A3640D">
+          <Shortcut Id="UninstallShortcut" Name="Uninstall Agent4World Runtime"
+                    Description="Remove Agent4World Runtime from this computer"
+                    Target="[System64Folder]msiexec.exe" Arguments="/x [ProductCode]" Icon="Agent4World.ico" />
+          <RegistryValue Root="HKCU" Key="Software\Agent4World Runtime" Name="UninstallShortcut" Type="integer" Value="1"
+                         KeyPath="yes" />
+          <RemoveRegistryKey Id="RemoveRuntimeKey" Root="HKCU" Key="Software\Agent4World Runtime" Action="removeOnUninstall" />
+        </Component>
+      </Directory>
     </StandardDirectory>
 
-    <Feature Id="Agent4World" Title="Agent4World">
+    <Feature Id="Agent4World" Title="Agent4World Runtime">
       <ComponentRef Id="Cli" />
       <ComponentRef Id="License" />
       <ComponentRef Id="Notice" />
       <ComponentRef Id="StartMenuShortcut" />
+      <ComponentRef Id="UninstallShortcut" />
     </Feature>
   </Package>
 </Wix>

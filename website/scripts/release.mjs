@@ -190,8 +190,9 @@ export function downloads(release, repositoryUrl, productName = "Agent4World") {
   return `
     <p class="lead">Install from <a href="${escapeHtml(releaseUrl)}">${escapeHtml(productName)} ${tag} on GitHub Releases</a>.</p>
     <h2 id="windows-installer">Windows installer</h2>
-    <p>The installer puts <code>aos</code> on your PATH, adds a Start menu entry, and upgrades an earlier version in place.
-      Uninstall it from Windows' installed apps.</p>
+    <p>The installer, <strong>Agent4World Runtime</strong>, puts <code>aos</code> on your PATH, adds a Start menu folder, and
+      upgrades an earlier version in place. To remove it, open <strong>Uninstall Agent4World Runtime</strong> in that Start menu
+      folder, or uninstall <strong>Agent4World Runtime</strong> from Windows' installed apps.</p>
     <ul>${installers.map(({ label, file }) => `<li><a href="${link(file)}">${label} installer (.msi)</a></li>`).join("")}</ul>
     <p>Its checksum is in SHA256SUMS.txt (below). The <a href="${escapeHtml(releaseUrl)}">release notes</a> say whether this
       release's installer is signed; Windows may warn before running an unsigned one.</p>
