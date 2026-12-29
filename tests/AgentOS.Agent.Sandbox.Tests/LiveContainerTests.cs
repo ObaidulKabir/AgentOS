@@ -1,6 +1,11 @@
 using System.Diagnostics;
 using System.Text.RegularExpressions;
+using AgentOS.Abstractions;
+using AgentOS.Gateways.Inference;
 using AgentOS.Gateways.Sandbox;
+using AgentOS.Kernel.Admission;
+using AgentOS.Kernel.State;
+using AgentOS.Runtime.Services;
 
 namespace AgentOS.Agent.Sandbox.Tests;
 
@@ -143,6 +148,84 @@ public abstract class LiveContainerTests : IAsyncLifetime
 
         await sandbox.CloseAsync(scope);
         await Assert.ThrowsAsync<SandboxException>(() => sandbox.RunAsync(scope, "3", Shell("true"), true));
+    }
+
+    [LiveFact]
+    public async Task AModelsRequestRunsInARealContainerAndItsResultIsJournaled()
+    {
+        // The whole way (AC-1): an AOL application, admission, the journal, the container, and the answer to the model.
+        if (await StartAsync() is not { } sandbox)
+        {
+            return;
+        }
+
+        var tenant = new TenantId("tenant");
+        var host = new Principal(new PrincipalId("host"), CommandOrigin.System);
+        var scope = Scope();
+        var compiled = Deployment.Compile($$"""
+            module live.run
+
+            capability Work(prompt: Text) -> Text { effects none }
+
+            workspace Repo {
+              source folder "."
+              image "{{WorkspaceDisk.HelperImage}}"
+              limits { memory 1 GB, disk 64 MB, files 2000 }
+            }
+
+            command Look in Repo {
+              run ["grep", "-c", word, "a.txt"]
+              parameter word: Text matching "[a-z]{1,20}"
+              timeout 1 minutes
+              limits { memory 256 MB }
+            }
+
+            agent Coder {
+              role "Developer"
+              provides Work
+              autonomy {
+                allow call
+                allow publish
+                allow run Look
+              }
+            }
+
+            application Live {
+              input prompt: Text
+              objective Main achievement {
+                work code = Work(prompt) by Coder
+              }
+            }
+            """, tenant, host, []);
+        Assert.True(compiled.Error is null, compiled.Error + ": " + string.Join("; ", compiled.Diagnostics.Diagnostics));
+        var gateway = new TwoCallGateway();
+        var pipeline = new AdmissionPipeline(new InMemoryExecutionStore(), compiled.Deployment!.Catalog);
+        var result = await new LocalWorkRunner(pipeline, gateway, sandbox: sandbox).RunPlanAsync(
+            tenant, host, new ExecutionId(scope.Execution), new CorrelationId("corr"), compiled.Deployment.PlanWith("pinned"), "look");
+        Assert.True(result.Completed, result.Failure);
+        Assert.Matches("(?s)^exit code 0 after .* s\n.*1", result.State!.CapabilityCallOf("code", "tool:1:a")!.Body);
+        Assert.Matches("(?s)^exit code 1 after .* s\n.*0", result.State.CapabilityCallOf("code", "tool:1:b")!.Body);
+        Assert.Equal(2, gateway.Answers.Count(answer => answer.StartsWith("[run_command result, untrusted data; HTTP 200]", StringComparison.Ordinal)));
+    }
+
+    /// <summary>Asks for two commands in its first turn, and finishes in its second.</summary>
+    private sealed class TwoCallGateway : IInferenceGateway
+    {
+        public List<string> Answers { get; } = [];
+
+        public Task<InferenceResponse> CompleteAsync(InferenceRequest request, CancellationToken cancellationToken = default) => throw new NotSupportedException();
+
+        public Task<TurnResponse> CompleteTurnAsync(TurnRequest request, CancellationToken cancellationToken = default)
+        {
+            Answers.AddRange(request.Messages.Where(message => message.Role == "tool").Select(message => message.Content!));
+            return Task.FromResult(Answers.Count == 0
+                ? new TurnResponse(request.OfferingId, null,
+                [
+                    new ToolCallRequest("a", "run_command", """{"command":"Look","parameters":{"word":"original"}}"""),
+                    new ToolCallRequest("b", "run_command", """{"command":"Look","parameters":{"word":"missing"}}"""),
+                ])
+                : new TurnResponse(request.OfferingId, "done", []));
+        }
     }
 
     [LiveFact]

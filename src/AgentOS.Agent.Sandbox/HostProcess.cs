@@ -1,3 +1,4 @@
+using System.ComponentModel;
 using System.Diagnostics;
 using System.Text;
 
@@ -43,13 +44,13 @@ internal static class HostProcess
     private const int MaxAnswerChars = 64 * 1024 * 1024;
 
     /// <exception cref="TimeoutException">It did not finish in <paramref name="timeout"/>, and was ended.</exception>
-    /// <exception cref="System.ComponentModel.Win32Exception">The program is not installed.</exception>
+    /// <exception cref="Win32Exception">The program is not installed.</exception>
     public static async Task<HostResult> RunAsync(
         string program, IReadOnlyList<string> arguments, TimeSpan timeout, string? folder = null,
         IReadOnlyDictionary<string, string?>? environment = null, Func<Stream, CancellationToken, Task>? input = null, CutOutput? output = null,
         Func<Stream, CancellationToken, Task>? readOutput = null, CancellationToken cancellationToken = default)
     {
-        var info = new ProcessStartInfo(program)
+        var info = new ProcessStartInfo(Find(program))
         {
             UseShellExecute = false,
             CreateNoWindow = true,
@@ -109,6 +110,21 @@ internal static class HostProcess
         }
     }
 
+    /// <summary>
+    /// The program's full path, from the PATH only. Windows would look in the current folder first, and that may be the very project whose
+    /// files are not trusted.
+    /// </summary>
+    internal static string Find(string program)
+    {
+        var name = OperatingSystem.IsWindows() ? program + ".exe" : program;
+        return (Environment.GetEnvironmentVariable("PATH") ?? "").Split(Path.PathSeparator)
+            .Select(folder => folder.Trim().Trim('"'))
+            .Where(Path.IsPathFullyQualified)
+            .Select(folder => Path.Combine(folder, name))
+            .FirstOrDefault(File.Exists)
+            ?? throw new Win32Exception(2, $"'{program}' was not found on the PATH.");
+    }
+
     private static async Task WriteAsync(Process process, Func<Stream, CancellationToken, Task>? input, CancellationToken cancellationToken)
     {
         try
@@ -120,7 +136,7 @@ internal static class HostProcess
 
             process.StandardInput.Close();
         }
-        catch (IOException) when (input is null || process.HasExited || !process.StandardInput.BaseStream.CanWrite)
+        catch (IOException)
         {
             // The program stopped reading; its exit code says why.
         }

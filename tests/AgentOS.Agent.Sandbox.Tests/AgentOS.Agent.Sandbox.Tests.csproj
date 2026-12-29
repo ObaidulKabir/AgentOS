@@ -20,6 +20,7 @@
 
   <ItemGroup>
     <ProjectReference Include="..\..\src\AgentOS.Agent.Sandbox\AgentOS.Agent.Sandbox.csproj" />
+    <ProjectReference Include="..\..\src\AgentOS.Runtime.Services\AgentOS.Runtime.Services.csproj" />
   </ItemGroup>
 
 </Project>

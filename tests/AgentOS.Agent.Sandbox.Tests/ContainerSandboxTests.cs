@@ -144,6 +144,66 @@ public class ContainerSandboxTests
         Assert.DoesNotContain(tool.Calls, call => call[0] == "create");
     }
 
+    [Fact]
+    public async Task ACommandThatMayHaveStartedIsNeverReportedAsNotRun()
+    {
+        // Docker hangs after the command started: "nothing ran" would be a guess, and could make somebody run it again.
+        var (sandbox, tool, _) = await StartAsync();
+        tool.Ready = tool.ReadsInput = true;
+        await sandbox.OpenAsync(Scope, Workspace() with { Location = Directory.CreateTempSubdirectory("aos-empty-").FullName });
+        tool.HangsAfterStart = true;
+        await Assert.ThrowsAsync<SandboxOutcomeUnknownException>(() => sandbox.RunAsync(Scope, "k", Command("true"), workspaceUsed: false));
+        Assert.Contains(tool.Calls, call => call is ["rm", "--force", ..]);
+    }
+
+    [Fact]
+    public async Task AFolderThatCannotBeCopiedIsRefusedAndNothingIsLeft()
+    {
+        var folder = Directory.CreateTempSubdirectory("aos-locked-");
+        var file = Path.Combine(folder.FullName, "locked.txt");
+        try
+        {
+            using (var locked = new FileStream(file, FileMode.Create, FileAccess.ReadWrite, FileShare.None))
+            {
+                var tool = new FakeTool { Probe = "enforced", ReadsInput = true };
+                var sandbox = await ContainerSandbox.StartAsync(tool, Settings, folder.FullName, _ => { }, new WorkspaceCopy(), allowRootEngine: false, CancellationToken.None);
+                var refused = await Assert.ThrowsAsync<SandboxException>(() => sandbox.OpenAsync(Scope, Workspace()));
+                Assert.Contains("locked.txt", refused.Message, StringComparison.Ordinal);
+                Assert.Empty(tool.Volumes);
+            }
+        }
+        finally
+        {
+            folder.Delete(recursive: true);
+        }
+    }
+
+    [Fact]
+    public async Task WhatADeadHostLeftBehindIsRemovedWhenItsTimeIsOver()
+    {
+        var tool = new FakeTool { Probe = "enforced", Listed = "old 1000\nnew 99999999999\nodd\n" };
+        tool.Volumes.UnionWith(["old", "new", "odd"]);
+        await ContainerSandbox.StartAsync(tool, Settings, Path.GetTempPath(), _ => { }, new WorkspaceCopy(), allowRootEngine: false, CancellationToken.None);
+        Assert.Equal(["new", "odd"], tool.Volumes.Order());
+        Assert.Equal(["old"], tool.Calls.Where(call => call is ["rm", ..]).Select(call => call[^1]));
+    }
+
+    [Fact]
+    public void AProgramIsFoundOnThePathAndNeverInTheCurrentFolder()
+    {
+        Assert.True(Path.IsPathFullyQualified(HostProcess.Find("git")));
+        var planted = Path.Combine(Environment.CurrentDirectory, OperatingSystem.IsWindows() ? "aos-planted.exe" : "aos-planted");
+        File.WriteAllText(planted, "");
+        try
+        {
+            Assert.Throws<System.ComponentModel.Win32Exception>(() => HostProcess.Find("aos-planted"));
+        }
+        finally
+        {
+            File.Delete(planted);
+        }
+    }
+
     [Theory]
     [InlineData("""{"images":["ubuntu:latest"]}""")]
     [InlineData("""{"images":[null]}""")]
@@ -167,7 +227,15 @@ public class ContainerSandboxTests
     /// <summary>Answers like Docker Desktop does, and records what it was asked.</summary>
     private sealed class FakeTool : IContainerTool
     {
-        private readonly HashSet<string> _volumes = [];
+        public HashSet<string> Volumes { get; } = [];
+
+        public string Listed { get; init; } = "";
+
+        public bool Ready { get; set; }
+
+        public bool HangsAfterStart { get; set; }
+
+        public bool ReadsInput { get; set; }
 
         public List<IReadOnlyList<string>> Calls { get; } = [];
 
@@ -179,23 +247,34 @@ public class ContainerSandboxTests
             ["SecurityOptions"] = new[] { "name=seccomp,profile=builtin" }, ["Runtimes"] = new Dictionary<string, object> { ["runc"] = new { } },
         };
 
-        public Task<HostResult> RunAsync(
+        public async Task<HostResult> RunAsync(
             IReadOnlyList<string> arguments, TimeSpan timeout, Func<Stream, CancellationToken, Task>? input = null, CutOutput? output = null, CancellationToken cancellationToken = default)
         {
             Calls.Add(arguments);
+            if (HangsAfterStart && arguments is ["container", "inspect", ..])
+            {
+                throw new TimeoutException("no answer");
+            }
+
+            if (ReadsInput && input is not null)
+            {
+                await input(new MemoryStream(), cancellationToken);
+            }
+
             HostResult Say(string text) => new(0, text, "");
             var result = arguments switch
             {
                 ["info", ..] => Say(JsonSerializer.Serialize(Info)),
                 ["image", "inspect", ..] => Say("null"),
-                ["volume", "create", ..] when _volumes.Add(arguments[^1]) => Say(arguments[^1]),
-                ["volume", "inspect", ..] => _volumes.Contains(arguments[^1]) ? Say(arguments[^1]) : new HostResult(1, "", "no such volume"),
-                ["volume", "rm", var name] when _volumes.Remove(name) => Say(name),
+                ["ps", ..] or ["volume", "ls", ..] => Say(Listed),
+                ["volume", "create", ..] when Volumes.Add(arguments[^1]) => Say(arguments[^1]),
+                ["volume", "inspect", ..] => Volumes.Contains(arguments[^1]) ? Say(arguments[^1]) : new HostResult(1, "", "no such volume"),
+                ["volume", "rm", var name] when Volumes.Remove(name) => Say(name),
                 ["run", ..] when arguments.Any(argument => argument.Contains("dd if=/dev/zero", StringComparison.Ordinal)) => Say(Probe),
-                ["run", ..] when arguments.Any(argument => argument.Contains("flock", StringComparison.Ordinal)) => Say("empty /dev/loop3\n"),
+                ["run", ..] when arguments.Any(argument => argument.Contains("flock", StringComparison.Ordinal)) => Say((Ready ? "ready" : "empty") + " /dev/loop3\n"),
                 _ => Say(""),
             };
-            return Task.FromResult(result);
+            return result;
         }
     }
 }
