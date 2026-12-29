@@ -516,8 +516,18 @@ public sealed class PostgresExecutionStore : IExecutionStore, ITimerStore, IExte
             case RunCommandCommit runCommand:
                 var runningCommand = await LockExecutionAsync(connection, tx, runCommand.ExecutionId, ct).ConfigureAwait(false);
                 if (runningCommand is null || runningCommand.Tenant != runCommand.Tenant || runningCommand.Revision != runCommand.ExpectedRevision
-                    || runningCommand.Phase != ExecutionPhase.Running)
+                    || runningCommand.Phase != ExecutionPhase.Running
+                    || (runCommand.Call is { } newCall && runningCommand.CapabilityCallOf(newCall.WorkItemName, newCall.IdempotencyKey) is not null))
                     return new CommitOutcome(CommitOutcomeKind.Conflict, null, null);
+
+                if (runCommand.Call is { } requested)
+                    await ExecuteAsync(connection, tx, ct,
+                        """
+                        insert into kernel.capability_call (execution_id, ordinal, work_item_name, capability, effect_class, idempotency_key, status, body)
+                        values ($1, $2, $3, $4, $5, $6, $7, $8)
+                        """,
+                        runCommand.ExecutionId.Value, (runningCommand.CapabilityCalls?.Count ?? 0) + 1, requested.WorkItemName, requested.Capability,
+                        requested.EffectClass, requested.IdempotencyKey, requested.Status, requested.Body).ConfigureAwait(false);
 
                 await AdvanceAsync(connection, tx, runCommand, runningCommand.Phase, runningCommand.Revision + 1, ct).ConfigureAwait(false);
                 return await CommittedAsync(connection, tx, runCommand, ct).ConfigureAwait(false);

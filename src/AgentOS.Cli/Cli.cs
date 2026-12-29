@@ -1,8 +1,10 @@
 using AgentOS.Resources;
 using AgentOS.Abstractions;
 using AgentOS.Agent;
+using AgentOS.Agent.Sandbox;
 using AgentOS.Compiler.Packaging;
 using AgentOS.Gateways.Inference;
+using AgentOS.Gateways.Sandbox;
 using AgentOS.Kernel.Admission;
 using AgentOS.Kernel.State;
 using AgentOS.Language.Ast;
@@ -41,7 +43,7 @@ public static class Cli
           aos mcp                            Serve AOL docs and read-only language tools over stdio.
           aos calibrate <file.aol> --evaluator <name> --gold <file> --judge <offering> (--recording <file> | --providers <file>) -o <path>
                                              Measure agreement of a model gate criterion with labelled examples.
-          aos run --local (<file.aol> | <file.aopkg>) (--offering <id> | --offerings <file>) (--input <text> | --input-file <path>) (--recording <file> | --turns <file> | --providers <file>) [--tools <file>] [--quality <file>] [--execution <id>] [--profile-offering Agent.profile=<id>]
+          aos run --local (<file.aol> | <file.aopkg>) (--offering <id> | --offerings <file>) (--input <text> | --input-file <path>) (--recording <file> | --turns <file> | --providers <file>) [--tools <file>] [--sandbox <file>] [--quality <file>] [--execution <id>] [--profile-offering Agent.profile=<id>]
                                          Run the first achievement objective's work items with one
                                          pinned offering (independent items run concurrently),
                                          complete the execution, then print the admitted events.
@@ -254,6 +256,7 @@ public static class Cli
         var offeringRecordings = new Dictionary<string, string>(StringComparer.Ordinal);
         string? qualityPath = null;
         string? providersPath = null;
+        string? sandboxPath = null;
         string? turnsPath = null;
         string? toolsPath = null;
         string? execution = null;
@@ -334,6 +337,13 @@ public static class Cli
                         return 2;
                     }
                     break;
+                case "--sandbox":
+                    if (!TakeValue(args, ref i, out sandboxPath))
+                    {
+                        stderr.WriteLine("aos: --sandbox needs a path");
+                        return 2;
+                    }
+                    break;
                 case "--providers":
                     if (!TakeValue(args, ref i, out providersPath))
                     {
@@ -409,6 +419,11 @@ public static class Cli
         if (toolsPath is not null && !File.Exists(toolsPath))
         {
             stderr.WriteLine($"aos: file not found: {toolsPath}");
+            return 3;
+        }
+        if (sandboxPath is not null && !File.Exists(sandboxPath))
+        {
+            stderr.WriteLine($"aos: file not found: {sandboxPath}");
             return 3;
         }
         if (!File.Exists(modelSource))
@@ -535,6 +550,11 @@ public static class Cli
             stderr.WriteLine($"aos: warning: profile '{change.Profile}' of agent '{change.Agent}' has no --profile-offering, so a switch to it keeps offering '{offering}'");
         }
 
+        if (sandboxPath is null && deployment.Commands.Count > 0)
+        {
+            stderr.WriteLine("aos: warning: the application declares commands, and without --sandbox none is offered and none runs");
+        }
+
         ToolCatalog? tools = null;
         IReadOnlyDictionary<string, IEnumerable<TurnResponse>>? turns = null;
         try
@@ -571,8 +591,21 @@ public static class Cli
 
         try
         {
+            ICommandSandbox? sandbox = null;
+            if (sandboxPath is not null && deployment.Commands.Count > 0)
+            {
+                sandbox = await ContainerSandbox.StartAsync(
+                    SandboxSettings.Parse(await File.ReadAllTextAsync(sandboxPath, cancellationToken).ConfigureAwait(false)),
+                    Path.GetDirectoryName(Path.GetFullPath(file))!, line => stderr.WriteLine("aos: sandbox: " + line), cancellationToken).ConfigureAwait(false);
+            }
+
             var selection = catalog is null ? null : new ModelSelection(catalog, deployment.Models!);
-            return await RunAgainstStoreAsync(store, deployment, offering ?? "", profileOfferings, selection, input, gateway, tools, execution, stdout, stderr, cancellationToken).ConfigureAwait(false);
+            return await RunAgainstStoreAsync(store, deployment, offering ?? "", profileOfferings, selection, input, gateway, tools, sandbox, execution, stdout, stderr, cancellationToken).ConfigureAwait(false);
+        }
+        catch (SandboxException ex)
+        {
+            stderr.WriteLine($"aos: sandbox: {ex.Message}");
+            return 1;
         }
         finally
         {
@@ -688,6 +721,19 @@ public static class Cli
         return recordings;
     }
 
+    /// <summary>Deletes a finished execution's workspaces. The work is done, so trouble here is told and does not fail the run.</summary>
+    private static async Task CloseSandboxAsync(ICommandSandbox sandbox, SandboxScope scope, TextWriter stderr, CancellationToken cancellationToken)
+    {
+        try
+        {
+            await sandbox.CloseAsync(scope, cancellationToken).ConfigureAwait(false);
+        }
+        catch (SandboxException ex)
+        {
+            stderr.WriteLine($"aos: warning: the execution's workspace was not deleted: {ex.Message}");
+        }
+    }
+
     private static async Task<int> RunAgainstStoreAsync(
         IExecutionStore store,
         Deployment deployment,
@@ -697,6 +743,7 @@ public static class Cli
         string input,
         IInferenceGateway gateway,
         ToolCatalog? tools,
+        ICommandSandbox? sandbox,
         string? execution,
         TextWriter stdout,
         TextWriter stderr,
@@ -704,7 +751,17 @@ public static class Cli
     {
         var pipeline = new AdmissionPipeline(store, deployment.Catalog);
         var executionId = new ExecutionId(string.IsNullOrWhiteSpace(execution) ? Guid.NewGuid().ToString("n") : execution);
-        var result = await new LocalWorkRunner(pipeline, gateway, tools: tools).RunPlanAsync(
+        var scope = new SandboxScope(deployment.Tenant.Value, executionId.Value);
+        if (sandbox is not null && await store.FindExecutionAsync(executionId, cancellationToken).ConfigureAwait(false) is null)
+        {
+            // The copy is made as the execution starts (ADR-0058, decision 2), so what changes in the folder later does not reach it.
+            foreach (var workspace in deployment.PlanWith(offering).SelectMany(item => item.Commands ?? []).Select(command => command.Workspace).DistinctBy(workspace => workspace.Name))
+            {
+                await sandbox.OpenAsync(scope, workspace, cancellationToken).ConfigureAwait(false);
+            }
+        }
+
+        var result = await new LocalWorkRunner(pipeline, gateway, tools: tools, sandbox: sandbox).RunPlanAsync(
             deployment.Tenant,
             deployment.Host,
             executionId,
@@ -719,6 +776,12 @@ public static class Cli
             wallTime: deployment.WallTime).ConfigureAwait(false);
 
         var state = result.State;
+        if (sandbox is not null && (await store.FindExecutionAsync(executionId, cancellationToken).ConfigureAwait(false))?.Phase.IsTerminal() == true)
+        {
+            // Nothing can read a workspace after its execution until patches are built, so none is left behind.
+            await CloseSandboxAsync(sandbox, scope, stderr, cancellationToken).ConfigureAwait(false);
+        }
+
         if (!result.Completed || state is null)
         {
             // Many failures carry no state, so the store is asked. The reason comes last, where it is seen after long work.

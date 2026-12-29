@@ -57,6 +57,27 @@ jobs:
           name: test-results
           path: "**/*.trx"
 
+  sandbox:
+    # Real containers, and commands that try to get out of them (ADR-0058): once in a normal container and once
+    # under gVisor. The other jobs skip these tests. This machine is thrown away, so its Docker may run as root.
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-dotnet@v4
+        with:
+          global-json-file: global.json
+
+      - name: Install gVisor
+        run: bash .github/sandbox/install-gvisor.sh
+
+      - name: Test
+        env:
+          AGENTOS_SANDBOX_LIVE: personal,server
+        run: dotnet test tests/AgentOS.Agent.Sandbox.Tests --configuration Release --logger "console;verbosity=normal"
+
   dependencies:
     # The dependency policy (ADR-0061). Restore refuses a package that differs from its lock file or has a known
     # vulnerability; the check after it refuses a licence that is neither allowed nor recorded.

@@ -1172,6 +1172,61 @@ public class PostgresExecutionStoreTests : IAsyncLifetime
     }
 
     [Fact]
+    public async Task ACommandsRequestStartAndResultSurviveReopening()
+    {
+        // ADR-0058, decision 5: a host that resumes must be able to tell "admitted", "started" and "ended" apart.
+        var execution = new ExecutionId("exec-command");
+        var coder = new Principal(new PrincipalId("Coder"), CommandOrigin.Agent);
+        var catalog = new AdmissionCatalog(
+            [Operator.Id, coder.Id],
+            [
+                new Grant(Acme, Operator.Id, AdmissionActions.StartExecution),
+                new Grant(Acme, Operator.Id, AdmissionActions.RecordStep),
+                new Grant(Acme, coder.Id, AdmissionActions.CommandRun),
+            ],
+            [new AutonomyConstraint(coder.Id, AdmissionActions.RunCommand("Build"), AutonomyVerdict.Allow)],
+            commands: [new DeclaredCommand("Build", "Repo", [new DeclaredCommandArgument("make", false)], [])]);
+
+        async Task<AdmissionResult> SubmitAsync(Func<ExecutionState, CommandEnvelope> next)
+        {
+            using var store = new PostgresExecutionStore(ConnectionString);
+            var result = await new AdmissionPipeline(store, catalog).SubmitAsync(next((await store.FindExecutionAsync(execution))!));
+            Assert.True(result.Accepted, result.Message);
+            return result;
+        }
+
+        async Task<ExecutionState> ReopenAsync()
+        {
+            using var store = new PostgresExecutionStore(ConnectionString);
+            return (await store.FindExecutionAsync(execution))!;
+        }
+
+        using (var store = new PostgresExecutionStore(ConnectionString))
+        {
+            Assert.True((await new AdmissionPipeline(store, catalog).SubmitAsync(Start(execution))).Accepted);
+        }
+
+        await SubmitAsync(state => ModelCall(execution, "step", CommandTypes.BeginStep, state.Revision, new BeginStepPayload("code", 1, null, "Coder")));
+        await SubmitAsync(state => new CommandEnvelope(
+            new CommandId("cmd-run"), "run", CommandTypes.RunCommand, 1, new SubjectRef(SubjectKinds.Execution, execution.Value),
+            state.Revision, coder, Acme, execution, new CorrelationId("corr"), null, new RunCommandPayload("code", "Build", null, "tool:1:a")));
+        var admitted = await ReopenAsync();
+        Assert.Null(admitted.CapabilityCallOf("code", "tool:1:a")!.Status);
+        Assert.Null(admitted.CapabilityCallOf("code", BuiltInTools.StartedKey("tool:1:a")));
+
+        await SubmitAsync(state => ModelCall(execution, "begin", CommandTypes.BeginCommandRun, state.Revision, new BeginCommandRunPayload("code", "tool:1:a")));
+        var started = await ReopenAsync();
+        Assert.Null(started.CapabilityCallOf("code", "tool:1:a")!.Status);
+        Assert.NotNull(started.CapabilityCallOf("code", BuiltInTools.StartedKey("tool:1:a")));
+
+        await SubmitAsync(state => ModelCall(execution, "end", CommandTypes.CompleteCommandRun, state.Revision,
+            new CompleteCommandRunPayload("code", "tool:1:a", CommandRunOutcomes.Exited, 2, 1500, "no rule to make target")));
+        var ended = (await ReopenAsync()).CapabilityCallOf("code", "tool:1:a")!;
+        Assert.Equal(200, ended.Status);
+        Assert.StartsWith("exit code 2 after 1.5 s", ended.Body, StringComparison.Ordinal);
+    }
+
+    [Fact]
     public async Task ASplitAndItsRecordedAnswerSurviveReopening()
     {
         var execution = new ExecutionId("exec-split");

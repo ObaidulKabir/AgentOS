@@ -255,12 +255,17 @@ public sealed class InMemoryExecutionStore : IExecutionStore, ITimerStore, IExte
                     if (!_executions.TryGetValue(runCommand.ExecutionId, out var runningCmd)
                         || runningCmd.Tenant != runCommand.Tenant
                         || runningCmd.Revision != runCommand.ExpectedRevision
-                        || runningCmd.Phase != ExecutionPhase.Running)
+                        || runningCmd.Phase != ExecutionPhase.Running
+                        || (runCommand.Call is { } newCall && runningCmd.CapabilityCallOf(newCall.WorkItemName, newCall.IdempotencyKey) is not null))
                     {
                         return new CommitOutcome(CommitOutcomeKind.Conflict, null, null);
                     }
 
-                    var advanced = runningCmd with { Revision = runningCmd.Revision + 1 };
+                    var advanced = runningCmd with
+                    {
+                        CapabilityCalls = runCommand.Call is { } requested ? (runningCmd.CapabilityCalls ?? []).Append(requested).ToArray() : runningCmd.CapabilityCalls,
+                        Revision = runningCmd.Revision + 1,
+                    };
                     AppendExecution(advanced, runCommand.Event, advanced.Revision);
                     _executions[advanced.Id] = advanced;
                     _idempotency[idemKey] = runCommand.Idempotency;

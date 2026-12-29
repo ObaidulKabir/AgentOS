@@ -20,6 +20,7 @@
       "src\\AgentOS.Quality\\AgentOS.Quality.csproj",
       "src\\AgentOS.Resources\\AgentOS.Resources.csproj",
       "src\\AgentOS.Runtime.Services\\AgentOS.Runtime.Services.csproj",
+      "tests\\AgentOS.Agent.Sandbox.Tests\\AgentOS.Agent.Sandbox.Tests.csproj",
       "tests\\AgentOS.Api.Tests\\AgentOS.Api.Tests.csproj",
       "tests\\AgentOS.ArchitectureTests\\AgentOS.ArchitectureTests.csproj",
       "tests\\AgentOS.Cli.Tests\\AgentOS.Cli.Tests.csproj",

@@ -406,10 +406,11 @@ public sealed record AllocationCommit(
     long ExpectedRevision,
     WorkAllocation? Allocation) : CommitRequest(Tenant, ExecutionId, Idempotency, Event);
 
-/// <summary>Records an admitted request to run a declared command (ADR-0058, slice 1 — no sandbox runs yet).</summary>
+/// <summary>Records an admitted request to run a declared command and, when it came from a model's tool call, journals that call as unanswered (ADR-0058).</summary>
 public sealed record RunCommandCommit(
     TenantId Tenant,
     ExecutionId ExecutionId,
     IdempotencyRecord Idempotency,
     PendingEvent Event,
-    long ExpectedRevision) : CommitRequest(Tenant, ExecutionId, Idempotency, Event);
+    long ExpectedRevision,
+    CapabilityCallJournal? Call = null) : CommitRequest(Tenant, ExecutionId, Idempotency, Event);

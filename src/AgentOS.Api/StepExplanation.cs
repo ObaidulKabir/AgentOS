@@ -110,6 +110,8 @@ public static partial class StepExplainer
         [EventTypes.DelegationAccepted] = CommandTypes.AcceptDelegation,
         [EventTypes.ToolAnswerRecorded] = CommandTypes.RecordToolAnswer,
         [EventTypes.CommandRunRequested] = CommandTypes.RunCommand,
+        [EventTypes.CommandRunStarted] = CommandTypes.BeginCommandRun,
+        [EventTypes.CommandRunCompleted] = CommandTypes.CompleteCommandRun,
         [EventTypes.QuestionAsked] = CommandTypes.AskQuestion,
         [EventTypes.QuestionAnswered] = CommandTypes.AnswerQuestion,
         [EventTypes.ExecutionFailed] = CommandTypes.FailExecution,

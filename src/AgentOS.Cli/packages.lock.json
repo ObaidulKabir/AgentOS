@@ -111,6 +111,12 @@
           "AgentOS.Resources": "[1.0.0, )"
         }
       },
+      "agentos.agent.sandbox": {
+        "type": "Project",
+        "dependencies": {
+          "AgentOS.Gateways": "[1.0.0, )"
+        }
+      },
       "agentos.client": {
         "type": "Project"
       },
