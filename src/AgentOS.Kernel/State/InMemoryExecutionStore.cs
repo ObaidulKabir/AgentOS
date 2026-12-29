@@ -251,6 +251,21 @@ public sealed class InMemoryExecutionStore : IExecutionStore, ITimerStore, IExte
                     _idempotency[idemKey] = allocation.Idempotency;
                     return new CommitOutcome(CommitOutcomeKind.Committed, allocation.Idempotency, allocated);
 
+                case RunCommandCommit runCommand:
+                    if (!_executions.TryGetValue(runCommand.ExecutionId, out var runningCmd)
+                        || runningCmd.Tenant != runCommand.Tenant
+                        || runningCmd.Revision != runCommand.ExpectedRevision
+                        || runningCmd.Phase != ExecutionPhase.Running)
+                    {
+                        return new CommitOutcome(CommitOutcomeKind.Conflict, null, null);
+                    }
+
+                    var advanced = runningCmd with { Revision = runningCmd.Revision + 1 };
+                    AppendExecution(advanced, runCommand.Event, advanced.Revision);
+                    _executions[advanced.Id] = advanced;
+                    _idempotency[idemKey] = runCommand.Idempotency;
+                    return new CommitOutcome(CommitOutcomeKind.Committed, runCommand.Idempotency, advanced);
+
                 case InvokeCapabilityCommit invoke:
                     if (!_executions.TryGetValue(invoke.ExecutionId, out var invoking)
                         || invoking.Tenant != invoke.Tenant

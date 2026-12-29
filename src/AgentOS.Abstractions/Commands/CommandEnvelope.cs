@@ -51,6 +51,7 @@ public static class CommandTypes
     public const string AskQuestion = "AskQuestion";
     public const string AnswerQuestion = "AnswerQuestion";
     public const string DecideApproval = "DecideApproval";
+    public const string RunCommand = "RunCommand";
     public const string SetTimer = "SetTimer";
     public const string CancelTimer = "CancelTimer";
     public const string FireTimer = "FireTimer";
@@ -90,6 +91,7 @@ public static class EventTypes
     public const string QuestionAnswered = "Question.Answered";
     public const string ApprovalRequested = "Approval.Requested";
     public const string ApprovalDecided = "Approval.Decided";
+    public const string CommandRunRequested = "Command.RunRequested";
     public const string TimerSet = "Timer.Set";
     public const string TimerCancelled = "Timer.Cancelled";
     public const string TimerFired = "Timer.Fired";
@@ -261,6 +263,17 @@ public sealed record AnswerQuestionPayload(string QuestionId, string Answer) : C
 /// It is admitted under <c>approval.decide</c>; only a person holding the role the request names may decide.
 /// </summary>
 public sealed record DecideApprovalPayload(string ApprovalId, bool Approved, string? Reason = null) : CommandPayload;
+
+/// <summary>
+/// An agent requests to run a declared command in a declared workspace (ADR-0058, decisions 4 and 5).
+/// It is admitted under <c>command.run</c>; admission refuses undeclared commands, agents without an allow rule,
+/// and parameters that do not match their declared types or patterns before anything runs.
+/// </summary>
+public sealed record RunCommandPayload(
+    string WorkItemName,
+    string CommandName,
+    IReadOnlyDictionary<string, string>? Parameters = null,
+    string? CallKey = null) : CommandPayload;
 
 /// <summary>Opens the one step for a work item. A later begin of the same item is rejected; recovery continues this step.</summary>
 /// <summary>Begins a step. <see cref="Inputs"/> are the versions the step pins for its whole run (ADR-0041 decision 4).</summary>

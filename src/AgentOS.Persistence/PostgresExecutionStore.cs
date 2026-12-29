@@ -513,6 +513,15 @@ public sealed class PostgresExecutionStore : IExecutionStore, ITimerStore, IExte
                 await AdvanceAsync(connection, tx, allocation, allocating.Phase, allocating.Revision + 1, ct).ConfigureAwait(false);
                 return await CommittedAsync(connection, tx, allocation, ct).ConfigureAwait(false);
 
+            case RunCommandCommit runCommand:
+                var runningCommand = await LockExecutionAsync(connection, tx, runCommand.ExecutionId, ct).ConfigureAwait(false);
+                if (runningCommand is null || runningCommand.Tenant != runCommand.Tenant || runningCommand.Revision != runCommand.ExpectedRevision
+                    || runningCommand.Phase != ExecutionPhase.Running)
+                    return new CommitOutcome(CommitOutcomeKind.Conflict, null, null);
+
+                await AdvanceAsync(connection, tx, runCommand, runningCommand.Phase, runningCommand.Revision + 1, ct).ConfigureAwait(false);
+                return await CommittedAsync(connection, tx, runCommand, ct).ConfigureAwait(false);
+
             case InvokeCapabilityCommit invoke:
                 var invoking = await LockExecutionAsync(connection, tx, invoke.ExecutionId, ct).ConfigureAwait(false);
                 if (invoking is null || invoking.Tenant != invoke.Tenant || invoking.Revision != invoke.ExpectedRevision

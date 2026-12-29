@@ -445,6 +445,66 @@ public class PostgresExecutionStoreTests : IAsyncLifetime
     }
 
     [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task ADeclaredCommandIsRecordedOnceAndSurvivesReopening(bool needsApproval)
+    {
+        var execution = new ExecutionId("exec-run-command");
+        var coder = new Principal(new PrincipalId("Coder"), CommandOrigin.Agent);
+        var reviewer = new Principal(new PrincipalId("reviewer"), CommandOrigin.Human);
+        var now = new DateTimeOffset(2026, 12, 30, 0, 0, 0, TimeSpan.Zero);
+        const string app = "command-demo";
+        await using var access = await AccessRegistry.OpenAsync(new InMemoryAccessStore());
+        await access.ApplyAsync(new AccessRecords(
+            [new AccessTenant(Acme, ["local"])], [new AccessPrincipal(Acme, reviewer.Id, PrincipalKind.Human)],
+            [new Grant(Acme, reviewer.Id, AdmissionActions.DecideApproval)],
+            [new RoleBinding(Acme, app, "editor", [reviewer.Id], [])]), now);
+        var catalog = new AdmissionCatalog(
+            [Operator.Id, coder.Id],
+            [
+                new Grant(Acme, Operator.Id, AdmissionActions.StartExecution),
+                new Grant(Acme, Operator.Id, AdmissionActions.RecordStep),
+                new Grant(Acme, coder.Id, AdmissionActions.CommandRun),
+            ],
+            autonomy: [new AutonomyConstraint(coder.Id, AdmissionActions.RunCommand("Test"),
+                needsApproval ? AutonomyVerdict.RequireApproval : AutonomyVerdict.Allow, Role: needsApproval ? "editor" : null)],
+            access: access,
+            commands: [new DeclaredCommand("Test", "Repo", [new("dotnet", false), new("filter", true)], [new("filter", "Text", "[a-z]+")])]);
+        CommandEnvelope Cmd(string key, string kind, Principal actor, long? revision, CommandPayload payload) =>
+            new(new CommandId("cmd-" + key), key, kind, 1, new SubjectRef(SubjectKinds.Execution, execution.Value), revision,
+                actor, Acme, execution, new CorrelationId("corr-run-command"), null, payload);
+
+        CommandEnvelope run;
+        using (var store = await PostgresExecutionStore.OpenAsync(ConnectionString))
+        {
+            var pipeline = new AdmissionPipeline(store, catalog, new FixedClock(now));
+            var started = await pipeline.SubmitAsync(Cmd("start", CommandTypes.StartExecution, Operator, null, new StartExecutionPayload(app)));
+            var begun = await pipeline.SubmitAsync(Cmd("begin", CommandTypes.BeginStep, Operator, started.State!.Revision, new BeginStepPayload("code", 1, Agent: "Coder")));
+            Assert.True(begun.Accepted, begun.Message);
+            run = Cmd("run", CommandTypes.RunCommand, coder, begun.State!.Revision,
+                new RunCommandPayload("code", "Test", new Dictionary<string, string> { ["filter"] = "unit" }));
+            var result = await pipeline.SubmitAsync(run);
+            Assert.Equal(!needsApproval, result.Accepted);
+        }
+
+        using var reopened = await PostgresExecutionStore.OpenAsync(ConnectionString);
+        var after = new AdmissionPipeline(reopened, catalog, new FixedClock(now.AddMinutes(1)));
+        var state = (await reopened.FindExecutionAsync(execution))!;
+        if (needsApproval)
+        {
+            var decided = await after.SubmitAsync(Cmd("approve", CommandTypes.DecideApproval, reviewer, state.Revision,
+                new DecideApprovalPayload(Assert.Single(state.Approvals!).Id, true)));
+            Assert.True(decided.Accepted, decided.Message);
+        }
+
+        Assert.True((await after.SubmitAsync(run)).Duplicate);
+        var recorded = Assert.Single(await reopened.ExecutionEventsAsync(execution), e => e.Type == EventTypes.CommandRunRequested);
+        using var payload = System.Text.Json.JsonDocument.Parse(recorded.PayloadJson);
+        Assert.Equal("Test", payload.RootElement.GetProperty("commandName").GetString());
+        Assert.Equal("unit", payload.RootElement.GetProperty("parameters").GetProperty("filter").GetString());
+    }
+
+    [Theory]
     [InlineData(true)]
     [InlineData(false)]
     public async Task ParkedApprovalSurvivesRestartAndIsEitherAppliedOnceOrExpires(bool expires)

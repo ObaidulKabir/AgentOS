@@ -71,7 +71,7 @@ Punctuation        = "{" | "}" | "(" | ")" | "[" | "]" | "," | ":" | ";" | "@" |
 
 **Numbers.** `42` is an integer and `0.95` is a decimal. A decimal needs digits on both sides of the point. An integer may end in a magnitude letter written directly after it: `128k` is 128,000, `2m` is 2,000,000 and `1b` is 1,000,000,000. `m` means million, never minutes: write minutes as `30 min`. A magnitude letter cannot follow a decimal.
 
-**Quantities.** In an expression, a number followed on the same line by a unit word is one quantity: `2 USD`, `30 min`, `128k tokens`, `1.5 hours`. The unit words are `USD`, `EUR`, `GBP`, `tokens`, `min`, `sec`, `hour`, `hours`, `day`, `days` and `ms`. A `%` written directly after a number, with no space, makes a percentage: `80%`. With a space, `80 % 7` is the remainder operator.
+**Quantities.** In an expression, a number followed on the same line by a unit word is one quantity: `2 USD`, `30 min`, `128k tokens`, `1.5 hours`. The unit words are `USD`, `EUR`, `GBP`, `tokens`, `min`, `sec`, `hour`, `hours`, `day`, `days` and `ms`, and, for [workspaces and commands](#workspaces-and-commands), `minute`, `minutes`, `second`, `seconds`, `B`, `KB`, `MB`, `GB`, `KiB`, `MiB`, `GiB` and `cores`. A `%` written directly after a number, with no space, makes a percentage: `80%`. With a space, `80 % 7` is the remainder operator.
 
 **Strings.** A string is in single or double quotes and stays on one line. A backslash escapes the next character: `\n`, `\t` and `\r` are a new line, a tab and a carriage return. Any other escaped character stands for itself, as in `\'`, `\"` and `\\`. A triple-quoted string, `"""…"""`, may span lines and has no escapes. Its first and last lines are dropped when blank, and the indentation its lines have in common is removed. That suits instructions:
 
@@ -100,10 +100,10 @@ qualifiedName   = Identifier { "." Identifier } ;
 import          = "import" qualifiedName [ "as" Identifier ] ;
 declaration     = [ "public" ] ( typeDecl | artifactDecl | enumDecl | unionDecl
                 | capabilityDecl | agentDecl | traitDecl | contractDecl
-                | evaluatorDecl | applicationDecl | testDecl ) ;
+                | evaluatorDecl | applicationDecl | testDecl | workspaceDecl | commandDecl ) ;
 ```
 
-An import is recorded, but it is not resolved against another file yet. `public` is accepted before every declaration. It is recorded on `type`, `artifact`, `enum`, `union`, `capability`, `agent`, `contract` and `evaluator`, and has no effect on `trait`, `application` and `test`.
+An import is recorded, but it is not resolved against another file yet. `public` is accepted before every declaration. It is recorded on `type`, `artifact`, `enum`, `union`, `capability`, `agent`, `contract`, `evaluator`, `workspace` and `command`, and has no effect on `trait`, `application` and `test`.
 
 ### Types
 
@@ -190,6 +190,7 @@ ruleWords       = { ? any token except "where", "allow", "deny", "require" and "
 
 - The first word is the action, such as `call`, `publish`, `spend` or `delegate`. `call X` is the separate action of calling capability `X`.
 - `ask by role R` lets the agent ask a person holding role `R`. It may end with a deadline, `within 30m`.
+- `run C` lets the agent run the declared command `C`. `read W` and `write W` are for the files of the workspace `W`; they are not enforced yet, because agents have no file tools yet. The name must be declared in the module.
 - `require approval A` may name who approves, `by role R`, and a deadline, `within 2 h`.
 - In a deadline, the units are `ms`, `s`, `m`, `h` and `d`, so in rule words `30m` is 30 minutes. In an expression, `30m` is the number 30,000,000.
 
@@ -441,6 +442,53 @@ givenStmt       = "given" Identifier [ ":" typeRef ] "=" expression ;
 
 A test checks the specification without running an agent: `given` binds a name, and `expect` asserts an expression. `aos test` runs every test. In a test, `fixture("path.json")` loads a JSON file, as the guide describes.
 
+### Workspaces and commands
+
+```ebnf
+workspaceDecl   = "workspace" Identifier "{" { workspaceMember | ";" } "}" ;
+workspaceMember = "source" ( "git" StringLiteral [ "at" "commit" StringLiteral ] | "folder" StringLiteral )
+                | "image" StringLiteral
+                | workspaceLimits ;
+workspaceLimits = "limits" "{" { ( "memory" | "disk" | "files" ) expression | "," | ";" } "}" ;
+commandDecl     = "command" Identifier "in" Identifier "{" { commandMember | ";" } "}" ;
+commandMember   = "run" expression
+                | "parameter" Identifier ":" typeRef "matching" StringLiteral
+                | "hosts" expression
+                | "timeout" expression
+                | commandLimits ;
+commandLimits   = "limits" "{" { ( "cpu" | "memory" | "output" | "timeout" ) expression | "," | ";" } "}" ;
+```
+
+A command is a program an agent may ask to run, and a workspace is the copy of the files it runs on ([ADR-0058](../architecture/decisions/0058-isolated-commands-and-workspace-files.md)). The compiler and the runtime check them, but **nothing runs a command yet**. The words above are not reserved, so they can still be used as names.
+
+**Workspaces.** The source is a git repository at a pinned commit, or a folder that is copied. An image is pinned by its digest. The largest limits are 32 GB of memory, 50 GB of disk and 200,000 files.
+
+**Commands.** `run` is a list: the program, then its arguments. Text in quotes is fixed, and a bare name is a parameter, whose value the agent fills in. Each parameter has a type (`Text`, `Int`, `Decimal` or `Bool`) and a pattern, which is a .NET regular expression. The pattern must match the whole value, even without `^` and `$`. `hosts` lists the exact host names the command may reach. The largest limits are 1 hour, 16 cores, 32 GB of memory and 10 MB of output.
+
+An agent may run a command only when one of its rules allows it.
+
+```aol
+module ref.commands
+
+workspace Repo {
+  source git "https://github.com/acme/shop" at commit "0123456789abcdef0123456789abcdef01234567"
+  image "mcr.microsoft.com/dotnet/sdk@sha256:0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef"
+  limits { memory 4 GB, disk 10 GB, files 50000 }
+}
+
+command Test in Repo {
+  run ["dotnet", "test", "--no-restore", "--filter", filter]
+  parameter filter: Text matching "[A-Za-z0-9_.]{1,100}"
+  timeout 10 minutes
+  limits { cpu 2, memory 4 GB, output 64 KB }
+}
+
+agent Coder {
+  role "You fix failing tests."
+  autonomy { allow run Test }
+}
+```
+
 ### Expressions
 
 Expressions follow [CEL](https://cel.dev). They appear in refinements, defaults, rule conditions, contract criteria, reaction guards and tests.
@@ -468,7 +516,8 @@ primary         = "(" expression ")" | matchExpr | listLiteral | mapLiteral
 name            = Identifier | Keyword ;  (* a keyword other than true, false, null, match and not *)
 number          = IntLiteral | DecimalLiteral ;
 unit            = "%" | unitWord ;  (* "%" directly after the number; a unit word on the same line *)
-unitWord        = "USD" | "EUR" | "GBP" | "tokens" | "min" | "sec" | "hour" | "hours" | "day" | "days" | "ms" ;
+unitWord        = "USD" | "EUR" | "GBP" | "tokens" | "min" | "sec" | "hour" | "hours" | "day" | "days" | "ms"
+                | "minute" | "minutes" | "second" | "seconds" | "B" | "KB" | "MB" | "GB" | "KiB" | "MiB" | "GiB" | "cores" ;
 listLiteral     = "[" [ expression { "," expression } ] "]" ;
 mapLiteral      = "{" [ mapEntry { "," mapEntry } ] "}" ;
 mapEntry        = expression ":" expression ;
@@ -676,7 +725,7 @@ The [language architecture](../architecture/02-aol-language.md) and [resource an
 brief.aol(4,1): error AOL3002: 'Note' is already declared in this module
 ```
 
-- **Errors and warnings.** Errors make `aos check` fail. Warnings are printed, but the check still passes. Five codes are warnings: AOL3006, AOL3008, AOL3013, AOL3022 and AOL3031. Each is about a name the compiler cannot confirm, which may still be right.
+- **Errors and warnings.** Errors make `aos check` fail. Warnings are printed, but the check still passes. Six codes are warnings: AOL3006, AOL3008, AOL3013, AOL3022, AOL3031 and AOL3043. AOL3043 is about a command that is a shell. Each of the others is about a name the compiler cannot confirm, which may still be right.
 - **Stages.** The first digit says which stage found the problem: 1 when reading characters (the lexer), 2 when reading the grammar (the parser), 3 when checking what the declarations mean (the checker). The checker runs even when the parser found errors.
 - **Fix the first problem first.** After an error, the parser skips one token at a time until it can go on, so one mistake often brings more messages after it. The examples below say when that happens.
 - **Positions.** The line and column are where the compiler noticed the problem. For a problem with a whole declaration, they point at the declaration's last line, column 1. For a comment or string that is never closed, they point at the end of the file, and the column can come out wrong.
@@ -684,7 +733,7 @@ brief.aol(4,1): error AOL3002: 'Note' is already declared in this module
 
 [`LanguageReferenceTests`](../../tests/AgentOS.Language.Tests/LanguageReferenceTests.cs) checks this section against the compiler. Every code the compiler can report is listed here, and nothing else is. Each example must report its code first, with one of the messages listed for that code. Each message listed must come up in at least one example.
 
-### Reading characters: AOL1000 to AOL1003
+### Reading characters: AOL1000 to AOL1004
 
 #### AOL1000
 
@@ -754,6 +803,21 @@ module ref.errors
 agent Helper {
   role "You help.
 }
+```
+
+#### AOL1004
+
+A number is too large.
+
+- **Severity:** error, from the lexer.
+- **Message:** `The number '{text}' is too large`
+- **Cause:** A whole number can be at most 9,223,372,036,854,775,807, counting a magnitude letter such as `b`. A decimal can have about 28 digits before the point.
+- **Fix:** Use a smaller number.
+
+```aol error AOL1004
+module ref.errors
+
+type Big { size: Int = 99999999999999999999 }
 ```
 
 ### Reading the grammar: AOL2001 to AOL2099
@@ -1243,6 +1307,108 @@ application Briefing {
 }
 ```
 
+#### AOL2025
+
+A workspace's source is not written in a form the parser knows.
+
+- **Severity:** error, from the parser.
+- **Message:** `Expected 'commit' after 'at' in workspace git source`
+- **Message:** `Unsupported workspace source kind '{kind}' (expected 'git' or 'folder')`
+- **Cause:** A source is `git "<url>" at commit "<sha>"` or `folder "<path>"`.
+- **Fix:** Write one of those two forms.
+
+```aol error AOL2025
+module ref.errors
+
+workspace Repo {
+  source git "https://github.com/acme/shop" at "0123456789abcdef"
+}
+```
+
+```aol error AOL2025
+module ref.errors
+
+workspace Repo {
+  source zip "repo.zip"
+}
+```
+
+#### AOL2026
+
+A workspace holds something it cannot hold.
+
+- **Severity:** error, from the parser.
+- **Message:** `'{text}' is not a supported workspace member (expected 'source', 'image' or 'limits')`
+- **Cause:** A workspace has a source, an image and limits, and nothing else.
+- **Fix:** Remove the member, or move it to the command it belongs to.
+
+```aol error AOL2026
+module ref.errors
+
+workspace Repo {
+  source folder "./repo"
+  timeout 5 minutes
+}
+```
+
+#### AOL2027
+
+A workspace has a limit the parser does not know.
+
+- **Severity:** error, from the parser.
+- **Message:** `Unknown workspace limit '{text}' (expected 'memory', 'disk' or 'files')`
+- **Cause:** Processor time, output and run time are limits of a command, not of a workspace.
+- **Fix:** Use `memory`, `disk` or `files`, or move the limit to the command.
+
+```aol error AOL2027
+module ref.errors
+
+workspace Repo {
+  source folder "./repo"
+  limits { cpu 2 }
+}
+```
+
+#### AOL2028
+
+A command holds something it cannot hold.
+
+- **Severity:** error, from the parser.
+- **Message:** `'{text}' is not a supported command member (expected 'run', 'parameter', 'hosts', 'timeout' or 'limits')`
+- **Cause:** The parser found another word in the command's body.
+- **Fix:** Use one of the members in the message. An image belongs to the workspace.
+
+```aol error AOL2028
+module ref.errors
+
+workspace Repo { source folder "./repo" }
+
+command Test in Repo {
+  run ["dotnet", "test"]
+  image "sdk"
+}
+```
+
+#### AOL2029
+
+A command has a limit the parser does not know.
+
+- **Severity:** error, from the parser.
+- **Message:** `Unknown command limit '{text}' (expected 'cpu', 'memory', 'output' or 'timeout')`
+- **Cause:** Disk space and the number of files are limits of the workspace.
+- **Fix:** Use a limit in the message, or move the limit to the workspace.
+
+```aol error AOL2029
+module ref.errors
+
+workspace Repo { source folder "./repo" }
+
+command Test in Repo {
+  run ["dotnet", "test"]
+  limits { disk 1 GB }
+}
+```
+
 #### AOL2099
 
 Extra words after a reaction's guard.
@@ -1258,7 +1424,7 @@ This example is the text of a guard, not a module:
 event.scope == execution done
 ```
 
-### Checking what declarations mean: AOL3001 to AOL3033
+### Checking what declarations mean: AOL3001 to AOL3046
 
 #### AOL3001
 
@@ -1945,6 +2111,429 @@ agent Helper {
 }
 ```
 
+#### AOL3034
+
+A command names a workspace that is not declared.
+
+- **Severity:** error, from the checker.
+- **Message:** `Command '{name}' references workspace '{workspace}', which is not declared in this module`
+- **Cause:** The name after `in` must be a workspace in the same module.
+- **Fix:** Declare the workspace, or correct the name.
+
+```aol error AOL3034
+module ref.errors
+
+command Test in Repo { run ["dotnet", "test"] }
+```
+
+#### AOL3035
+
+A command's `run` is missing, or is not a list of a program and its arguments.
+
+- **Severity:** error, from the checker.
+- **Message:** `Command '{name}' must declare 'run ["program", ...]' as a non-empty list`
+- **Message:** `Command '{name}': 'run' must be a list of program and arguments (e.g. ["dotnet", "test"]), not a single string or expression`
+- **Message:** `Command '{name}': 'run' list must contain at least the program name`
+- **Message:** `Command '{name}': the first element of 'run' must be a non-empty program string literal`
+- **Message:** `Command '{name}': 'run' argument '{argument}' is not a declared parameter of this command`
+- **Message:** `Command '{name}': each 'run' argument must be a string literal or a declared parameter name`
+- **Cause:** The runtime starts a program with a list of arguments, not a line of shell text. The program is fixed text. Each argument is fixed text or the name of a parameter.
+- **Fix:** Write each argument as its own item, as in `run ["dotnet", "test", filter]`, and declare each parameter.
+
+```aol error AOL3035
+module ref.errors
+
+workspace Repo { source folder "./repo" }
+
+command Test in Repo {
+  timeout 5 minutes
+}
+```
+
+```aol error AOL3035
+module ref.errors
+
+workspace Repo { source folder "./repo" }
+
+command Test in Repo {
+  run "dotnet test"
+}
+```
+
+```aol error AOL3035
+module ref.errors
+
+workspace Repo { source folder "./repo" }
+
+command Test in Repo {
+  run []
+}
+```
+
+```aol error AOL3035
+module ref.errors
+
+workspace Repo { source folder "./repo" }
+
+command Test in Repo {
+  run [program]
+  parameter program: Text matching "[a-z]+"
+}
+```
+
+```aol error AOL3035
+module ref.errors
+
+workspace Repo { source folder "./repo" }
+
+command Test in Repo {
+  run ["dotnet", filter]
+}
+```
+
+```aol error AOL3035
+module ref.errors
+
+workspace Repo { source folder "./repo" }
+
+command Test in Repo {
+  run ["dotnet", 5]
+}
+```
+
+#### AOL3036
+
+A command parameter has no type, or a type it cannot have.
+
+- **Severity:** error, from the checker.
+- **Message:** `Parameter '{name}' of command '{command}' must declare a type (for example ': Text')`
+- **Message:** `Parameter '{name}' of command '{command}' has unsupported type '{type}' (expected Text, Int, Decimal or Bool)`
+- **Cause:** A parameter becomes one argument of a program, so it is a single simple value.
+- **Fix:** Give it the type `Text`, `Int`, `Decimal` or `Bool`.
+
+```aol error AOL3036
+module ref.errors
+
+workspace Repo { source folder "./repo" }
+
+command Test in Repo {
+  run ["dotnet", "test"]
+  parameter filter matching "[a-z]+"
+}
+```
+
+```aol error AOL3036
+module ref.errors
+
+workspace Repo { source folder "./repo" }
+
+command Test in Repo {
+  run ["dotnet", "test"]
+  parameter filter: Url matching "[a-z]+"
+}
+```
+
+#### AOL3037
+
+A command parameter has no pattern.
+
+- **Severity:** error, from the checker.
+- **Message:** `Parameter '{name}' of command '{command}' must declare a matching pattern (for example matching "^[a-z0-9_.-]+$")`
+- **Cause:** The value comes from a model, so the command must say which values are allowed.
+- **Fix:** Add `matching` and the narrowest pattern that works.
+
+```aol error AOL3037
+module ref.errors
+
+workspace Repo { source folder "./repo" }
+
+command Test in Repo {
+  run ["dotnet", "test"]
+  parameter filter: Text
+}
+```
+
+#### AOL3038
+
+A command parameter has a pattern that is not a valid regular expression.
+
+- **Severity:** error, from the checker.
+- **Message:** `Parameter '{name}' of command '{command}' has an invalid pattern regex: {reason}`
+- **Cause:** The pattern is a .NET regular expression, and this one cannot be read.
+- **Fix:** Correct the pattern. A backslash is written twice inside a string.
+
+```aol error AOL3038
+module ref.errors
+
+workspace Repo { source folder "./repo" }
+
+command Test in Repo {
+  run ["dotnet", "test"]
+  parameter filter: Text matching "[a-z"
+}
+```
+
+#### AOL3039
+
+A command declares a parameter twice.
+
+- **Severity:** error, from the checker.
+- **Message:** `Command '{name}' declares parameter '{parameter}' more than once`
+- **Cause:** Two parameters of one command have the same name.
+- **Fix:** Remove one, or rename it.
+
+```aol error AOL3039
+module ref.errors
+
+workspace Repo { source folder "./repo" }
+
+command Test in Repo {
+  run ["dotnet", "test"]
+  parameter filter: Text matching "[a-z]+"
+  parameter filter: Text matching "[0-9]+"
+}
+```
+
+#### AOL3040
+
+A limit is not a usable amount, or is past the platform maximum.
+
+- **Severity:** error, from the checker.
+- **Message:** `{owner} {name} limit must be a positive size quantity (such as '4 GB' or '64 KB')`
+- **Message:** `{owner} {name} limit ({size} bytes) exceeds the platform maximum ({maximum} bytes)`
+- **Message:** `Workspace '{name}' file-count limit must be a positive whole number`
+- **Message:** `Workspace '{name}' file-count limit {count} exceeds the platform maximum of {maximum}`
+- **Message:** `Command '{name}' timeout must be a positive duration (for example '10 minutes')`
+- **Message:** `Command '{name}' timeout {timeout} exceeds the platform maximum of {maximum}`
+- **Message:** `Command '{name}' CPU limit must be a positive number of cores`
+- **Message:** `Command '{name}' CPU limit {cpu} exceeds the platform maximum of {maximum} cores`
+- **Cause:** A size needs a unit such as `MB` or `GB`, a timeout a unit such as `minutes`, and a file count is a plain whole number. The maximums are under [Workspaces and commands](#workspaces-and-commands).
+- **Fix:** Write the amount with its unit, within the maximum.
+
+```aol error AOL3040
+module ref.errors
+
+workspace Repo {
+  source folder "./repo"
+  limits { disk 10 }
+}
+```
+
+```aol error AOL3040
+module ref.errors
+
+workspace Repo {
+  source folder "./repo"
+  limits { disk 60 GB }
+}
+```
+
+```aol error AOL3040
+module ref.errors
+
+workspace Repo {
+  source folder "./repo"
+  limits { files 1.5 }
+}
+```
+
+```aol error AOL3040
+module ref.errors
+
+workspace Repo {
+  source folder "./repo"
+  limits { files 300000 }
+}
+```
+
+```aol error AOL3040
+module ref.errors
+
+workspace Repo { source folder "./repo" }
+
+command Test in Repo {
+  run ["dotnet", "test"]
+  timeout 10
+}
+```
+
+```aol error AOL3040
+module ref.errors
+
+workspace Repo { source folder "./repo" }
+
+command Test in Repo {
+  run ["dotnet", "test"]
+  timeout 2 hours
+}
+```
+
+```aol error AOL3040
+module ref.errors
+
+workspace Repo { source folder "./repo" }
+
+command Test in Repo {
+  run ["dotnet", "test"]
+  limits { cpu 0 }
+}
+```
+
+```aol error AOL3040
+module ref.errors
+
+workspace Repo { source folder "./repo" }
+
+command Test in Repo {
+  run ["dotnet", "test"]
+  limits { cpu 32 }
+}
+```
+
+#### AOL3041
+
+A workspace has no source, or an empty one.
+
+- **Severity:** error, from the checker.
+- **Message:** `Workspace '{name}' must declare a 'source' (git at a pinned commit, or folder)`
+- **Message:** `Workspace '{name}' git source needs a non-empty repository URL`
+- **Message:** `Workspace '{name}' folder source needs a non-empty path`
+- **Cause:** A workspace starts as a copy of something, so it must say what.
+- **Fix:** Add a `source` with a repository or a folder.
+
+```aol error AOL3041
+module ref.errors
+
+workspace Repo {
+  limits { disk 1 GB }
+}
+```
+
+```aol error AOL3041
+module ref.errors
+
+workspace Repo {
+  source git "" at commit "0123456789abcdef"
+}
+```
+
+```aol error AOL3041
+module ref.errors
+
+workspace Repo {
+  source folder ""
+}
+```
+
+#### AOL3042
+
+A git source is not pinned to a commit.
+
+- **Severity:** error, from the checker.
+- **Message:** `Workspace '{name}' git source must pin a commit SHA (7 to 64 hex characters)`
+- **Cause:** A branch or a tag can move, so the same application could start from other files tomorrow.
+- **Fix:** Write the commit, as in `at commit "0123456789abcdef0123456789abcdef01234567"`. The full SHA is safest.
+
+```aol error AOL3042
+module ref.errors
+
+workspace Repo {
+  source git "https://github.com/acme/shop" at commit "main"
+}
+```
+
+#### AOL3043
+
+A command starts a shell.
+
+- **Severity:** warning, from the checker.
+- **Message:** `Command '{name}' declares a free shell '{program}'; prefer a fixed program with typed parameters`
+- **Cause:** A shell can run anything, so allowing the command allows everything the shell can do.
+- **Fix:** Declare the program you need instead. If the application truly needs a shell, keep the pattern narrow and require approval.
+
+```aol warning AOL3043
+module ref.errors
+
+workspace Repo { source folder "./repo" }
+
+command Test in Repo {
+  run ["bash", "-c", "ls"]
+}
+```
+
+#### AOL3044
+
+A command's `hosts` is not a list of exact host names.
+
+- **Severity:** error, from the checker.
+- **Message:** `Command '{name}': 'hosts' must be a list of hostnames (e.g. ["api.nuget.org"])`
+- **Message:** `Command '{name}': each entry in 'hosts' must be an exact host name such as "api.nuget.org", without a wildcard, a port or an IP address`
+- **Cause:** A wildcard or an address could reach more than the command needs, such as the private address where a cloud machine keeps its credentials.
+- **Fix:** List each host by its full name.
+
+```aol error AOL3044
+module ref.errors
+
+workspace Repo { source folder "./repo" }
+
+command Test in Repo {
+  run ["dotnet", "test"]
+  hosts "api.nuget.org"
+}
+```
+
+```aol error AOL3044
+module ref.errors
+
+workspace Repo { source folder "./repo" }
+
+command Test in Repo {
+  run ["dotnet", "test"]
+  hosts ["*.nuget.org"]
+}
+```
+
+#### AOL3045
+
+A workspace image is not pinned by its digest.
+
+- **Severity:** error, from the checker.
+- **Message:** `Workspace '{name}' must pin its image by digest, written 'name@sha256:' and 64 lowercase hex characters`
+- **Cause:** A tag such as `latest` can point to another image tomorrow.
+- **Fix:** Write the digest after the name.
+
+```aol error AOL3045
+module ref.errors
+
+workspace Repo {
+  source folder "./repo"
+  image "ubuntu:latest"
+}
+```
+
+#### AOL3046
+
+A `run`, `read` or `write` rule names something that is not declared.
+
+- **Severity:** error, from the checker.
+- **Message:** `A '{verb}' rule of {owner} names {kind} '{name}', which is not declared in this module`
+- **Cause:** `run` takes a command, and `read` and `write` take a workspace. A mistyped `deny` would otherwise deny nothing.
+- **Fix:** Correct the name, or declare what it names.
+
+```aol error AOL3046
+module ref.errors
+
+workspace Repo { source folder "./repo" }
+
+command Test in Repo {
+  run ["dotnet", "test"]
+}
+
+agent Coder {
+  autonomy { deny run Tset }
+}
+```
+
 ## Appendix: where each rule is in the compiler
 
 The lexer is [`Lexer.cs`](../../src/AgentOS.Language/Syntax/Lexer.cs) and the parser is [`Parser.cs`](../../src/AgentOS.Language/Syntax/Parser.cs). Each lexing and parsing method is listed with the rules it implements. The test fails when a method is missing from this table, or when a rule is missing from the table or the grammar, so a change to the compiler shows up here.
@@ -1998,6 +2587,10 @@ The lexer is [`Lexer.cs`](../../src/AgentOS.Language/Syntax/Lexer.cs) and the pa
 | `ParseObjectiveDecl` | `objectiveDecl`, `objectiveKind`, `outcomeDecl` |
 | `ParseWorkDecl` | `workDecl`, `workClause` |
 | `ParseTestDecl` | `testDecl` |
+| `ParseWorkspaceDecl` | `workspaceDecl`, `workspaceMember` |
+| `ParseWorkspaceLimits` | `workspaceLimits` |
+| `ParseCommandDecl` | `commandDecl`, `commandMember` |
+| `ParseCommandLimits` | `commandLimits` |
 | `ParseGiven` | `givenStmt` |
 | `ParseExpression` | `expression` |
 | `ParseTernary` | `ternary` |

@@ -151,6 +151,7 @@ public sealed record Deployment(
             grants.Add(new Grant(tenant, agent, AdmissionActions.CapabilityInvoke));
             grants.Add(new Grant(tenant, agent, AdmissionActions.WorkSplit));
             grants.Add(new Grant(tenant, agent, AdmissionActions.Ask));
+            grants.Add(new Grant(tenant, agent, AdmissionActions.CommandRun));
             var definition = compiled.Nodes.OfType<AgentDefinitionCsm>().FirstOrDefault(a => a.Name == name);
             foreach (var rule in definition?.EffectiveAutonomy ?? [])
             {
@@ -277,13 +278,25 @@ public sealed record Deployment(
 
         var spaces = compiled.Nodes.OfType<ApplicationVersionCsm>().FirstOrDefault()?.Spaces
             ?.Select(space => new SpaceDefinition(space.Name, space.Pattern, space.Members)).ToArray() ?? [];
+        var declaredCommands = compiled.Nodes.OfType<CommandCsm>()
+            .Select(cmd => new DeclaredCommand(
+                cmd.Name,
+                cmd.WorkspaceName,
+                cmd.Arguments.Select(a => new DeclaredCommandArgument(a.Value, a.IsParameter)).ToArray(),
+                cmd.Parameters.Select(p => new DeclaredCommandParameter(p.Name, p.Type, p.Pattern)).ToArray(),
+                cmd.Hosts,
+                SandboxPlatformLimits.TryParseDuration(cmd.TimeoutSource, out var timeout) ? timeout : null,
+                SandboxPlatformLimits.TryParseCpu(cmd.CpuLimitSource, out var cpu) ? cpu : null,
+                SandboxPlatformLimits.TryParseSizeBytes(cmd.MemoryLimitSource, out var mem) ? mem : null,
+                SandboxPlatformLimits.TryParseSizeBytes(cmd.OutputLimitSource, out var output) ? output : null))
+            .ToArray();
 
         return new Deployment(
             application.Name,
             tenant,
             host,
             plan,
-            new AdmissionCatalog(known.Distinct(), grants, autonomy, policies, modelCalls, money, warnAt, profiles, tokens: tokens),
+            new AdmissionCatalog(known.Distinct(), grants, autonomy, policies, modelCalls, money, warnAt, profiles, tokens: tokens, commands: declaredCommands),
             warnings)
         {
             Reactions = reactions,

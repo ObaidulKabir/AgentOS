@@ -97,6 +97,25 @@ public sealed record ApplicationVersionCsm(
     IReadOnlyList<CsmRequires> Requires, string? BudgetWarnAtSource = null, IReadOnlyList<CsmSpace>? Spaces = null)
     : CsmNode(Id, "application", Name);
 
+/// <summary>An isolated workspace declared in AOL (ADR-0058, decision 2).</summary>
+public sealed record WorkspaceCsm(
+    string Id, string Name, string SourceKind, string SourceLocation, string? SourceCommit,
+    string? Image, string? MemoryLimitSource, string? DiskLimitSource, long? FileCountLimit)
+    : CsmNode(Id, "workspace", Name);
+
+/// <summary>One parameter of a declared command: its name, type and matching regex pattern (ADR-0058, decision 4).</summary>
+public sealed record CsmCommandParameter(string Name, string Type, string Pattern);
+
+/// <summary>One item of a command's <c>run</c> list: fixed text, or, when <see cref="IsParameter"/>, the name of the parameter whose value goes there.</summary>
+public sealed record CsmCommandArgument(string Value, bool IsParameter);
+
+/// <summary>A declared command bound to a workspace (ADR-0058, decision 4).</summary>
+public sealed record CommandCsm(
+    string Id, string Name, string WorkspaceName, IReadOnlyList<CsmCommandArgument> Arguments,
+    IReadOnlyList<CsmCommandParameter> Parameters, IReadOnlyList<string> Hosts,
+    string? TimeoutSource, string? CpuLimitSource, string? MemoryLimitSource, string? OutputLimitSource)
+    : CsmNode(Id, "command", Name);
+
 /// <summary>The compiled result of one module: every CSM node it declares, keyed by stable id.</summary>
 public sealed record CompiledModule(string ModuleName, IReadOnlyList<CsmNode> Nodes)
 {

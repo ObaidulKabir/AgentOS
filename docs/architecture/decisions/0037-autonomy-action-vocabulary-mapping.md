@@ -71,6 +71,8 @@ raised as a Knowledge item in the DevWeave plan outline (`AOS-ADR-ACTION-VOCAB`)
 | `delegate` | `coordination.delegate` (new) | No — pending Coordination Broker commands |
 | `message` | `coordination.message` (new) | No — pending Coordination Broker commands |
 | `split` | `work.split` (new) | No — pending planner command |
+| `run <Command>` | `command.run:<Command>` (ADR-0058) | Yes; a bare `run` covers every declared command, and the most restrictive rule wins |
+| `read <Workspace>`, `write <Workspace>` | `read.internal:<Workspace>`, `write.internal:<Workspace>` (ADR-0058) | No — pending the workspace file tools |
 | `allocate` | `resource.allocate` (new) | No — pending allocation through the Resource Manager |
 | `spend` | *(not an autonomy key — Budget stage, ADR-0007)* | Only the model-call count is budgeted today; money is not |
 
