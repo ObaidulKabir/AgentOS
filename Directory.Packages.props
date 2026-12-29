@@ -1,0 +1,54 @@
+<Project>
+
+  <!--
+    The one place that sets a third-party package version, and the rules for it (ADR-0061). A project names a package
+    without a version. How to add or upgrade one: CONTRIBUTING.md, "Adding or upgrading a package".
+  -->
+  <PropertyGroup>
+    <ManagePackageVersionsCentrally>true</ManagePackageVersionsCentrally>
+    <CentralPackageVersionOverrideEnabled>false</CentralPackageVersionOverrideEnabled>
+
+    <!-- packages.lock.json records every package, indirect ones too, with a content hash. CI restores exactly that. -->
+    <RestorePackagesWithLockFile>true</RestorePackagesWithLockFile>
+    <RestoreLockedMode Condition="'$(CI)' == 'true'">true</RestoreLockedMode>
+
+    <!-- Known vulnerabilities of any severity, in direct and indirect packages. They are errors: TreatWarningsAsErrors. -->
+    <NuGetAudit>true</NuGetAudit>
+    <NuGetAuditMode>all</NuGetAuditMode>
+    <NuGetAuditLevel>low</NuGetAuditLevel>
+  </PropertyGroup>
+
+  <!--
+    release.yml publishes aos for six platforms, and a lock file is only valid for the platforms it lists. While packing,
+    the list must be empty: with it the SDK would split the aos .NET tool into one package per platform.
+  -->
+  <PropertyGroup Condition="!$(MSBuildProjectName.EndsWith('Tests')) And ('$(_IsPacking)' != 'true' Or '$(MSBuildIsRestoring)' == 'true')">
+    <RuntimeIdentifiers>win-x64;win-arm64;osx-arm64;osx-x64;linux-x64;linux-arm64</RuntimeIdentifiers>
+  </PropertyGroup>
+
+  <!--
+    A single-file publish turns this analyzer on, and it adds Microsoft.NET.ILLink.Tasks in the version of the SDK that
+    happens to run. No lock file could hold that. The release runs the published binary on every platform instead.
+  -->
+  <PropertyGroup>
+    <EnableSingleFileAnalyzer>false</EnableSingleFileAnalyzer>
+  </PropertyGroup>
+
+  <ItemGroup Label="Product">
+    <!-- The token packages depend on Microsoft.Bcl.Cryptography 10.0.2, which has a high severity advisory
+         (GHSA-jhxf-6qff-p2jg); AgentOS.Api references it directly to lift it to a patched release. -->
+    <PackageVersion Include="Microsoft.Bcl.Cryptography" Version="10.0.16" />
+    <PackageVersion Include="Microsoft.IdentityModel.JsonWebTokens" Version="8.25.0" />
+    <PackageVersion Include="Microsoft.IdentityModel.Protocols.OpenIdConnect" Version="8.25.0" />
+    <PackageVersion Include="ModelContextProtocol" Version="2.4.1" />
+    <PackageVersion Include="Npgsql" Version="9.0.4" />
+  </ItemGroup>
+
+  <ItemGroup Label="Tests only">
+    <PackageVersion Include="coverlet.collector" Version="6.0.4" />
+    <PackageVersion Include="Microsoft.NET.Test.Sdk" Version="17.14.1" />
+    <PackageVersion Include="xunit" Version="2.9.3" />
+    <PackageVersion Include="xunit.runner.visualstudio" Version="3.1.4" />
+  </ItemGroup>
+
+</Project>

@@ -1,0 +1,13 @@
+{
+  "about": "Licences a NuGet package may have (ADR-0061), as SPDX names, and the exceptions the owner approved. An exception covers one version of one package. The owner approves it by approving the pull request that adds it.",
+  "allowed": ["MIT", "Apache-2.0", "BSD-2-Clause", "BSD-3-Clause", "ISC", "PostgreSQL"],
+  "exceptions": [
+    {
+      "package": "xunit.abstractions",
+      "version": "2.0.3",
+      "licence": "Apache-2.0",
+      "reason": "Used by tests only, through xunit. The package gives its licence as a link (https://raw.githubusercontent.com/xunit/xunit/master/license.txt) instead of a name. Read on 2026-12-30: Apache License 2.0, with some imported xunit files under MIT. Both are allowed.",
+      "approval": "The owner, by approving the pull request that adds this entry (AOS-W-DEPENDENCY-CHECKS)."
+    }
+  ]
+}

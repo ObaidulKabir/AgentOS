@@ -1,0 +1,5 @@
+<Project>
+
+  <!-- Spikes are experiments: they pick their own package versions and stay outside ADR-0061. -->
+
+</Project>
