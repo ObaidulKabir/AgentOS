@@ -38,6 +38,9 @@ jobs:
           docker run --rm --user "$(id -u):$(id -g)" --env HOME=/tmp --env NUGET_PACKAGES=/workspace/.packages \
             --volume "$RUNNER_TEMP/bench:/workspace" --workdir /workspace "$SDK_IMAGE" \
             dotnet restore tests/AgentOS.Language.Tests
+          # The offline commands use extracted assets; the package archives are duplicate input.
+          find "$RUNNER_TEMP/bench/.packages" -type f -name '*.nupkg' -delete
+          du -sh "$RUNNER_TEMP/bench"
 
       - name: Measure
         env:
@@ -47,6 +50,10 @@ jobs:
           AGENTOS_SANDBOX_BENCH_PROJECT: tests/AgentOS.Language.Tests
           AGENTOS_SANDBOX_BENCH_OUT: ${{ runner.temp }}/timing.md
         run: dotnet test tests/AgentOS.Agent.Sandbox.Tests --configuration Release --filter FullyQualifiedName~BenchTests --logger "console;verbosity=normal"
+
+      - name: Show kernel memory diagnostics if the benchmark fails
+        if: failure()
+        run: sudo journalctl -k --no-pager --grep='oom-kill|Out of memory|Killed process' || true
 
       - name: Show the times
         run: tee -a "$GITHUB_STEP_SUMMARY" < "$RUNNER_TEMP/timing.md"
