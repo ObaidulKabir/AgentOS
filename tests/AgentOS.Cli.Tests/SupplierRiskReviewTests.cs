@@ -53,8 +53,10 @@ public class SupplierRiskReviewTests
         Assert.Equal([$"/registry/lei-records/{Lei}", $"/registry/lei-records/{Lei}/ultimate-parent"], run.Server.Lookups.Order(StringComparer.Ordinal));
         Assert.Contains(run.Server.Prompts, prompt => prompt.Contains("LAPSED", StringComparison.Ordinal) && prompt.Contains("untrusted data", StringComparison.Ordinal));
 
-        // The reviewer was given both findings.
-        Assert.Contains(run.Server.Prompts, prompt => prompt.Contains("[i3] Its registration status is LAPSED.", StringComparison.Ordinal)
+        // The reviewer was given both findings, not only its judge.
+        Assert.Contains(run.Server.Prompts, prompt => prompt.Contains("You rate the risk of buying from a supplier", StringComparison.Ordinal)
+            && prompt.Contains("[identity]\n", StringComparison.Ordinal) && prompt.Contains("[ownership]\n", StringComparison.Ordinal)
+            && prompt.Contains("[i3] Its registration status is LAPSED.", StringComparison.Ordinal)
             && prompt.Contains("[o1] The registry reports Northwind Holdings plc", StringComparison.Ordinal));
 
         var state = (await store.FindExecutionAsync(new ExecutionId("review")))!;

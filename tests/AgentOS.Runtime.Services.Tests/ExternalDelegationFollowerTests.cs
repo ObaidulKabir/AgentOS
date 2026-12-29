@@ -47,6 +47,18 @@ public class ExternalDelegationFollowerTests
     }
 
     [Fact]
+    public async Task EveryInputTheWorkItemNamesIsSentByNameAtTheVersionItsStepPinned()
+    {
+        var world = await World.HandedOverAsync(findings: "The market grew.");
+
+        await world.Follower().AdvanceAsync();
+
+        // The step pinned version 1; a later version is published before the message is sent.
+        Assert.Equal(2, (await world.StateAsync()).LatestArtifact("gather")!.Version);
+        Assert.Equal([new DeclaredInput("topic", "EU payments"), new DeclaredInput("findings", "The market grew.")], Assert.Single(world.Agent.Sent).Message.Inputs);
+    }
+
+    [Fact]
     public async Task TheTaskIsAskedAfterOnlyEachPollTimerFiresUntilItCompletesAndSettlesAtItsReservedPrice()
     {
         var world = await World.HandedOverAsync();
@@ -337,6 +349,7 @@ public class ExternalDelegationFollowerTests
     private sealed class World
     {
         private readonly ExternalAgentDirectory _agents;
+        private IReadOnlyList<PlannedWork> _plan = Plan;
 
         private World(InMemoryExecutionStore store, FakeAgent agent, TestClock clock, ExternalAgentDirectory agents)
         {
@@ -355,7 +368,8 @@ public class ExternalDelegationFollowerTests
 
         public AdmissionPipeline Pipeline { get; }
 
-        public static async Task<World> HandedOverAsync(bool recognisesDuplicates = false)
+        /// <param name="findings">When given, 'compose' is passed the application's input and this artifact of 'gather', which is then revised.</param>
+        public static async Task<World> HandedOverAsync(bool recognisesDuplicates = false, string? findings = null)
         {
             var agent = new FakeAgent();
             var json = $$"""
@@ -366,19 +380,41 @@ public class ExternalDelegationFollowerTests
                 await ExternalAgentDirectory.LoadAsync(json, agent));
             var started = await world.Pipeline.SubmitAsync(Command("start", null, CommandTypes.StartExecution, Host, new StartExecutionPayload(App, "EU payments")));
             Assert.True(started.Accepted, started.Message);
+            var ready = started;
+            if (findings is not null)
+            {
+                world._plan = [Plan[0] with { DependsOn = ["gather"], ArgumentSources = ["topic", "gather.output"], Parameters = ["topic", "findings"], TextInputs = ["topic"] }];
+                ready = await world.PublishAsync(started.State!, findings, 1);
+            }
+
             var opened = await world.Pipeline.SubmitAsync(Command(
-                "begin-compose", started.State!.Revision, CommandTypes.BeginStep, Host, new BeginStepPayload("compose", 1, null, Writer.Id.Value)));
+                "begin-compose", ready.State!.Revision, CommandTypes.BeginStep, Host, findings is null
+                    ? new BeginStepPayload("compose", 1, null, Writer.Id.Value)
+                    : new BeginStepPayload("compose", 1, [new ArtifactReference("gather", 1, ArtifactHash.Of(findings))], Writer.Id.Value, WithApplicationInput: true)));
             Assert.True(opened.Accepted, opened.Message);
+            if (findings is not null)
+            {
+                opened = await world.PublishAsync(opened.State!, "Something newer.", 2);
+            }
+
             var handed = await world.Pipeline.SubmitAsync(Command(
                 "hand", opened.State!.Revision, CommandTypes.DelegateExternal, Writer, new DelegateExternalPayload("compose", "Translator", CardHash)));
             Assert.True(handed.Accepted, handed.Message);
             return world;
         }
 
+        private async Task<AdmissionResult> PublishAsync(ExecutionState state, string content, int version)
+        {
+            var published = await Pipeline.SubmitAsync(Command(
+                "publish-" + version, state.Revision, CommandTypes.PublishArtifact, Host, new PublishArtifactPayload("gather", "text", "offering-1", content, version)));
+            Assert.True(published.Accepted, published.Message);
+            return published;
+        }
+
         public World Restarted() => new(Store, Agent, Clock, _agents);
 
         public ExternalDelegationFollower Follower() =>
-            new(Pipeline, Store, Agent, _agents, Plan, Acme, App, Host, name => name == "TRANSLATOR_KEY" ? Key : null);
+            new(Pipeline, Store, Agent, _agents, _plan, Acme, App, Host, name => name == "TRANSLATOR_KEY" ? Key : null);
 
         /// <summary>Moves the clock on and fires what came due, as the timer worker does.</summary>
         public async Task PassAsync(TimeSpan time)
@@ -412,6 +448,7 @@ public class ExternalDelegationFollowerTests
                 [
                     new Grant(Acme, Host.Id, AdmissionActions.StartExecution),
                     new Grant(Acme, Host.Id, AdmissionActions.RecordStep),
+                    new Grant(Acme, Host.Id, AdmissionActions.PublishArtifact),
                     new Grant(Acme, Host.Id, AdmissionActions.SetTimer),
                     new Grant(Acme, Host.Id, AdmissionActions.FireTimer),
                     new Grant(Acme, Writer.Id, AdmissionActions.Delegate),

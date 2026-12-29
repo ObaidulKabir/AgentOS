@@ -1033,6 +1033,67 @@ public class PostgresExecutionStoreTests : IAsyncLifetime
         Assert.Equal("Two sources agree.", message.Content);
     }
 
+    [Fact]
+    public async Task AStepThatReadsSeveralInputsReadsThemAgainAfterReopening()
+    {
+        var compiled = Deployment.Compile("""
+            module demo.inputs
+            capability Gather(question: Text) -> Text { effects none }
+            capability Compose(question: Text, left: Text, right: Text) -> Text { effects none }
+            agent Worker {
+              role "You work."
+              provides Gather, Compose
+              autonomy { allow call allow publish }
+            }
+            application Answer {
+              input question: Text
+              objective Produce achievement {
+                work first = Gather(question) by Worker
+                work second = Gather(question) by Worker
+                work last = Compose(question, first.output, second.output) by Worker
+              }
+            }
+            """, Acme, Operator, callers: []);
+        Assert.True(compiled.Error is null, compiled.Error);
+        var deployment = compiled.Deployment!;
+        var execution = new ExecutionId("exec-several-inputs");
+        var gateway = new FailsLastOnceGateway();
+        for (var run = 1; run <= 2; run++)
+        {
+            using var store = await PostgresExecutionStore.OpenAsync(ConnectionString);
+            var result = await new LocalWorkRunner(new AdmissionPipeline(store, deployment.Catalog), gateway).RunPlanAsync(
+                Acme, Operator, execution, new CorrelationId("corr"), deployment.PlanWith("pinned-1"), "Which one?");
+            Assert.Equal(run == 2, result.Completed);
+            var state = (await store.FindExecutionAsync(execution))!;
+            Assert.Equal(["first", "second"], state.Steps.Single(step => step.WorkItemName == "last").Inputs!.Select(input => input.WorkItemName));
+            Assert.Equal(["first", "second"], state.ModelCallOf("last")!.Inputs!.Select(input => input.WorkItemName));
+        }
+
+        Assert.Equal(2, gateway.Sent.Count);
+        Assert.Contains("[question]\nWhich one?\n\n[left]\nout:first\n\n[right]\nout:second\n", gateway.Sent[0], StringComparison.Ordinal);
+        Assert.Equal(gateway.Sent[0], gateway.Sent[1]);
+    }
+
+    /// <summary>Fails the first call of the work item 'last', and keeps the text each of its calls was sent.</summary>
+    private sealed class FailsLastOnceGateway : IInferenceGateway
+    {
+        public List<string> Sent { get; } = [];
+
+        public Task<InferenceResponse> CompleteAsync(InferenceRequest request, CancellationToken cancellationToken = default)
+        {
+            if (request.WorkItemName == "last")
+            {
+                Sent.Add(request.InputText);
+                if (Sent.Count == 1)
+                {
+                    return Task.FromException<InferenceResponse>(new InferenceException("The provider did not answer."));
+                }
+            }
+
+            return Task.FromResult(new InferenceResponse(request.OfferingId, "out:" + request.WorkItemName));
+        }
+    }
+
     private static CommandEnvelope SpaceCommand(ExecutionId execution, string key, Principal issuer, string type, long revision, CommandPayload payload) => new(
         new CommandId("cmd-" + key),
         key,

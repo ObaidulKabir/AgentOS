@@ -48,6 +48,24 @@ public class DeclaredWorkTests
         Assert.Contains("summarize the input", work.Instruction, StringComparison.OrdinalIgnoreCase);
     }
 
+    [Theory]
+    [InlineData("input text: Text", new[] { "text" })]
+    [InlineData("input limit: Duration = 30 min\n  input text: Text\n  input tone: Text = \"plain\"", new[] { "text" })]
+    [InlineData("input limit: Duration = 30 min\n  input text: Text = \"none\"\n  input tone: Text = \"plain\"", new[] { "text" })]
+    public void TheRunsTextStandsForTheInputsWithoutADefaultOrElseTheFirstText(string inputs, string[] expected)
+    {
+        var diagnostics = new DiagnosticBag();
+        var module = Parser.Parse(Source.Replace("input text: Text", inputs, StringComparison.Ordinal), diagnostics);
+        var checker = new Checker(module, diagnostics);
+        checker.Check();
+        Assert.False(diagnostics.HasErrors, string.Join("; ", diagnostics.Diagnostics.Select(d => d.ToString())));
+
+        var work = DeclaredWork.FirstAchievement(Lowering.Lower(module, checker.Binder))!;
+
+        Assert.Equal(expected, work.TextInputs!);
+        Assert.Equal(["text"], work.Parameters!);
+    }
+
     [Fact]
     public void AModuleWithNoAchievementObjectiveYieldsNothing()
     {
