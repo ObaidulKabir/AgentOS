@@ -45,8 +45,15 @@ internal static class UnappliedRules
             warnings.Add($"objective '{objective.Name}' is not run: only the first achievement objective of an application is, '{running.Name}'");
         }
 
+        var textInputs = DeclaredWork.TextInputs(application);
+        var defaultOnly = application.Inputs.Select(input => input.Name).Except(textInputs).ToHashSet(StringComparer.Ordinal);
         foreach (var item in running.WorkItems)
         {
+            foreach (var name in item.ArgumentSources.SelectMany(WorkInputs.NamesIn).Distinct().Where(name => defaultOnly.Contains(name) && !item.DependsOn.Contains(name)))
+            {
+                warnings.Add($"input '{name}' of work item '{item.Name}' is not given to its agent: a run carries one input text{(textInputs.Count == 0 ? "" : $", for '{string.Join("' and '", textInputs)}'")}, and does not use the default of '{name}'");
+            }
+
             foreach (var dependency in item.SoftDependsOn)
             {
                 warnings.Add($"'after {dependency} soft' of work item '{item.Name}' is treated as 'after {dependency}': the item always waits for '{dependency}'");

@@ -8,6 +8,8 @@ namespace AgentOS.Language.Csm;
 /// One achievement work item. <see cref="DependsOn"/> is the explicit <c>after</c> list plus
 /// names inferred from arguments such as <c>gather.output</c>. <see cref="ArgumentSources"/>
 /// are those arguments as written, so a later item can be given an earlier artifact.
+/// <see cref="Parameters"/> are the capability's parameter names, in the order of the arguments, and
+/// <see cref="TextInputs"/> the application inputs an argument may name to be given the run's input text.
 /// </summary>
 public sealed record DeclaredWorkItem(
     string ApplicationName,
@@ -19,7 +21,9 @@ public sealed record DeclaredWorkItem(
     IReadOnlyList<string> DependsOn,
     IReadOnlyList<string> ArgumentSources,
     string? AcceptContract = null,
-    IReadOnlyList<string>? AgentUses = null);
+    IReadOnlyList<string>? AgentUses = null,
+    IReadOnlyList<string>? Parameters = null,
+    IReadOnlyList<string>? TextInputs = null);
 
 public static class DeclaredWork
 {
@@ -46,6 +50,17 @@ public static class DeclaredWork
         return ordered.Count == items.Count ? ordered : null;
     }
 
+    /// <summary>
+    /// The application inputs that stand for the one text a run is started with: those with no default, or the first
+    /// <c>Text</c> input when every input has one. Any other input has only its default.
+    /// </summary>
+    public static IReadOnlyList<string> TextInputs(ApplicationVersionCsm application)
+    {
+        ArgumentNullException.ThrowIfNull(application);
+        var given = application.Inputs.Where(input => input.DefaultValueSource is null).ToArray();
+        return (given.Length > 0 ? given : application.Inputs.Where(input => input.Type.Name == "Text").Take(1)).Select(input => input.Name).ToArray();
+    }
+
     private static List<DeclaredWorkItem> Items(CompiledModule module)
     {
         var application = module.Nodes.OfType<ApplicationVersionCsm>().FirstOrDefault();
@@ -55,6 +70,7 @@ public static class DeclaredWork
             return [];
         }
 
+        var textInputs = TextInputs(application);
         return objective.WorkItems.Select(work =>
         {
             var agent = module.Nodes.OfType<AgentDefinitionCsm>().FirstOrDefault(a => a.Name == work.Assignee);
@@ -70,7 +86,9 @@ public static class DeclaredWork
                 work.DependsOn,
                 work.ArgumentSources,
                 work.AcceptContractSource,
-                agent?.Uses);
+                agent?.Uses,
+                capability?.Parameters.Select(parameter => parameter.Name).ToArray(),
+                textInputs);
         }).ToList();
     }
 

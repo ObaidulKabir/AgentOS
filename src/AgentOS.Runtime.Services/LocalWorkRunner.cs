@@ -1,3 +1,4 @@
+using System.Text.Json;
 using AgentOS.Abstractions;
 using AgentOS.Agent;
 using AgentOS.Agent.Quality;
@@ -55,13 +56,13 @@ public sealed class LocalWorkRunner
 
     public Task<LocalRunResult> RunAsync(
         TenantId tenant, Principal issuer, ExecutionId executionId, CorrelationId correlationId, WorkStep step, CancellationToken cancellationToken = default) =>
-        RunWithSplitsAsync(tenant, issuer, executionId, correlationId, step, null, cancellationToken);
+        RunWithSplitsAsync(tenant, issuer, executionId, correlationId, step, step.InputText, null, cancellationToken);
 
     /// <summary>
     /// Runs every work item of <paramref name="plan"/> on one execution, then completes the
     /// execution. Each item starts as soon as the items it depends on have published, so items
-    /// that do not depend on each other run concurrently. An item whose argument names an
-    /// earlier item receives that item's artifact as its input. A completed item is not run
+    /// that do not depend on each other run concurrently. An item receives every input its
+    /// arguments name, as <see cref="WorkInputs"/> describes. A completed item is not run
     /// again (ADR-0014). The plan must list every dependency before the items that need it.
     /// The result is the first failure in plan order, or the last item's result once the
     /// execution is completed. When that failure is a governance rejection, or a model call that
@@ -489,8 +490,7 @@ public sealed class LocalWorkRunner
         try
         {
             // A step that already began reads the versions it pinned (ADR-0041 decision 4); a new step reads the latest.
-            var pinned = latest.Steps.FirstOrDefault(step => step.WorkItemName == item.WorkItemName)?.Inputs;
-            workInput = WorkInputs.Resolve(item.ArgumentSources, item.DependsOn, started.Input, pinned is null ? published : PinnedVersions(latest, pinned));
+            workInput = await WorkInputs.ForAsync(_pipeline, latest, item, published, cancellationToken).ConfigureAwait(false);
         }
         catch (ArtifactIntegrityException integrity)
         {
@@ -533,8 +533,9 @@ public sealed class LocalWorkRunner
             item.FallbackChains?.GetValueOrDefault(offering),
             item.OutputLimits,
             item.MayAsk,
-            _sandbox is null ? null : item.Commands);
-        var ran = await RunWithSplitsAsync(tenant, issuer, executionId, correlationId, workStep, opening, cancellationToken).ConfigureAwait(false);
+            _sandbox is null ? null : item.Commands,
+            workInput.WithApplicationInput);
+        var ran = await RunWithSplitsAsync(tenant, issuer, executionId, correlationId, workStep, workInput.Text, opening, cancellationToken).ConfigureAwait(false);
         return await ReactAsync(tenant, issuer, executionId, correlationId, ran, dispatcher, cancellationToken).ConfigureAwait(false);
     }
 
@@ -562,9 +563,10 @@ public sealed class LocalWorkRunner
     /// <summary>
     /// Runs one step. A step that split comes back waiting: its items run first, in dependency order, and then the step runs again to
     /// join their outputs (ADR-0043 decisions 6 and 7). A split item may split in turn, within the depth its agent allows.
+    /// <paramref name="read"/> is the text of the step's inputs without a split item's own part of the plan; the items it splits off read it.
     /// </summary>
     private async Task<LocalRunResult> RunWithSplitsAsync(
-        TenantId tenant, Principal issuer, ExecutionId executionId, CorrelationId correlationId, WorkStep step, ExecutionStart? opening, CancellationToken cancellationToken)
+        TenantId tenant, Principal issuer, ExecutionId executionId, CorrelationId correlationId, WorkStep step, string read, ExecutionStart? opening, CancellationToken cancellationToken)
     {
         for (var round = 0; ; round++)
         {
@@ -579,7 +581,7 @@ public sealed class LocalWorkRunner
                 return ran with { SplitPending = false, Failure = $"'{step.WorkItemName}' split more than {MaxSplitRounds} times, so the run stopped it." };
             }
 
-            var stopped = await RunSplitItemsAsync(tenant, issuer, executionId, correlationId, step, ran.State, opening, cancellationToken).ConfigureAwait(false);
+            var stopped = await RunSplitItemsAsync(tenant, issuer, executionId, correlationId, step, read, ran.State, opening, cancellationToken).ConfigureAwait(false);
             if (stopped is not null)
             {
                 return stopped;
@@ -589,7 +591,7 @@ public sealed class LocalWorkRunner
 
     /// <summary>Runs a step's split items in dependency order. Returns the first one that did not complete, or null when all did.</summary>
     private async Task<LocalRunResult?> RunSplitItemsAsync(
-        TenantId tenant, Principal issuer, ExecutionId executionId, CorrelationId correlationId, WorkStep parent, ExecutionState state,
+        TenantId tenant, Principal issuer, ExecutionId executionId, CorrelationId correlationId, WorkStep parent, string parentRead, ExecutionState state,
         ExecutionStart? opening, CancellationToken cancellationToken)
     {
         var splits = state.SplitItemsOf(parent.WorkItemName);
@@ -598,16 +600,17 @@ public sealed class LocalWorkRunner
         foreach (var name in order)
         {
             WorkStep child;
+            string read;
             try
             {
-                child = SplitStep(parent, splits.Single(item => item.WorkItemName == name), state);
+                (child, read) = SplitStep(parent, parentRead, splits.Single(item => item.WorkItemName == name), state);
             }
             catch (ArtifactIntegrityException integrity)
             {
                 return await RecordIntegrityFailureAsync(tenant, issuer, executionId, correlationId, state, integrity, cancellationToken).ConfigureAwait(false);
             }
 
-            var ran = await RunWithSplitsAsync(tenant, issuer, executionId, correlationId, child, opening, cancellationToken).ConfigureAwait(false);
+            var ran = await RunWithSplitsAsync(tenant, issuer, executionId, correlationId, child, read, opening, cancellationToken).ConfigureAwait(false);
             if (!ran.Completed)
             {
                 return ran;
@@ -621,10 +624,11 @@ public sealed class LocalWorkRunner
 
     /// <summary>
     /// The step for one split item (ADR-0043 decisions 6 and 8). It reads its siblings' outputs when it waits for any, and otherwise the
-    /// parent's pinned inputs; once begun, it reads what it pinned. It runs under the proposer with the parent's offering and reserve.
-    /// Its part of the plan is the agent's own text, so it goes with the input, never into the instruction.
+    /// parent's pinned inputs, as the parent was given them; once begun, it reads what it pinned. It runs under the proposer with the
+    /// parent's offering and reserve. Its part of the plan is the agent's own text, so it goes with the input, never into the instruction.
+    /// Returned with the step is the text of its inputs without that part.
     /// </summary>
-    private static WorkStep SplitStep(WorkStep parent, SplitWorkItem split, ExecutionState state)
+    private static (WorkStep Step, string Read) SplitStep(WorkStep parent, string parentRead, SplitWorkItem split, ExecutionState state)
     {
         IReadOnlyList<ArtifactReference> sources = state.Steps.FirstOrDefault(journal => journal.WorkItemName == split.WorkItemName)?.Inputs
             ?? (split.After.Count > 0
@@ -634,15 +638,14 @@ public sealed class LocalWorkRunner
                     .ToArray()
                 : parent.Inputs ?? []);
         var versions = PinnedVersions(state, sources);
-        var text = sources.Count == 0
-            ? parent.InputText
-            : string.Join("\n\n", sources.Select(reference =>
-            {
-                var artifact = versions[reference.WorkItemName];
-                ArtifactHash.Verify(artifact);
-                return artifact.Content;
-            }));
-        return new WorkStep(
+        var contents = sources.Select(reference =>
+        {
+            var artifact = versions[reference.WorkItemName];
+            ArtifactHash.Verify(artifact);
+            return artifact.Content;
+        }).ToArray();
+        var text = sources.Count == 0 ? parent.InputText : split.After.Count == 0 ? parentRead : string.Join("\n\n", contents);
+        return (new WorkStep(
             parent.ApplicationName,
             split.WorkItemName,
             split.Agent,
@@ -658,11 +661,12 @@ public sealed class LocalWorkRunner
             MaySplit: parent.MaySplit,
             MayAsk: parent.MayAsk,
             OutputLimits: parent.OutputLimits,
-            Commands: parent.Commands);
+            Commands: parent.Commands,
+            WithApplicationInput: split.After.Count == 0 && parent.WithApplicationInput), text);
     }
 
     /// <summary>The versions a step pinned when it began, by work item name (ADR-0041 decision 4).</summary>
-    private static Dictionary<string, PublishedArtifact> PinnedVersions(ExecutionState state, IReadOnlyList<ArtifactReference> pinned)
+    internal static Dictionary<string, PublishedArtifact> PinnedVersions(ExecutionState state, IReadOnlyList<ArtifactReference> pinned)
     {
         var versions = new Dictionary<string, PublishedArtifact>(StringComparer.Ordinal);
         foreach (var reference in pinned)
@@ -761,6 +765,8 @@ public sealed class LocalWorkRunner
 /// <param name="FallbackChains">
 /// Fallback offering ids by starting offering id, from the offerings catalog (ADR-0048).
 /// </param>
+/// <param name="Parameters">The capability's parameter names, in the order of <paramref name="ArgumentSources"/>; they label the item's inputs when it has several.</param>
+/// <param name="TextInputs">The application inputs that stand for the execution's input text.</param>
 public sealed record PlannedWork(
     string ApplicationName,
     string WorkItemName,
@@ -778,7 +784,9 @@ public sealed record PlannedWork(
     IReadOnlyDictionary<string, IReadOnlyList<string>>? FallbackChains = null,
     IReadOnlyDictionary<string, long>? OutputLimits = null,
     bool MayAsk = false,
-    IReadOnlyList<RunnableCommand>? Commands = null);
+    IReadOnlyList<RunnableCommand>? Commands = null,
+    IReadOnlyList<string>? Parameters = null,
+    IReadOnlyList<string>? TextInputs = null);
 
 /// <summary>Choose each work item's offering from <paramref name="Catalog"/> instead of pinning one.</summary>
 public sealed record ModelSelection(AgentOS.Resources.OfferingCatalog Catalog, ModelNeeds Needs);
@@ -787,45 +795,112 @@ public sealed record ModelSelection(AgentOS.Resources.OfferingCatalog Catalog, M
 public sealed record ProfileSwitch(string Agent, string Profile);
 
 /// <summary>The text a work item reads, and the artifact versions that text came from (ADR-0041).</summary>
-public sealed record WorkInput(string Text, IReadOnlyList<ArtifactReference> Sources);
+/// <param name="Parts">Each input by its label, in the order the arguments name them, when there are several.</param>
+/// <param name="WithApplicationInput">True when the application's input is one of several inputs.</param>
+public sealed record WorkInput(
+    string Text, IReadOnlyList<ArtifactReference> Sources, IReadOnlyList<(string Name, string Text)>? Parts = null, bool WithApplicationInput = false);
 
+/// <summary>
+/// The input of a work item: every artifact its arguments name, and the application's input when an argument names it, each once,
+/// in the order written. One input is sent as it is. Several are quoted as data, each under the capability's parameter it was
+/// passed for, as the quality engine quotes a judge's inputs. An item whose arguments name neither receives the application's input.
+/// </summary>
 public static class WorkInputs
 {
+    /// <summary>
+    /// The input of <paramref name="item"/>. A step that began reads what it began with (ADR-0041 decision 4): the versions it pinned,
+    /// and the application's input only if its start says so. A new step reads <paramref name="published"/>.
+    /// </summary>
+    public static async Task<WorkInput> ForAsync(
+        AdmissionPipeline pipeline, ExecutionState state, PlannedWork item, IReadOnlyDictionary<string, PublishedArtifact> published, CancellationToken cancellationToken = default)
+    {
+        ArgumentNullException.ThrowIfNull(pipeline);
+        ArgumentNullException.ThrowIfNull(state);
+        ArgumentNullException.ThrowIfNull(item);
+        var pinned = state.Steps.FirstOrDefault(step => step.WorkItemName == item.WorkItemName)?.Inputs;
+        var textInputs = item.TextInputs ?? [];
+        if (pinned is { Count: > 0 } && item.ArgumentSources.SelectMany(NamesIn).Any(textInputs.Contains)
+            && !await BeganWithApplicationInputAsync(pipeline, state.Id, item.WorkItemName, cancellationToken).ConfigureAwait(false))
+        {
+            textInputs = [];
+        }
+
+        return Resolve(
+            item.ArgumentSources, item.DependsOn, state.Input, pinned is null ? published : LocalWorkRunner.PinnedVersions(state, pinned), item.Parameters, textInputs);
+    }
+
+    /// <param name="artifacts">The versions to read. A named artifact that is not among them is left out: a step reads only what it pinned.</param>
+    /// <param name="parameters">The capability's parameter names, in the order of the arguments.</param>
+    /// <param name="textInputs">The application inputs that stand for <paramref name="applicationInput"/>.</param>
     public static WorkInput Resolve(
         IReadOnlyList<string> argumentSources,
         IReadOnlyList<string> dependsOn,
         string applicationInput,
-        IReadOnlyDictionary<string, PublishedArtifact> artifacts)
+        IReadOnlyDictionary<string, PublishedArtifact> artifacts,
+        IReadOnlyList<string>? parameters = null,
+        IReadOnlyList<string>? textInputs = null)
     {
-        foreach (var source in argumentSources)
+        var inputs = new List<(PublishedArtifact? Artifact, List<string> Labels)>();
+        for (var index = 0; index < argumentSources.Count; index++)
         {
-            foreach (var name in dependsOn)
+            var named = NamesIn(argumentSources[index])
+                .Where(name => dependsOn.Contains(name) ? artifacts.ContainsKey(name) : textInputs?.Contains(name) == true)
+                .Distinct().ToArray();
+            foreach (var name in named)
             {
-                if (Mentions(source, name) && artifacts.TryGetValue(name, out var artifact))
+                var artifact = dependsOn.Contains(name) ? artifacts[name] : null;
+                var parameter = index < parameters?.Count ? parameters[index] : null;
+                var label = parameter is null ? name : named.Length == 1 ? parameter : parameter + ": " + name;
+                if (inputs.Find(input => input.Artifact == artifact).Labels is { } labels)
+                {
+                    labels.Add(label);
+                    continue;
+                }
+
+                if (artifact is not null)
                 {
                     ArtifactHash.Verify(artifact);
-                    return new WorkInput(artifact.Content, [new ArtifactReference(artifact.WorkItemName, artifact.Version, artifact.ContentHash)]);
                 }
+
+                inputs.Add((artifact, [label]));
             }
         }
 
-        return new WorkInput(applicationInput, []);
+        var sources = inputs.Select(input => input.Artifact).OfType<PublishedArtifact>()
+            .Select(artifact => new ArtifactReference(artifact.WorkItemName, artifact.Version, artifact.ContentHash)).ToArray();
+        if (inputs.Count < 2)
+        {
+            return new WorkInput(inputs is [{ Artifact: { } only }] ? only.Content : applicationInput, sources);
+        }
+
+        var parts = inputs.Select(input => (string.Join(", ", input.Labels), input.Artifact?.Content ?? applicationInput)).ToArray();
+        return new WorkInput(StandardLoop.SeveralInputs(parts), sources, parts, sources.Length < parts.Length);
     }
 
     /// <summary>
-    /// True when <paramref name="source"/> refers to <paramref name="name"/> as a whole identifier,
-    /// not as part of a longer name, a member after '.', or text inside a string literal.
+    /// The names <paramref name="source"/> refers to, in the order written: whole identifiers, not part of a longer name,
+    /// a member after '.', or text inside a string literal.
     /// </summary>
-    private static bool Mentions(string source, string name)
+    internal static IEnumerable<string> NamesIn(string source)
     {
         var tokens = new Lexer(source, new DiagnosticBag()).Tokenize();
-        for (var i = 0; i < tokens.Count; i++)
+        return tokens.Where((token, index) => token.Kind == SyntaxKind.Identifier && (index == 0 || tokens[index - 1].Kind != SyntaxKind.Dot))
+            .Select(token => token.Text);
+    }
+
+    /// <summary>What the step's start recorded. A step that began before starts recorded it was given its pinned versions alone.</summary>
+    private static async Task<bool> BeganWithApplicationInputAsync(
+        AdmissionPipeline pipeline, ExecutionId executionId, string workItemName, CancellationToken cancellationToken)
+    {
+        foreach (var recorded in await pipeline.ExecutionEventsAsync(executionId, cancellationToken: cancellationToken).ConfigureAwait(false))
         {
-            if (tokens[i].Kind == SyntaxKind.Identifier
-                && tokens[i].Text == name
-                && (i == 0 || tokens[i - 1].Kind != SyntaxKind.Dot))
+            if (recorded.Type == EventTypes.StepStarted)
             {
-                return true;
+                using var payload = JsonDocument.Parse(recorded.PayloadJson);
+                if (payload.RootElement.GetProperty("workItemName").GetString() == workItemName)
+                {
+                    return payload.RootElement.TryGetProperty("withApplicationInput", out var with) && with.GetBoolean();
+                }
             }
         }
 

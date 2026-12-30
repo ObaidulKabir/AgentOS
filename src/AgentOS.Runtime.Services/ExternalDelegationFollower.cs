@@ -124,7 +124,7 @@ public sealed class ExternalDelegationFollower(
             var latest = step.State.Artifacts
                 .GroupBy(artifact => artifact.WorkItemName, StringComparer.Ordinal)
                 .ToDictionary(group => group.Key, group => group.MaxBy(artifact => artifact.Version)!, StringComparer.Ordinal);
-            input = WorkInputs.Resolve(work.ArgumentSources, work.DependsOn, step.State.Input, latest);
+            input = await WorkInputs.ForAsync(pipeline, step.State, work, latest, cancellationToken).ConfigureAwait(false);
         }
         catch (ArtifactIntegrityException integrity)
         {
@@ -136,7 +136,7 @@ public sealed class ExternalDelegationFollower(
         try
         {
             result = await gateway.SendMessageAsync(
-                agent.Card, new AgentMessage(MessageId(step.State.Id, step.Ordinal), work.Instruction, [new DeclaredInput("input", input.Text)]), key, cancellationToken)
+                agent.Card, new AgentMessage(MessageId(step.State.Id, step.Ordinal), work.Instruction, DeclaredInputs(input)), key, cancellationToken)
                 .ConfigureAwait(false);
         }
         catch (AgentGatewayException failure) when (failure.Definite)
@@ -170,6 +170,12 @@ public sealed class ExternalDelegationFollower(
             ? await SetPollAsync(step with { State = settled }, agent, 0, cancellationToken).ConfigureAwait(false)
             : settled;
     }
+
+    /// <summary>The message carries each declared input as its own part, by name (ADR-0055, point 5); a lone input is called "input".</summary>
+    private static DeclaredInput[] DeclaredInputs(WorkInput input) =>
+        input.Parts is { Count: > 1 } parts
+            ? parts.Select(part => new DeclaredInput(part.Name, part.Text)).ToArray()
+            : [new DeclaredInput("input", input.Text)];
 
     private async Task<ExecutionState?> FollowAsync(Step step, ExternalAgentDirectory.ExternalAgent agent, CancellationToken cancellationToken)
     {

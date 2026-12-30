@@ -403,7 +403,9 @@ public sealed record Deployment(
             chains,
             OutputLimitsOf(offerings),
             Catalog.AskRoleFor(new PrincipalId(item.Assignee)) is not null,
-            Commands.Where(command => Catalog.MayRun(new PrincipalId(item.Assignee), command.Name)).ToArray() is { Length: > 0 } allowed ? allowed : null)).ToArray();
+            Commands.Where(command => Catalog.MayRun(new PrincipalId(item.Assignee), command.Name)).ToArray() is { Length: > 0 } allowed ? allowed : null,
+            item.Parameters,
+            item.TextInputs)).ToArray();
     }
 
     /// <summary>Maximum output tokens by offering id, from the offerings catalog.</summary>
