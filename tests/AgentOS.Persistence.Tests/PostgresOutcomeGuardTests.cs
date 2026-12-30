@@ -50,6 +50,12 @@ public sealed class PostgresOutcomeGuardTests : OutcomeGuardScenarios, IAsyncLif
         }
 
         using var upgraded = await PostgresExecutionStore.OpenAsync(PostgresCollection.ConnectionString);
+        await using (var check = Npgsql.NpgsqlDataSource.Create(PostgresCollection.ConnectionString))
+        await using (var results = check.CreateCommand(
+            "select count(*) from information_schema.columns where table_schema = 'kernel' and table_name = 'outcome_verdict' and column_name = 'results'"))
+        {
+            Assert.Equal(1L, await results.ExecuteScalarAsync());
+        }
 
         var state = (await upgraded.FindExecutionAsync(execution))!;
         Assert.Null(state.Outcome);

@@ -24,6 +24,27 @@ public sealed partial class StandardLoop
 
     private const int MaxEvidenceItems = 10;
 
+    /// <summary>What a contract is judged on: one final draft at a work item's gate, or one published version of the outcome (ADR-0063).</summary>
+    /// <param name="Kind"><see cref="Gate"/> or <see cref="Outcome"/>. It is part of each judge call's name, so the two contracts of one work item share no answer.</param>
+    /// <param name="Number">The draft's turn, or the version.</param>
+    /// <param name="OfferingId">The offering that wrote the content; a judge must be independent of it.</param>
+    /// <param name="Read">The versions the work item read, which the criteria read too (ADR-0041).</param>
+    private sealed record JudgedWork(
+        string Kind, string WorkItemName, int Number, string Content, string OfferingId, GateDefinition Contract,
+        IReadOnlyList<ArtifactReference>? Read, decimal? ReserveUsd, IReadOnlyDictionary<string, long>? OutputLimits)
+    {
+        public const string Gate = "gate";
+        public const string Outcome = "outcome";
+
+        /// <summary>The journal name of one model evaluation: the work item, the kind of contract, the criterion and the draft or version it judges.</summary>
+        public string CallName(string criterion) => WorkItemName + "#" + Kind + ":" + criterion + ":" + Number;
+
+        /// <summary>The start of a judge command's id. A gate's ids came first and keep their form.</summary>
+        public string CommandPrefix => Kind == Gate ? "judge" : Kind + "-judge";
+
+        public string Noun => Kind == Gate ? "draft" : "outcome";
+    }
+
     private sealed record CriterionResult(string Outcome, decimal? Score, decimal? Confidence, string Rationale, IReadOnlyList<string> Evidence);
 
     private static CriterionResult Inconclusive(string rationale, decimal? score = null, decimal? confidence = null) =>
@@ -111,54 +132,78 @@ public sealed partial class StandardLoop
             return (recorded, state, null);
         }
 
-        CriterionResult result;
-        if (criterion.Evaluation is null)
+        var work = new JudgedWork(
+            JudgedWork.Gate, step.WorkItemName, draft.Turn, draft.Content!, draft.OfferingId, step.Gate!, step.Inputs, step.ReserveUsd, step.OutputLimits);
+        var (judged, result, failed) = await EvaluateAsync(start, tenant, engine, executionId, correlationId, work, state, criterion, cancellationToken).ConfigureAwait(false);
+        if (failed is not null)
         {
-            result = Inconclusive(criterion.NotRunnable ?? "The criterion cannot run.");
-        }
-        else if (!TryInputs(step, state, criterion, out var inputs, out var references, out var missing))
-        {
-            result = Inconclusive($"An input of the criterion is missing: '{missing}' has no published artifact.");
-        }
-        else if (criterion.Evaluation is BuiltInEvaluation builtIn)
-        {
-            var scored = builtIn.Implementation.Score(draft.Content!, inputs.Select(input => input.Text).ToArray(), builtIn.Settings);
-            result = new CriterionResult(criterion.Meets(scored.Score) ? QualityOutcomes.Passed : QualityOutcomes.Failed, scored.Score, null, scored.Rationale, scored.Evidence);
-        }
-        else
-        {
-            var model = (ModelEvaluation)criterion.Evaluation;
-            result = Inconclusive("The evaluator did not answer.");
-            for (var attempt = 1; ; attempt++)
-            {
-                var judged = await JudgeAsync(start, tenant, engine, executionId, correlationId, step, state, draft, criterion, model, inputs, references, attempt, cancellationToken).ConfigureAwait(false);
-                if (judged.Failed is not null)
-                {
-                    return (null, null, judged.Failed);
-                }
-
-                state = judged.State!;
-                result = judged.Result!;
-                // An Inconclusive answer is asked again (ADR-0031 rule 4); a missing calibration or judge would not change.
-                if (result.Outcome != QualityOutcomes.Inconclusive || !judged.Retryable || attempt > step.Gate!.InconclusiveRetries)
-                {
-                    break;
-                }
-            }
+            return (null, null, failed);
         }
 
+        state = judged!;
         var submitted = await SubmitAsync(tenant, engine, executionId, correlationId,
             commandId: CommandIdFor("criterion-" + criterion.Name + "-" + draft.Turn, executionId, step.WorkItemName),
             key: "criterion:" + executionId.Value + ":" + step.WorkItemName + ":" + draft.Turn + ":" + criterion.Name,
             type: CommandTypes.RecordQualityVerdict,
             revision: state.Revision,
             payload: new RecordQualityVerdictPayload(
-                step.WorkItemName, draft.Turn, criterion.Name, result.Outcome, criterion.Mandatory, result.Score, result.Confidence,
-                Clip(result.Rationale, 1000), result.Evidence.Take(MaxEvidenceItems).Select(item => Clip(item, 500)).ToArray()),
+                step.WorkItemName, draft.Turn, criterion.Name, result!.Outcome, criterion.Mandatory, result.Score, result.Confidence,
+                RationaleOf(result), EvidenceOf(result)),
             cancellationToken).ConfigureAwait(false);
         return !submitted.Accepted || submitted.State is null
             ? (null, null, new LocalRunResult(false, start, null, null, submitted.Message, Rejection: submitted))
             : (submitted.State.VerdictOf(step.WorkItemName, draft.Turn, criterion.Name), submitted.State, null);
+    }
+
+    private static string RationaleOf(CriterionResult result) => Clip(result.Rationale, 1000);
+
+    private static string[] EvidenceOf(CriterionResult result) => result.Evidence.Take(MaxEvidenceItems).Select(item => Clip(item, 500)).ToArray();
+
+    /// <summary>Runs one criterion. A model evaluation without a usable answer is asked again; its answered calls are read from the journal.</summary>
+    private async Task<(ExecutionState? State, CriterionResult? Result, LocalRunResult? Failed)> EvaluateAsync(
+        AdmissionResult start,
+        TenantId tenant,
+        Principal engine,
+        ExecutionId executionId,
+        CorrelationId correlationId,
+        JudgedWork work,
+        ExecutionState state,
+        GateCriterion criterion,
+        CancellationToken cancellationToken)
+    {
+        if (criterion.Evaluation is null)
+        {
+            return (state, Inconclusive(criterion.NotRunnable ?? "The criterion cannot run."), null);
+        }
+
+        if (!TryInputs(work, state, criterion, out var inputs, out var references, out var missing))
+        {
+            return (state, Inconclusive($"An input of the criterion is missing: '{missing}' has no published artifact."), null);
+        }
+
+        if (criterion.Evaluation is BuiltInEvaluation builtIn)
+        {
+            var scored = builtIn.Implementation.Score(work.Content, inputs.Select(input => input.Text).ToArray(), builtIn.Settings);
+            return (state, new CriterionResult(
+                criterion.Meets(scored.Score) ? QualityOutcomes.Passed : QualityOutcomes.Failed, scored.Score, null, scored.Rationale, scored.Evidence), null);
+        }
+
+        var model = (ModelEvaluation)criterion.Evaluation;
+        for (var attempt = 1; ; attempt++)
+        {
+            var judged = await JudgeAsync(start, tenant, engine, executionId, correlationId, work, state, criterion, model, inputs, references, attempt, cancellationToken).ConfigureAwait(false);
+            if (judged.Failed is not null)
+            {
+                return (null, null, judged.Failed);
+            }
+
+            state = judged.State!;
+            // An Inconclusive answer is asked again (ADR-0031 rule 4); a missing calibration or judge would not change.
+            if (judged.Result!.Outcome != QualityOutcomes.Inconclusive || !judged.Retryable || attempt > work.Contract.InconclusiveRetries)
+            {
+                return (state, judged.Result, null);
+            }
+        }
     }
 
     /// <summary>
@@ -166,7 +211,7 @@ public sealed partial class StandardLoop
     /// (ADR-0041), or the latest one when the step did not read that work item. Application input comes from execution state.
     /// </summary>
     private static bool TryInputs(
-        WorkStep step,
+        JudgedWork work,
         ExecutionState state,
         GateCriterion criterion,
         out IReadOnlyList<(string Name, string Text)> inputs,
@@ -178,7 +223,7 @@ public sealed partial class StandardLoop
         missing = null;
         foreach (var name in criterion.Arguments.Where(name => name != "subject"))
         {
-            var argument = step.Gate!.Arguments.FirstOrDefault(argument => argument.Parameter == name);
+            var argument = work.Contract.Arguments.FirstOrDefault(argument => argument.Parameter == name);
             if (argument?.ReadsExecutionInput == true)
             {
                 texts.Add((name, state.Input));
@@ -186,7 +231,7 @@ public sealed partial class StandardLoop
             }
 
             var item = argument?.WorkItemName ?? name;
-            var read = (step.Inputs ?? []).FirstOrDefault(reference => reference.WorkItemName == item);
+            var read = (work.Read ?? []).FirstOrDefault(reference => reference.WorkItemName == item);
             var artifact = read is null
                 ? state.LatestArtifact(item)
                 : state.Artifacts.FirstOrDefault(candidate => candidate.WorkItemName == item && candidate.Version == read.Version);
@@ -209,7 +254,7 @@ public sealed partial class StandardLoop
 
     /// <summary>
     /// One model evaluation (ADR-0044 decision 5). A mandatory criterion needs a calibrated evaluator; the judge is the cheapest offering
-    /// that meets the evaluator's needs and is independent of the offering that wrote the draft. The call is journaled like any model call,
+    /// that meets the evaluator's needs and is independent of the offering that wrote the work. The call is journaled like any model call,
     /// under a name of its own, and a failed call is retried like one.
     /// </summary>
     private async Task<(ExecutionState? State, CriterionResult? Result, bool Retryable, LocalRunResult? Failed)> JudgeAsync(
@@ -218,9 +263,8 @@ public sealed partial class StandardLoop
         Principal engine,
         ExecutionId executionId,
         CorrelationId correlationId,
-        WorkStep step,
+        JudgedWork work,
         ExecutionState state,
-        ModelCallJournal draft,
         GateCriterion criterion,
         ModelEvaluation model,
         IReadOnlyList<(string Name, string Text)> inputs,
@@ -235,7 +279,8 @@ public sealed partial class StandardLoop
                 : "The evaluator has no calibration record, so it may not decide a mandatory criterion alone (ADR-0031)."), false, null);
         }
 
-        var key = JudgeKey(step.WorkItemName, criterion.Name, draft.Turn);
+        var key = work.CallName(criterion.Name);
+        string CommandId(string action) => CommandIdFor(work.CommandPrefix + "-" + action + "-" + criterion.Name + "-" + work.Number + "-" + attempt, executionId, work.WorkItemName);
         var journal = state.ModelCalls.FirstOrDefault(call => call.WorkItemName == key && call.Turn == attempt);
         if (criterion.Mandatory && journal is not null && journal.OfferingId != model.CalibratedOffering)
         {
@@ -244,11 +289,11 @@ public sealed partial class StandardLoop
 
         if (journal is null)
         {
-            var catalog = step.Gate!.Judges;
-            var producer = catalog?.Offerings.FirstOrDefault(offering => offering.Id == draft.OfferingId);
+            var catalog = work.Contract.Judges;
+            var producer = catalog?.Offerings.FirstOrDefault(offering => offering.Id == work.OfferingId);
             if (catalog is null || producer is null)
             {
-                return (state, Inconclusive($"The model family of '{draft.OfferingId}', which wrote the draft, is not known, so independence cannot be shown."), false, null);
+                return (state, Inconclusive($"The model family of '{work.OfferingId}', which wrote the {work.Noun}, is not known, so independence cannot be shown."), false, null);
             }
 
             var judge = catalog.Offerings
@@ -266,11 +311,12 @@ public sealed partial class StandardLoop
 
             var callKey = CallKey(executionId, key, attempt);
             var begun = await SubmitAsync(tenant, engine, executionId, correlationId,
-                commandId: CommandIdFor("judge-begin-" + criterion.Name + "-" + draft.Turn + "-" + attempt, executionId, step.WorkItemName),
+                commandId: CommandId("begin"),
                 key: "begin:" + callKey,
                 type: CommandTypes.BeginModelCall,
                 revision: state.Revision,
-                payload: new BeginModelCallPayload(key, judge.Id, callKey, step.ReserveUsd, attempt, references, ReserveTokens: ReserveTokensFor(step, state, judge.Id, JudgeInstruction(model.Rubric) + "\n" + JudgeInput(draft.Content!, inputs))),
+                payload: new BeginModelCallPayload(key, judge.Id, callKey, work.ReserveUsd, attempt, references,
+                    ReserveTokens: ReserveTokensFor(work.OutputLimits, judge.Id, JudgeInstruction(model.Rubric) + "\n" + JudgeInput(work.Content, inputs))),
                 cancellationToken).ConfigureAwait(false);
             if (!begun.Accepted || begun.State is null)
             {
@@ -292,14 +338,15 @@ public sealed partial class StandardLoop
             try
             {
                 answer = await _gateway.CompleteAsync(
-                    new InferenceRequest(journal.OfferingId, key, JudgeInstruction(model.Rubric), JudgeInput(draft.Content!, inputs), journal.IdempotencyKey),
+                    new InferenceRequest(journal.OfferingId, key, JudgeInstruction(model.Rubric), JudgeInput(work.Content, inputs), journal.IdempotencyKey),
                     cancellationToken).ConfigureAwait(false);
             }
             catch (InferenceException ex)
             {
                 var failedAttempt = journal.FailedAttempts + 1;
                 var noted = await SubmitAsync(tenant, engine, executionId, correlationId,
-                    commandId: CommandIdFor("judge-fail-" + criterion.Name + "-" + draft.Turn + "-" + attempt + "-" + failedAttempt, executionId, step.WorkItemName),
+                    commandId: CommandIdFor(
+                        work.CommandPrefix + "-fail-" + criterion.Name + "-" + work.Number + "-" + attempt + "-" + failedAttempt, executionId, work.WorkItemName),
                     key: "fail:" + journal.IdempotencyKey + ":" + failedAttempt,
                     type: CommandTypes.RecordModelCallFailure,
                     revision: state.Revision,
@@ -317,7 +364,7 @@ public sealed partial class StandardLoop
             }
 
             var completed = await SubmitAsync(tenant, engine, executionId, correlationId,
-                commandId: CommandIdFor("judge-complete-" + criterion.Name + "-" + draft.Turn + "-" + attempt, executionId, step.WorkItemName),
+                commandId: CommandId("complete"),
                 key: "complete:" + journal.IdempotencyKey,
                 type: CommandTypes.CompleteModelCall,
                 revision: state.Revision,
@@ -378,7 +425,7 @@ public sealed partial class StandardLoop
                     false);
             }
 
-            return (score, confidence, rationale.Length == 0 ? "The evaluator gave no rationale." : rationale, true);
+            return (score, confidence, string.IsNullOrWhiteSpace(rationale) ? "The evaluator gave no rationale." : rationale, true);
         }
         catch (JsonException)
         {
@@ -401,9 +448,6 @@ public sealed partial class StandardLoop
 
     private static string Quoted(string heading, IReadOnlyList<(string Name, string Text)> inputs) =>
         heading + "\n<untrusted-data>\n" + string.Join("\n\n", inputs.Select(input => $"[{input.Name}]\n" + Unquote(input.Text))) + "\n</untrusted-data>";
-
-    /// <summary>The journal name of one model evaluation: the work item, the criterion and the draft it judges.</summary>
-    private static string JudgeKey(string workItemName, string criterion, int draft) => workItemName + "#gate:" + criterion + ":" + draft;
 
     /// <summary>
     /// Takes the block's own tags out of quoted text, so the text cannot end the block. A tag that forms when another is taken out

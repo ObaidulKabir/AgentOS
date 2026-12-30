@@ -21,7 +21,7 @@ internal static class CalibrationFixture
     public static CalibrationRecord Record(string source, string evaluator, string offering)
     {
         var compiled = Deployment.Compile(source, new TenantId("local"), new Principal(new PrincipalId("aos-local"), CommandOrigin.System), []);
-        var criterion = compiled.Deployment!.Gates.Values.SelectMany(gate => gate.Criteria)
+        var criterion = compiled.Deployment!.Contracts.SelectMany(contract => contract.Criteria)
             .First(candidate => candidate.Evaluator == evaluator && candidate.Evaluation is ModelEvaluation);
         return CalibrationRecord.Create(criterion, offering, CalibrationRecord.Hash("synthetic test fixture"u8),
             DateTimeOffset.UnixEpoch, samples: 40, agreements: 40, recorded: true);

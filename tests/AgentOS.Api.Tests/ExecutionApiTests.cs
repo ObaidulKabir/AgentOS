@@ -572,6 +572,43 @@ public class ExecutionApiTests
     }
 
     [Theory]
+    [InlineData("A short summary.", ExecutionPhase.Completed, OutcomeAcceptance.Accepted)]
+    [InlineData("A summary that is longer than its limit.", ExecutionPhase.Failed, OutcomeAcceptance.Rejected)]
+    public async Task AHostedExecutionRecordsItsOutcomeAtTheStartAndIsJudged(string summary, ExecutionPhase phase, OutcomeAcceptance acceptance)
+    {
+        var source = SummarizeApp
+            .Replace("application ", "evaluator Short(subject: Text) -> Score\n  implemented by dotnet \"Demo.Short\"\n  effects none\n\n"
+                + "contract FitsThePage() for Text { require Short(subject) >= 1.0 }\n\napplication ", StringComparison.Ordinal)
+            .Replace("by Summarizer", "by Summarizer\n    outcome summary = summarize.output accept FitsThePage()", StringComparison.Ordinal);
+        var quality = QualitySetup.Parse("""{ "evaluators": { "Short": { "builtin": "max-length", "chars": 20 } } }""", _ => "");
+        var compiled = Deployment.Compile(source, Acme, new Principal(new PrincipalId("aos-host"), CommandOrigin.System), [new PrincipalId("operator")], quality);
+        var deployment = compiled.Deployment ?? throw new InvalidOperationException(compiled.Error + string.Join("; ", compiled.Diagnostics.Diagnostics));
+        var store = new InMemoryExecutionStore();
+        var gateway = new ScriptedTurnGateway(new Dictionary<string, IEnumerable<TurnResponse>> { ["summarize"] = [new("pinned-1", summary, [])] });
+        using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(15));
+        await using var app = ExecutionApi.Create(store, new AdmissionPipeline(store, deployment.Catalog), ApiAccess.LocalHeaders(), listenUrl: "http://127.0.0.1:0",
+            application: new HostedApplication(deployment, gateway, "pinned-1"));
+        await app.StartAsync(timeout.Token);
+        using var client = new HttpClient { BaseAddress = new Uri(app.Urls.Single()) };
+        client.DefaultRequestHeaders.Add(ExecutionApi.TenantHeader, Acme.Value);
+        client.DefaultRequestHeaders.Add(ExecutionApi.PrincipalHeader, "operator");
+
+        // The API starts the execution, so it is the API that must record the outcome; the run only joins it.
+        var start = await client.PostAsJsonAsync("/v1/executions", HostedBody(input: "hello"), Json, timeout.Token);
+        Assert.Equal(HttpStatusCode.Created, start.StatusCode);
+        var id = new ExecutionId("exec-1");
+        while ((await store.FindExecutionAsync(id))!.Phase == ExecutionPhase.Running)
+            await Task.Delay(20, timeout.Token);
+
+        var state = (await store.FindExecutionAsync(id))!;
+        Assert.Contains("\"contract\":\"FitsThePage\"", (await store.ExecutionEventsAsync(id))[0].PayloadJson, StringComparison.Ordinal);
+        Assert.Equal((phase, acceptance), (state.Phase, state.Acceptance));
+        using var explained = await client.GetAsync("/v1/executions/exec-1/explanation?workItem=summarize", timeout.Token);
+        Assert.Equal(HttpStatusCode.OK, explained.StatusCode);
+        await app.StopAsync(timeout.Token);
+    }
+
+    [Theory]
     [InlineData(false)]
     [InlineData(true)]
     public async Task ARestartedHostResumesAQuestionWithoutAnotherStartRequest(bool expires)

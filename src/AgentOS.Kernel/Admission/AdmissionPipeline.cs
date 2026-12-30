@@ -630,9 +630,21 @@ public sealed class AdmissionPipeline
                     contract = decided.Contract,
                     outcome = decided.Outcome,
                     notPassed = decided.NotPassed,
+                    results = decided.Results.Select(result => new
+                    {
+                        criterion = result.Criterion,
+                        outcome = result.Outcome,
+                        mandatory = result.Mandatory,
+                        score = result.Score,
+                        @operator = result.Operator,
+                        threshold = result.Threshold,
+                        confidence = result.Confidence,
+                        rationale = result.Rationale,
+                        evidence = result.Evidence,
+                    }),
                 })),
                 command.ExpectedRevision ?? throw new InvalidOperationException("State stage requires a revision."),
-                new OutcomeVerdict(decided.Artifact, decided.Contract, decided.Outcome, decided.NotPassed)),
+                new OutcomeVerdict(decided.Artifact, decided.Contract, decided.Outcome, decided.NotPassed, decided.Results)),
             DelegatePayload delegation => new DelegateCommit(
                 command.Tenant,
                 command.ExecutionId,
@@ -1304,13 +1316,8 @@ public sealed class AdmissionPipeline
                     return false;
                 }
 
-                if (decided.NotPassed is null || (decided.Outcome == QualityOutcomes.Passed && decided.NotPassed.Count > 0))
-                {
-                    problem = new CheckProblem("not-passed", "A verdict lists the mandatory criteria that did not pass, and a Passed verdict has none.");
-                    return false;
-                }
-
-                return CheckText(decided.Artifact.WorkItemName, "work-item-name", "Work item name", MaxNameLength, out problem)
+                return TryCheckOutcomeResults(decided, out problem)
+                    && CheckText(decided.Artifact.WorkItemName, "work-item-name", "Work item name", MaxNameLength, out problem)
                     && CheckText(decided.Contract, "contract", "Contract", MaxNameLength, out problem);
             case CommandTypes.DefineSpace when command.Payload is DefineSpacePayload define:
                 if (define.Pattern != "directed")
@@ -2412,6 +2419,55 @@ public sealed class AdmissionPipeline
             return false;
         }
 
+        return true;
+    }
+
+    /// <summary>
+    /// A verdict on an outcome follows from its criteria's results (ADR-0063, point 7): it is Failed when a mandatory criterion failed,
+    /// Inconclusive when none failed and one could not be decided, and Passed otherwise. So no verdict contradicts its own evidence.
+    /// </summary>
+    private static bool TryCheckOutcomeResults(RecordOutcomeVerdictPayload verdict, out CheckProblem problem)
+    {
+        if (verdict.Results is null || verdict.Results.Any(result => result is null || !QualityOutcomes.IsKnown(result.Outcome)))
+        {
+            problem = new CheckProblem("results", "A verdict on an outcome carries each criterion's result, which is Passed, Failed or Inconclusive.");
+            return false;
+        }
+
+        foreach (var result in verdict.Results)
+        {
+            if (!CheckText(result.Criterion, "criterion", "Criterion", MaxNameLength, out problem)
+                || (result.Rationale is not null && !CheckText(result.Rationale, "rationale", "Rationale", MaxReasonLength, out problem)))
+            {
+                return false;
+            }
+
+            if (result.Score is < 0m or > 1m || result.Confidence is < 0m or > 1m)
+            {
+                problem = new CheckProblem("score", "A score and a confidence lie between 0 and 1.");
+                return false;
+            }
+        }
+
+        if (verdict.Results.Select(result => result.Criterion).Distinct(StringComparer.Ordinal).Count() != verdict.Results.Count)
+        {
+            problem = new CheckProblem("criterion", "A verdict on an outcome has one result for each criterion.");
+            return false;
+        }
+
+        var notPassed = verdict.Results.Where(result => result.Mandatory && result.Outcome != QualityOutcomes.Passed).ToArray();
+        var follows = notPassed.Length == 0 ? QualityOutcomes.Passed
+            : notPassed.Any(result => result.Outcome == QualityOutcomes.Failed) ? QualityOutcomes.Failed
+            : QualityOutcomes.Inconclusive;
+        if (verdict.Outcome != follows || verdict.NotPassed is null
+            || !verdict.NotPassed.ToHashSet(StringComparer.Ordinal).SetEquals(notPassed.Select(result => result.Criterion)))
+        {
+            problem = new CheckProblem("verdict-contradicts-results",
+                "A verdict on an outcome follows from its results, and lists exactly the mandatory criteria that did not pass.");
+            return false;
+        }
+
+        problem = default;
         return true;
     }
 

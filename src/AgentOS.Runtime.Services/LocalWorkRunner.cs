@@ -74,6 +74,9 @@ public sealed class LocalWorkRunner
     /// that resumes one uses the stored input instead, so an execution never mixes two inputs.
     /// <paramref name="wallTime"/> is how long the execution may take, counted from its start and not from this run. A durable
     /// timer holds the deadline; when it fires, the execution fails and this run stops without waiting for an open call (ADR-0050).
+    /// <paramref name="outcome"/> is recorded when this run starts the execution. When it has a contract, the outcome is judged after the
+    /// last work item, and the execution completes only when it passed (ADR-0063). One that did not pass, or could not be judged, ends
+    /// the execution as failed.
     /// </summary>
     public async Task<LocalRunResult> RunPlanAsync(
         TenantId tenant,
@@ -88,7 +91,8 @@ public sealed class LocalWorkRunner
         ModelSelection? selection = null,
         IReadOnlyList<SpaceDefinition>? spaces = null,
         IReadOnlyList<CompiledReaction>? reactions = null,
-        TimeSpan? wallTime = null)
+        TimeSpan? wallTime = null,
+        OutcomeCheck? outcome = null)
     {
         ArgumentNullException.ThrowIfNull(plan);
         if (plan.Count == 0)
@@ -122,7 +126,7 @@ public sealed class LocalWorkRunner
             executionId,
             correlationId,
             null,
-            new StartExecutionPayload(plan[0].ApplicationName, applicationInput)), cancellationToken).ConfigureAwait(false);
+            new StartExecutionPayload(plan[0].ApplicationName, applicationInput, Outcome: outcome?.Declaration)), cancellationToken).ConfigureAwait(false);
         if (!start.Accepted || start.State is null)
         {
             return new LocalRunResult(false, start, null, null, start.Message, start.State, start);
@@ -136,7 +140,7 @@ public sealed class LocalWorkRunner
 
         start = start with { State = opened.State };
         Task<LocalRunResult> Work(CancellationToken token) => RunStartedAsync(
-            tenant, issuer, executionId, correlationId, plan, inPlan, start, opening, thresholdSwitches, selection, spaces, reactions, token);
+            tenant, issuer, executionId, correlationId, plan, inPlan, start, opening, thresholdSwitches, selection, spaces, reactions, outcome, token);
         if (opened.State.Phase != ExecutionPhase.Running || opened.State.TimerNamed(DeadlineTimer) is not { Status: TimerStatus.Set } deadline)
         {
             return await Work(cancellationToken).ConfigureAwait(false);
@@ -272,6 +276,7 @@ public sealed class LocalWorkRunner
         ModelSelection? selection,
         IReadOnlyList<SpaceDefinition>? spaces,
         IReadOnlyList<CompiledReaction>? reactions,
+        OutcomeCheck? outcome,
         CancellationToken cancellationToken)
     {
         // Each declared space is defined once, after the start, by the runtime (ADR-0042).
@@ -340,45 +345,35 @@ public sealed class LocalWorkRunner
             return new LocalRunResult(false, start, null, null, "Execution was cancelled.", current);
         }
 
+        async Task<LocalRunResult> FailAsync(LocalRunResult result, string reason, long at)
+        {
+            var failed = await _sender.SendAsync(ExecutionCommand(
+                tenant, issuer, executionId, correlationId, "fail", CommandTypes.FailExecution, at,
+                new FailExecutionPayload(reason)), cancellationToken).ConfigureAwait(false);
+            var finalState = failed.State is not null && dispatcher is not null
+                ? (await dispatcher.DispatchAsync(tenant, executionId, correlationId, failed.State, cancellationToken).ConfigureAwait(false)).State
+                : failed.State;
+            return failed.Accepted ? result with { State = finalState } : result;
+        }
+
         // A refusal anywhere means the execution can never finish, whatever else failed first.
         var refused = byItem.FirstOrDefault(entry => entry.Result.Rejection is { IsGovernanceRejection: true });
         if (refused.Result is { Rejection: { } rejection })
         {
-            var failed = await _sender.SendAsync(ExecutionCommand(
-                tenant, issuer, executionId, correlationId, "fail", CommandTypes.FailExecution, revision,
-                new FailExecutionPayload($"Work item '{refused.WorkItemName}' was refused at {rejection.DecidingStage} ({rejection.Rule}): {rejection.Message}")),
-                cancellationToken).ConfigureAwait(false);
-            var finalState = failed.State is not null && dispatcher is not null
-                ? (await dispatcher.DispatchAsync(tenant, executionId, correlationId, failed.State, cancellationToken).ConfigureAwait(false)).State
-                : failed.State;
-            return failed.Accepted ? refused.Result with { State = finalState } : refused.Result;
+            return await FailAsync(refused.Result, $"Work item '{refused.WorkItemName}' was refused at {rejection.DecidingStage} ({rejection.Rule}): {rejection.Message}", revision).ConfigureAwait(false);
         }
 
         // A version that fails its hash ends the execution with the recorded evidence; its content is never used (ADR-0041).
         var tampered = byItem.FirstOrDefault(entry => entry.Result.IntegrityFailed);
         if (tampered.Result is not null)
         {
-            var failed = await _sender.SendAsync(ExecutionCommand(
-                tenant, issuer, executionId, correlationId, "fail", CommandTypes.FailExecution, revision,
-                new FailExecutionPayload(StandardLoop.Shorten(tampered.Result.Failure ?? $"Work item '{tampered.WorkItemName}' read a version that fails its content hash."))),
-                cancellationToken).ConfigureAwait(false);
-            var finalState = failed.State is not null && dispatcher is not null
-                ? (await dispatcher.DispatchAsync(tenant, executionId, correlationId, failed.State, cancellationToken).ConfigureAwait(false)).State
-                : failed.State;
-            return failed.Accepted ? tampered.Result with { State = finalState } : tampered.Result;
+            return await FailAsync(tampered.Result, StandardLoop.Shorten(tampered.Result.Failure ?? $"Work item '{tampered.WorkItemName}' read a version that fails its content hash."), revision).ConfigureAwait(false);
         }
 
         var gaveUp = byItem.FirstOrDefault(entry => entry.Result.ModelCallGaveUp || entry.Result.Infeasible);
         if (gaveUp.Result is not null)
         {
-            var failed = await _sender.SendAsync(ExecutionCommand(
-                tenant, issuer, executionId, correlationId, "fail", CommandTypes.FailExecution, revision,
-                new FailExecutionPayload(StandardLoop.Shorten(gaveUp.Result.Failure ?? $"The model call for '{gaveUp.WorkItemName}' gave up."))),
-                cancellationToken).ConfigureAwait(false);
-            var finalState = failed.State is not null && dispatcher is not null
-                ? (await dispatcher.DispatchAsync(tenant, executionId, correlationId, failed.State, cancellationToken).ConfigureAwait(false)).State
-                : failed.State;
-            return failed.Accepted ? gaveUp.Result with { State = finalState } : gaveUp.Result;
+            return await FailAsync(gaveUp.Result, StandardLoop.Shorten(gaveUp.Result.Failure ?? $"The model call for '{gaveUp.WorkItemName}' gave up."), revision).ConfigureAwait(false);
         }
 
         var firstFailure = byItem.FirstOrDefault(entry => !entry.Result.Completed);
@@ -388,19 +383,79 @@ public sealed class LocalWorkRunner
         }
 
         var last = results[^1];
+        if (current is { Outcome: { Contract: not null } declared, OutcomeArtifact: not null })
+        {
+            var judged = await CheckOutcomeAsync(tenant, issuer, executionId, correlationId, outcome, start, current, selection, dispatcher, cancellationToken).ConfigureAwait(false);
+            current = await _pipeline.FindExecutionAsync(executionId, cancellationToken).ConfigureAwait(false) ?? current;
+            revision = current.Revision;
+            if (current.Phase == ExecutionPhase.Cancelled)
+            {
+                return new LocalRunResult(false, start, null, null, "Execution was cancelled.", current);
+            }
+
+            if (judged.Rejection is { IsGovernanceRejection: true } held)
+            {
+                var reason = StandardLoop.Shorten($"The outcome '{declared.Name}' was not judged: its evaluation was refused at {held.DecidingStage} ({held.Rule}): {held.Message}");
+                return await FailAsync(judged with { Failure = reason }, reason, revision).ConfigureAwait(false);
+            }
+
+            if (judged.IntegrityFailed || judged.ModelCallGaveUp || current.CurrentOutcomeVerdict is { Outcome: not QualityOutcomes.Passed })
+            {
+                return await FailAsync(judged with { Inference = last.Inference }, judged.Failure!, revision).ConfigureAwait(false);
+            }
+
+            if (!judged.Completed)
+            {
+                return judged;
+            }
+        }
+
         var completed = await _sender.SendAsync(ExecutionCommand(
             tenant, issuer, executionId, correlationId, "complete", CommandTypes.CompleteExecution, revision,
             new CompleteExecutionPayload()), cancellationToken).ConfigureAwait(false);
 
         if (!completed.Accepted)
         {
-            return last with { Completed = false, Failure = completed.Message, State = completed.State, Rejection = completed };
+            // All the work has finished, so nothing will publish an outcome that is missing now.
+            var unfinished = last with { Completed = false, Failure = completed.Message, State = completed.State, Rejection = completed };
+            return completed.Rule == "outcome-missing"
+                ? await FailAsync(unfinished, completed.Message, completed.State?.Revision ?? revision).ConfigureAwait(false)
+                : unfinished;
         }
 
         var completedState = completed.State is not null && dispatcher is not null
             ? (await dispatcher.DispatchAsync(tenant, executionId, correlationId, completed.State, cancellationToken).ConfigureAwait(false)).State
             : completed.State;
         return last with { State = completedState };
+    }
+
+    /// <summary>
+    /// Judges the published outcome by the contract recorded when the execution started (ADR-0063, points 5 and 6). A host whose
+    /// application does not have that contract judges nothing: the execution stays open for one that has it.
+    /// </summary>
+    private async Task<LocalRunResult> CheckOutcomeAsync(
+        TenantId tenant, Principal issuer, ExecutionId executionId, CorrelationId correlationId, OutcomeCheck? outcome, AdmissionResult start,
+        ExecutionState state, ModelSelection? selection, ReactionDispatcher? dispatcher, CancellationToken cancellationToken)
+    {
+        if (outcome?.Contract is not { } contract || outcome.Declaration != state.Outcome)
+        {
+            return new LocalRunResult(false, start, null, null,
+                $"The execution must reach the outcome '{state.Outcome!.Name}' of '{state.Outcome.WorkItemName}' by contract '{state.Outcome.Contract}', and the application run here declares another one, so the outcome was not judged.",
+                state);
+        }
+
+        try
+        {
+            ArtifactHash.Verify(state.OutcomeArtifact!);
+        }
+        catch (ArtifactIntegrityException integrity)
+        {
+            return await RecordIntegrityFailureAsync(tenant, issuer, executionId, correlationId, state, integrity, cancellationToken).ConfigureAwait(false);
+        }
+
+        var judged = await _loop.JudgeOutcomeAsync(
+            tenant, executionId, correlationId, outcome with { Contract = WithJudges(contract, selection) }, start, state, cancellationToken).ConfigureAwait(false);
+        return await ReactAsync(tenant, issuer, executionId, correlationId, judged, dispatcher, cancellationToken).ConfigureAwait(false);
     }
 
     private static IReadOnlyList<CompiledReaction> EffectiveReactions(

@@ -111,7 +111,7 @@ public abstract class OutcomeGuardScenarios
             events[0].PayloadJson);
         Assert.Equal((EventTypes.OutcomeDecided, Engine.Id), (events[^2].Type, events[^2].Actor.Id));
         Assert.Equal(
-            $$$"""{"outcomeName":"report","workItemName":"compose","version":1,"contentHash":"{{{hash}}}","contract":"AnswersTheQuestion","outcome":"Passed","notPassed":[]}""",
+            $$$"""{"outcomeName":"report","workItemName":"compose","version":1,"contentHash":"{{{hash}}}","contract":"AnswersTheQuestion","outcome":"Passed","notPassed":[],"results":[{"criterion":"Complete","outcome":"Passed","mandatory":true,"score":0.75,"operator":"\u003E=","threshold":0.8,"confidence":0.9,"rationale":"One region is missing.","evidence":["Missing: UK"]}]}""",
             events[^2].PayloadJson);
         Assert.Equal(EventTypes.ExecutionCompleted, events[^1].Type);
         Assert.Equal(
@@ -199,18 +199,61 @@ public abstract class OutcomeGuardScenarios
         Assert.Equal(ExecutionPhase.Completed, (await Admitted(pipeline, judged, Host, new CompleteExecutionPayload())).Phase);
     }
 
-    [Theory]
-    [InlineData("outcome", "Maybe", false)]
-    [InlineData("not-passed", QualityOutcomes.Passed, true)]
-    public async Task AVerdictThatContradictsItselfIsRefused(string rule, string outcome, bool namesACriterion)
+    [Fact]
+    public async Task AVerdictFollowsFromTheResultsItCarries()
+    {
+        const string Contradicts = "verdict-contradicts-results";
+        var pipeline = Pipeline();
+        var published = await Published(pipeline);
+        var passed = Verdict(published, QualityOutcomes.Passed);
+        var failed = Verdict(published, QualityOutcomes.Failed);
+        (string Rule, RecordOutcomeVerdictPayload Verdict)[] wrong =
+        [
+            ("outcome", passed with { Outcome = "Maybe" }),
+            (Contradicts, passed with { NotPassed = ["Complete"] }),
+            (Contradicts, passed with { Results = failed.Results }),
+            (Contradicts, failed with { Results = passed.Results }),
+            (Contradicts, failed with { NotPassed = [] }),
+            (Contradicts, failed with { NotPassed = ["Complete", "Another"] }),
+            (Contradicts, failed with { Outcome = QualityOutcomes.Inconclusive }),
+            (Contradicts, failed with { Results = [Result("Complete", QualityOutcomes.Failed, mandatory: false)] }),
+            (Contradicts, failed with { Results = [Result("Complete", QualityOutcomes.Inconclusive)] }),
+            ("results", passed with { Results = null! }),
+            ("results", passed with { Results = [Result("Complete", "Maybe")] }),
+            ("criterion", passed with { Results = [.. passed.Results, .. passed.Results] }),
+            ("criterion", passed with { Results = [Result(" ", QualityOutcomes.Passed)] }),
+            ("score", passed with { Results = [passed.Results[0] with { Score = 1.5m }] }),
+            ("score", passed with { Results = [passed.Results[0] with { Confidence = -0.1m }] }),
+            ("field-too-long", passed with { Results = [passed.Results[0] with { Rationale = new string('x', AdmissionPipeline.MaxReasonLength + 1) }] }),
+        ];
+
+        foreach (var (rule, verdict) in wrong)
+        {
+            var refused = await pipeline.SubmitAsync(Command($"wrong-{++_key}", published.Revision, Engine, verdict));
+            Assert.Equal((false, AdmissionStage.Envelope, rule), (refused.Accepted, refused.DecidingStage, refused.Rule));
+        }
+
+        Assert.Empty((await Current()).OutcomeVerdicts ?? []);
+    }
+
+    [Fact]
+    public async Task TheResultsBehindAVerdictAreKept()
     {
         var pipeline = Pipeline();
         var published = await Published(pipeline);
+        OutcomeCriterionResult[] results =
+        [
+            Result("Complete", QualityOutcomes.Failed),
+            Result("Clear", QualityOutcomes.Inconclusive) with { Score = null, Operator = null, Threshold = null, Confidence = null, Rationale = null, Evidence = [] },
+            Result("Short", QualityOutcomes.Failed, mandatory: false),
+        ];
 
-        var refused = await pipeline.SubmitAsync(Command(
-            "contradiction", published.Revision, Engine, Verdict(published, outcome) with { NotPassed = namesACriterion ? ["Complete"] : [] }));
+        await Admitted(pipeline, published, Engine, Verdict(published, QualityOutcomes.Failed) with { NotPassed = ["Complete", "Clear"], Results = results });
 
-        Assert.Equal((false, AdmissionStage.Envelope, rule), (refused.Accepted, refused.DecidingStage, refused.Rule));
+        var kept = (await Current()).CurrentOutcomeVerdict!.Results;
+        Assert.Equal(results.Select(result => result with { Evidence = [] }), kept.Select(result => result with { Evidence = [] }));
+        Assert.Equal(["Missing: UK"], kept[0].Evidence);
+        Assert.Contains("One region is missing.", (await Reopen().ExecutionEventsAsync(Execution))[^1].PayloadJson, StringComparison.Ordinal);
     }
 
     [Theory]
@@ -347,8 +390,11 @@ public abstract class OutcomeGuardScenarios
         var artifact = state.LatestArtifact("compose")!;
         return new RecordOutcomeVerdictPayload(
             new ArtifactReference("compose", artifact.Version, artifact.ContentHash), Contract, outcome,
-            outcome is QualityOutcomes.Failed or QualityOutcomes.Inconclusive ? ["Complete"] : []);
+            outcome is QualityOutcomes.Failed or QualityOutcomes.Inconclusive ? ["Complete"] : [], [Result("Complete", outcome)]);
     }
+
+    private static OutcomeCriterionResult Result(string criterion, string outcome, bool mandatory = true) =>
+        new(criterion, outcome, mandatory, 0.75m, ">=", 0.8m, 0.9m, "One region is missing.", ["Missing: UK"]);
 
     private async Task<ExecutionState> Admitted(AdmissionPipeline pipeline, ExecutionState state, Principal issuer, CommandPayload payload)
     {

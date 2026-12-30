@@ -495,6 +495,37 @@ public class CliTests
         Assert.Equal(ExecutionPhase.Completed, (await store.FindExecutionAsync(new ExecutionId("market-brief")))!.Phase);
     }
 
+    [Theory]
+    [InlineData(">= 0.6", 0)]
+    [InlineData("< 0.6", 1)]
+    public async Task RunLocal_JudgesTheOutcomeAfterTheWork(string rule, int expected)
+    {
+        using var run = new MarketBriefRun();
+        using var folder = new TempFolder();
+        var source = Path.Combine(folder.Path, "MarketBrief.aol");
+        File.WriteAllText(source, File.ReadAllText(MarketBriefPath())
+            .Replace("application MarketBrief {", $"contract ReadsWell() for Brief {{ require Readability(subject) {rule} }}\n\napplication MarketBrief {{", StringComparison.Ordinal)
+            .Replace("outcome brief = compose.output", "outcome brief = compose.output accept ReadsWell()", StringComparison.Ordinal));
+        var store = new InMemoryExecutionStore();
+
+        var (exitCode, stdout, stderr) = await RunDirect(run.Args(source), store);
+
+        var state = (await store.FindExecutionAsync(new ExecutionId("market-brief")))!;
+        Assert.True(state.GateVerdictOf("compose", 1)!.Passed);
+        Assert.Equal(expected, exitCode);
+        if (expected == 0)
+        {
+            Assert.Equal((ExecutionPhase.Completed, OutcomeAcceptance.Accepted), (state.Phase, state.Acceptance));
+            Assert.Contains("work compose by Writer", stdout);
+            return;
+        }
+
+        Assert.Equal((ExecutionPhase.Failed, OutcomeAcceptance.Rejected), (state.Phase, state.Acceptance));
+        Assert.Contains("aos: run failed — The outcome 'brief' did not pass its contract ReadsWell. Not passed: Readability.", stderr);
+        // The paid work is still shown.
+        Assert.Contains("aos: work 'compose' finished:", stderr);
+    }
+
     [Fact]
     public async Task Build_WritesAPackageThatOpens()
     {

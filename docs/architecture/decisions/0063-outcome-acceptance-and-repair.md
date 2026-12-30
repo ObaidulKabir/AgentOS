@@ -2,7 +2,7 @@
 
 | Field | Value |
 |---|---|
-| Status | Accepted (2026-12-30), with the answers under "Questions decided". Points 16 to 23 are a direction, not a decision to build. The kernel's part is built; see Built |
+| Status | Accepted (2026-12-30), with the answers under "Questions decided". Points 16 to 23 are a direction, not a decision to build. Points 1 to 7, 9 and 14 are built; see Built |
 | Date | 2026-12-30 |
 | Affects | AOL §4.5 (`objective`), §4.6 (`accept`) and the grammar; Domain Model §5.1 (objective satisfaction), §5.2 (work item origin `remediation`), §10.3 (gates), §12.1 (execution completion), §13 (commands and events); Runtime §6.1 (planner), §6.3 (quality engine) |
 | Builds on | [ADR-0006](0006-quality-dominance-and-independent-gates.md) (a mandatory gate guards objective satisfaction and completion), [ADR-0024](0024-lineage-based-invalidation.md) (policy decides the response to a replaced input), [ADR-0027](0027-optimize-expected-cost-of-accepted-outcome.md) (lowest expected cost among acceptable options), [ADR-0031](0031-evaluation-order-verdicts-and-calibration.md) (verdicts and calibration), [ADR-0032](0032-remediation-feedback-as-untrusted-data.md) (feedback is untrusted data), [ADR-0041](0041-artifact-references-and-versions.md) (versions and what each step read), [ADR-0044](0044-running-a-contracts-criteria.md) (the quality engine) |
@@ -178,8 +178,18 @@ The first three are built first. They cover the goal, the scope and the combinat
   - `CompleteExecution` is refused with `outcome-missing` when a named outcome has published nothing, with or without a contract, and with `outcome-not-accepted` unless the latest verdict on the latest version is `Passed`.
   - The event that ends an execution names its acceptance, also when the execution fails, is cancelled or passes its deadline. An execution can be accepted and still end as `Failed` or `Cancelled`, for example when it is cancelled after its verdict. `Rejected` never appears with `Completed`.
   - Migration `0033_outcomes.sql` stores the outcome and its verdicts. An execution started before it has no outcome and shows `NotEvaluated`.
+- **Judging (points 2, 3, 6, 7, 9 and 14).**
+  - A run and the REST API name the outcome when they start an execution. The quality engine judges its current version after the last work item. It uses the evaluators, the calibration, the judges and the retries of a work gate, and shares no answer with one.
+  - The verdict carries every criterion's result: outcome, score, rule, confidence, rationale and evidence. The kernel refuses a verdict that does not follow from its results (`verdict-contradicts-results`). Migration `0034_outcome_results.sql` stores them.
+  - A mandatory criterion that failed rejects the outcome, also when another could not be decided. A judge that never answers leaves its criterion `Inconclusive`, and the other mandatory criteria still run.
+  - An advisory criterion runs only when every mandatory one passed. If its call may not be made, for example because the budget is used up, the execution still completes. If its judge never answers, the execution fails, as at a work gate, because the kernel completes no execution with an unanswered model call.
+  - When a judge's call is refused, or the outcome fails its content hash, the execution fails as `NotEvaluated`.
+  - A stopped run continues where it stopped. Answered judge calls are read from the journal, and the built-in checks run again.
+  - A host whose application does not declare the recorded contract does not judge the outcome and does not end the execution.
+  - Each judge call takes an equal share of a money limit, like the calls of a work gate.
+- **Packages built before outcomes were checked (points 1 and 2).** The compiler refuses an outcome that is not a work item's output, and a contract argument the runtime cannot supply. A package that already contains one of these, and has no outcome contract, still deploys. Deployment reports it. Such an outcome is not recorded, and a criterion that reads such an argument is `Inconclusive`.
 
-Not built: no run names its outcome to the kernel yet, so every execution still shows `NotEvaluated`. Judging the outcome, the report and the repair are the next slices.
+Not built: the report of point 8 in the API and the CLI, and the repair of points 10 to 15. Until then a rejected outcome ends the execution.
 
 ## Questions decided
 

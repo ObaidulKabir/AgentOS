@@ -440,10 +440,13 @@ public sealed partial class StandardLoop
     /// Reserves the request text plus the offering's maximum output. A missing output limit reserves nothing,
     /// which a token budget then refuses (ADR-0007).
     /// </summary>
-    private static long? ReserveTokensFor(WorkStep step, ExecutionState state, string offeringId, string? request = null)
+    private static long? ReserveTokensFor(WorkStep step, ExecutionState state, string offeringId) =>
+        ReserveTokensFor(step.OutputLimits, offeringId, step.Instruction + "\n" + InputOf(step, state));
+
+    private static long? ReserveTokensFor(IReadOnlyDictionary<string, long>? limits, string offeringId, string request)
     {
-        long? max = step.OutputLimits is { } limits && limits.TryGetValue(offeringId, out var output) ? output : null;
-        return TokenReservation.WorstCase(request ?? step.Instruction + "\n" + InputOf(step, state), max);
+        long? max = limits is not null && limits.TryGetValue(offeringId, out var output) ? output : null;
+        return TokenReservation.WorstCase(request, max);
     }
 
     /// <summary>The pinned offering, then each distinct fallback id (ADR-0048).</summary>

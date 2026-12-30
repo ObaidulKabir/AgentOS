@@ -46,6 +46,12 @@ public sealed record Deployment(
     /// <summary>The gate each gated work item runs, compiled from its <c>accept</c> (ADR-0044).</summary>
     public IReadOnlyDictionary<string, GateDefinition> Gates { get; init; } = new Dictionary<string, GateDefinition>();
 
+    /// <summary>The outcome an execution must reach, recorded when it starts and judged by its contract, if it has one (ADR-0063).</summary>
+    public OutcomeCheck? Outcome { get; init; }
+
+    /// <summary>Every contract the quality engine runs: the work items' gates, then the outcome's.</summary>
+    public IEnumerable<GateDefinition> Contracts => Outcome?.Contract is { } contract ? Gates.Values.Append(contract) : Gates.Values;
+
     /// <summary>The quality engine: a system principal separate from every agent, which records every gate result (ADR-0044).</summary>
     public static Principal QualityEngine { get; } = new(new PrincipalId(QualityGates.EnginePrincipal), CommandOrigin.System);
 
@@ -283,7 +289,7 @@ public sealed record Deployment(
             .Select(action => new ProfileSwitch(action.Agent, action.Profile))
             .Distinct()
             .ToList();
-        var gates = QualityGates.Build(compiled, plan, quality ?? QualitySetup.Empty, warnings);
+        var (gates, outcome) = QualityGates.Build(compiled, plan, quality ?? QualitySetup.Empty, warnings);
 
         var spaces = compiled.Nodes.OfType<ApplicationVersionCsm>().FirstOrDefault()?.Spaces
             ?.Select(space => new SpaceDefinition(space.Name, space.Pattern, space.Members)).ToArray() ?? [];
@@ -314,6 +320,7 @@ public sealed record Deployment(
             Spaces = spaces,
             Models = ModelNeeds.From(compiled, plan),
             Gates = gates,
+            Outcome = outcome,
             Commands = RunnableCommands(compiled, warnings),
         };
     }
@@ -379,7 +386,7 @@ public sealed record Deployment(
     }
 
     /// <summary>The plan with one pinned offering for every model call (M1/M2: no model selection yet).</summary>
-    /// <param name="reserveUsd">The most each model call may cost, reserved before it is sent. When omitted and the application has a readable money limit, each call, counting a gate's model evaluations, reserves an equal share of that limit.</param>
+    /// <param name="reserveUsd">The most each model call may cost, reserved before it is sent. When omitted and the application has a readable money limit, each call, counting the model evaluations of gates and of the outcome, reserves an equal share of that limit.</param>
     /// <param name="offerings">When present, each work item carries that catalog's fallback chains (ADR-0048).</param>
     public IReadOnlyList<PlannedWork> PlanWith(
         string pinnedOfferingId, decimal? reserveUsd = null, IReadOnlyDictionary<(string Agent, string Profile), string>? profileOfferings = null,
@@ -407,6 +414,10 @@ public sealed record Deployment(
             item.Parameters,
             item.TextInputs)).ToArray();
     }
+
+    /// <summary>The outcome as a run checks it. Each judge call reserves what a work item's call does (see <see cref="PlanWith"/>).</summary>
+    public OutcomeCheck? OutcomeWith(decimal? reserveUsd = null, OfferingCatalog? offerings = null) =>
+        Outcome is null ? null : Outcome with { ReserveUsd = reserveUsd ?? ShareOfMoneyLimit(), OutputLimits = OutputLimitsOf(offerings) };
 
     /// <summary>Maximum output tokens by offering id, from the offerings catalog.</summary>
     public static IReadOnlyDictionary<string, long>? OutputLimitsOf(OfferingCatalog? offerings)
@@ -444,8 +455,8 @@ public sealed record Deployment(
             return null;
         }
 
-        // A gate's model evaluations are model calls charged to the gated work item (ADR-0044), so each one takes a share too.
-        var calls = Plan.Count + Gates.Values.Sum(gate => gate.Criteria.Count(criterion => criterion.Evaluation is ModelEvaluation));
+        // A contract's model evaluations are model calls too (ADR-0044, ADR-0063), so each one takes a share.
+        var calls = Plan.Count + Contracts.Sum(contract => contract.Criteria.Count(criterion => criterion.Evaluation is ModelEvaluation));
         return decimal.Round(hard.Value / calls, 2, MidpointRounding.ToZero);
     }
 
