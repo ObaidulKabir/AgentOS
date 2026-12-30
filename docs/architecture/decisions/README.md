@@ -104,6 +104,7 @@ What becomes easier, what becomes harder, and what follow-up work it creates.
 | [0059](0059-open-core.md) | Agent4World stays open source under Apache-2.0; paid add-ons come later in their own private repository and plug into the core through its open extension points; safety is never a paid feature; outside contributions come under a contributor licence agreement; a signed Windows installer comes forward, and the first release doesn't wait for it | ADR-0054 Licence and §1 | Accepted |
 | [0061](0061-dependency-policy.md) | A third-party NuGet package enters only through a pull request the owner approves; versions are exact, central and locked, and CI refuses a known vulnerability or a licence outside the allowed list, indirect packages included | ADR-0054 Licence; ADR-0017 | Accepted |
 | [0063](0063-outcome-acceptance-and-repair.md) | An objective's outcome may carry a contract; the kernel completes the execution only when the latest version of the outcome has passed it, and a rejected outcome gets one bounded, recorded repair at a time while all other work is kept | AOL §4.5, §4.6; DM §5.1, §5.2, §10.3, §12.1, §13; Runtime §6.1, §6.3 | Accepted; not built |
+| [0064](0064-rules-and-approval-for-one-tool-call.md) | A rule can name one tool; an admitted tool call carries its arguments, a person approves that stored call, and it is marked before it is sent, so it is sent once; a tool rule that cannot be enforced stops the deployment | AOL §4.2; Runtime §9.3, §10.3; DM §11.4, §13; amends ADR-0039, ADR-0056 | Proposed |
 
 ### Deliberately not locked
 
