@@ -148,6 +148,52 @@ public abstract class OutcomeJudgeScenarios
     }
 
     [Fact]
+    public async Task TheReportOfARejectedOutcomeListsEveryCriterionWithItsEvidenceAndWhatFedIt()
+    {
+        var gateway = new Script(Passing()) { ["compose"] = ["A history of payments."], ["compose#outcome:InScope:1"] = [Bad] };
+        await Run(gateway, completes: false);
+
+        // A host that has just opened the store writes the same report, so it rests on nothing but the record.
+        var state = (await Reopen().FindExecutionAsync(Execution))!;
+        var report = OutcomeReport.Of(state);
+
+        Assert.Equal((Execution.Value, state.Revision, "Failed", "Rejected"), (report.ExecutionId, report.Revision, report.Phase, report.Acceptance));
+        var judged = state.LatestArtifact("compose")!;
+        Assert.Equal(new DeclaredOutcome("report", "compose", "AnswersTheQuestion", new OutcomeArtifact("compose", 1, judged.ContentHash)), report.Outcome);
+        Assert.Equal(["NamesTheMarket", "InScope"], report.NotPassed);
+
+        Assert.Equal(
+            [("NamesTheMarket", "Failed", null), ("InScope", "Failed", "judge-1"), ("Answers", "Passed", "judge-1")],
+            report.Criteria.Select(criterion => (criterion.Criterion, criterion.Outcome, criterion.Judge)));
+        Assert.Contains("EU", string.Join(' ', report.Criteria[0].Evidence), StringComparison.Ordinal);
+        var inScope = report.Criteria[1];
+        Assert.Equal((true, 0.3m, ">=", 0.8m, 0.9m, "It never says whether to enter."),
+            (inScope.Mandatory, inScope.Score, inScope.Operator, inScope.Threshold, inScope.Confidence, inScope.Rationale));
+
+        var source = Assert.Single(report.FedBy);
+        Assert.Equal(("gather", 1, state.LatestArtifact("gather")!.ContentHash), (source.WorkItem, source.Version, source.ContentHash));
+        Assert.Equal(["compose"], source.ReadBy);
+        Assert.Equal(OutcomeReport.UnknownCause, report.Cause);
+    }
+
+    [Fact]
+    public async Task OnlyAJudgedOutcomeHasCriteriaAndOnlyARejectedOneHasACause()
+    {
+        await StopBeforeTheOutcomeIsJudged();
+        var open = OutcomeReport.Of((await Reopen().FindExecutionAsync(Execution))!);
+        Assert.Equal(("Running", null, null), (open.Phase, open.Acceptance, open.Cause));
+        Assert.Equal(1, open.Outcome!.Artifact!.Version);
+        Assert.Empty(open.Criteria);
+
+        await Run(new Script(Passing()) { ["compose#outcome:Answers:1"] = [Unsure, Unsure] }, completes: false);
+        var undecided = OutcomeReport.Of((await Reopen().FindExecutionAsync(Execution))!);
+        Assert.Equal(("Failed", "Inconclusive", null), (undecided.Phase, undecided.Acceptance, undecided.Cause));
+        Assert.Equal(["Answers"], undecided.NotPassed);
+        var answers = undecided.Criteria.Single(criterion => criterion.Criterion == "Answers");
+        Assert.Equal(("Inconclusive", 0.9m, 0.2m), (answers.Outcome, answers.Score, answers.Confidence));
+    }
+
+    [Fact]
     public async Task TheJudgeIsGivenTheRecordedInputAndNotAnAgentsRestatement()
     {
         var gateway = new Script(Passing());

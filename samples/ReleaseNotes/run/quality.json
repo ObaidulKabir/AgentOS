@@ -1,0 +1,7 @@
+{
+  "evaluators": {
+    "CitesSelection": { "builtin": "citation-coverage" },
+    "CitesOriginal": { "builtin": "citation-coverage" },
+    "Brevity": { "builtin": "max-length", "chars": 600 }
+  }
+}

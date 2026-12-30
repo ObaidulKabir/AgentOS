@@ -48,12 +48,69 @@ public sealed class StartRequest
 /// <summary>An execution as the server last recorded it.</summary>
 public sealed record Execution(string Id, string Tenant, string ApplicationName, string Phase, long Revision, string Input)
 {
+    /// <summary>
+    /// How the outcome of an ended execution stands: <c>Accepted</c>, <c>Rejected</c>, <c>Inconclusive</c> or <c>NotEvaluated</c>
+    /// (ADR-0063, point 4). Null while it runs, and from a server that does not send it.
+    /// </summary>
+    public string? Acceptance { get; init; }
+
+    /// <summary>The outcome and the artifact version that is it, or null when the execution recorded none.</summary>
+    public DeclaredOutcome? Outcome { get; init; }
+
     [JsonIgnore]
     public bool HasEnded => Phase != "Running";
 
     [JsonIgnore]
     public bool Succeeded => Phase == "Completed";
 }
+
+/// <summary>The outcome an execution must reach.</summary>
+/// <param name="Contract">Null when the outcome has no contract, so nothing judges it.</param>
+/// <param name="Artifact">The version that is the outcome, or null while its work item has published nothing.</param>
+public sealed record DeclaredOutcome(string Name, string WorkItem, string? Contract, OutcomeArtifact? Artifact);
+
+/// <summary>One published version of a work item's artifact, with the SHA-256 of its content.</summary>
+public sealed record OutcomeArtifact(string WorkItem, int Version, string ContentHash);
+
+/// <summary>
+/// How the outcome of an execution stands and what that rests on (ADR-0063, points 4, 8 and 9). It says what is wrong. It names no
+/// work item to blame and proposes no repair.
+/// </summary>
+/// <param name="Acceptance">See <see cref="Execution.Acceptance"/>.</param>
+/// <param name="NotPassed">The mandatory criteria that did not pass.</param>
+/// <param name="Criteria">Every criterion that ran on the outcome's current version. Empty when that version was not judged.</param>
+/// <param name="FedBy">Every version that fed the outcome, directly or through other work, nearest first.</param>
+/// <param name="Cause"><c>Unknown</c> for a rejected outcome, because an evaluator says what is wrong and not why. Otherwise null.</param>
+public sealed record OutcomeReport(
+    string ExecutionId,
+    long Revision,
+    string Phase,
+    string? Acceptance,
+    DeclaredOutcome? Outcome,
+    IReadOnlyList<string> NotPassed,
+    IReadOnlyList<OutcomeCriterion> Criteria,
+    IReadOnlyList<OutcomeSource> FedBy,
+    string? Cause);
+
+/// <summary>One criterion's result. <see cref="Operator"/> and <see cref="Threshold"/> are null when it could not run.</summary>
+/// <param name="Judge">
+/// The offering of the model that was asked, whose own words <paramref name="Rationale"/> may then be: untrusted text. Null when the
+/// server checked the criterion itself or could not run it.
+/// </param>
+public sealed record OutcomeCriterion(
+    string Criterion,
+    string Outcome,
+    bool Mandatory,
+    decimal? Score,
+    string? Operator,
+    decimal? Threshold,
+    decimal? Confidence,
+    string? Judge,
+    string? Rationale,
+    IReadOnlyList<string> Evidence);
+
+/// <param name="ReadBy">The work items that read this version on its way to the outcome.</param>
+public sealed record OutcomeSource(string WorkItem, int Version, string ContentHash, IReadOnlyList<string> ReadBy);
 
 /// <summary>One admission stage a command passed through, and what it decided.</summary>
 public sealed record AdmissionStageResult(string Stage, string Rule, string Outcome);

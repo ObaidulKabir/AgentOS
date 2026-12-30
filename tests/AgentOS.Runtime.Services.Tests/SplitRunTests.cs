@@ -45,6 +45,11 @@ public class SplitRunTests
         Assert.Equal(200, state.CapabilityCallOf("summarize", "tool:1:a")!.Status);
         Assert.All(state.SplitItemsOf("summarize"), item =>
             Assert.Contains(state.Steps, step => step.WorkItemName == item.WorkItemName && step.Outcome is not null && step.Agent == "Summarizer"));
+
+        // The parts are not in any step's inputs, and the outcome report still names them (ADR-0063, point 8).
+        var fedBy = OutcomeReport.Of(state with { Outcome = new OutcomeDeclaration("summary", "summarize") }).FedBy;
+        Assert.Equal(["summarize/draft:summarize", "summarize/outline:summarize,summarize/draft"],
+            fedBy.Select(source => $"{source.WorkItem}:{string.Join(',', source.ReadBy)}").Order(StringComparer.Ordinal));
     }
 
     [Fact]

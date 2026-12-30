@@ -260,6 +260,8 @@ event 4 ModelCall.Completed
 event 5 Artifact.Published
 event 6 Step.Completed
 event 7 Execution.Completed
+acceptance NotEvaluated
+outcome summary is summarize version 1
 ```
 
 `Execution.Started` opens the execution. `Step.Started` opens the one step for `summarize`. `ModelCall.IntentRecorded` is written before the recorded response is used. `ModelCall.Completed` stores that response. `Artifact.Published` is the work item's output. `Step.Completed` closes the step, and only after the artifact is there. `Execution.Completed` ends the execution once no step or model call is open; after it, no command changes the execution's phase, journals or artifacts.
@@ -356,6 +358,12 @@ aos: work 'gather' finished:
 a short summary
 aos: work 'compose' did not finish
 aos: quality check 'CitationCoverage': Inconclusive (Evaluator 'CitationCoverage' is not bound to a built-in in this deployment.)
+aos: last draft of 'compose', not published:
+a short summary
+aos: cost so far: 0 USD for 0 answered model calls; 3 more reported no cost
+aos: acceptance NotEvaluated
+aos: outcome brief is the output of compose, which published nothing
+aos: run failed — The call's reservation would exceed the money budget.
 ```
 
 To run the gate, give the run a quality file with `--quality`. The file binds each evaluator to a built-in check, and holds the calibration record that a model judge needs before it may decide a mandatory criterion. The [Market Brief smoke test](../../samples/MarketBrief/smoke/README.md) runs the whole gate against a real provider, and the [calibration guide](../operations/calibration.md) shows how to measure the judge.
@@ -380,6 +388,8 @@ event 4 ModelCall.Completed
 event 5 Artifact.Published
 event 6 Step.Completed
 event 7 Execution.Completed
+acceptance NotEvaluated
+outcome summary is summarize version 1
 ```
 
 The journal already held `a short summary`, so the new recording is not used. Leave `AGENTOS_POSTGRES` unset and each process keeps its execution in memory: the same `--execution` starts over, and the new recording is what gets published.
@@ -423,6 +433,14 @@ curl -H "X-AgentOS-Tenant: local" -H "X-AgentOS-Principal: aos-api" "http://127.
 ```
 
 The answer lists the artifact versions the step read, the offering it ran on and why, each command about the step with the admission stage and rule that decided it, its tool calls, and its gate results with their evidence. It comes only from what the execution recorded, and needs the same `execution.read` grant as the other reads. It never holds prompt, answer or tool text: evidence that quotes a draft gives the position in the draft instead, and a judge's written rationale is marked as withheld. A tool name is left out when the model asked for something that is not a name.
+
+To ask how the result stands, read the execution's outcome:
+
+```text
+curl -H "X-AgentOS-Tenant: local" -H "X-AgentOS-Principal: aos-api" http://127.0.0.1:5000/v1/executions/demo0002/outcome
+```
+
+[Reading the outcome](#reading-the-outcome) explains the answer.
 
 ### Callers and tokens
 
@@ -765,7 +783,30 @@ The outcome is judged after every work item has finished, and the execution comp
 
 All `require` criteria run, even after one fails, so the reason names everything that did not pass. A judge must be calibrated and independent of the model that wrote the outcome, as at a work gate. Its calls count against the application's budget. The finished work stays readable after a rejection. It is not repaired: `revise` in an outcome's contract is reported and not run yet.
 
+An execution can also end before its outcome is judged: a work item failed, a person cancelled it, its deadline passed, or its budget was used up. Its acceptance is then `NotEvaluated`, although the outcome has a contract. When the verdict came first, its value stays.
+
 An outcome contract is optional. Deployment warns when one omits the application input, because it cannot compare its result with the original goal. It also warns when a `require` criterion cannot be decided, for example without a calibration record, because then no execution can complete, and when a contract has no `require` criterion, because then it accepts every result. A work gate and an outcome contract are separate; passing a work gate does not judge the outcome.
+
+The [Release Notes sample](../../samples/ReleaseNotes/README.md) has both. It uses built-in checks only, so it runs without a model judge or a calibration record. One of its recorded runs passes every work gate and is still rejected.
+
+### Reading the outcome
+
+The phase says how the execution ended. The acceptance says whether its result passed. Read both: a `Completed` execution whose acceptance is `NotEvaluated` was never checked against what was asked.
+
+- **The event that ends the execution** has `acceptance`, and `outcome` with its name, its work item, its contract, the version that is the outcome, and the `require` criteria that did not pass.
+- **`GET /v1/executions/{id}`** has `acceptance`, which is null while the execution runs, and `outcome` with the version that is the outcome now. The .NET client has them as `Execution.Acceptance` and `Execution.Outcome`.
+- **`aos run --local`** prints them after the events. When the run fails, they are on the error stream.
+
+The three show the same value. The outcome's artifact is null while its work item has published nothing.
+
+`GET /v1/executions/{id}/outcome` (`GetOutcomeAsync` in the .NET client) returns the whole report, and `aos run --local` prints it below the acceptance. For the current version of the outcome it lists:
+
+- every criterion that ran, with its result, score, rule, confidence, rationale and evidence, and the offering of the model that judged it, if one did;
+- `fedBy`: every artifact version that fed the outcome, directly or through other work, and which work item read it.
+
+A rejected outcome has the cause `Unknown`. A criterion says what is wrong with the result, not which work item caused it, so the report names none and proposes no repair. When the outcome was not judged, the list of criteria is empty.
+
+A rationale can be a judge's own words, and evidence can quote the draft. Treat both as untrusted text. The report needs the same `execution.read` grant as the events, which hold the same text.
 
 ## The application
 
@@ -899,4 +940,4 @@ These words are reserved or described in the architecture, and the compiler reje
 - A language server, and the CLI commands `publish`, `deploy`, and `explain`.
 - The expression function `matches` (regular expressions).
 
-The runtime is narrower than the language. [Run it](#run-it) executes the achievement work items of the first achievement objective, running independent items concurrently, then completes the execution. It enforces `modelCalls`, `money`, `tokens` and `wallTime` limits, quality gates whose evaluators are bound, and autonomy and policy rules without a condition. When a run does not apply something as written, it prints a warning that starts with `aos: warning:` and names the rule. Three gaps are not reported yet: an answer is not checked against its declared type, a capability's `effects` is not compared with the tools its agent calls, and a trait's rule is not mentioned when another rule for the same action replaces it, unless it is [a `deny` or `require approval` rule about tools](#give-agents-tools).
+The runtime is narrower than the language. [Run it](#run-it) executes the achievement work items of the first achievement objective, running independent items concurrently, judges the outcome if it has a contract, then ends the execution. A rejected outcome is not repaired: `revise`, `escalate model` and the other repair steps in an outcome's contract are reported and not run. It enforces `modelCalls`, `money`, `tokens` and `wallTime` limits, quality gates whose evaluators are bound, and autonomy and policy rules without a condition. When a run does not apply something as written, it prints a warning that starts with `aos: warning:` and names the rule. Three gaps are not reported yet: an answer is not checked against its declared type, a capability's `effects` is not compared with the tools its agent calls, and a trait's rule is not mentioned when another rule for the same action replaces it, unless it is [a `deny` or `require approval` rule about tools](#give-agents-tools).

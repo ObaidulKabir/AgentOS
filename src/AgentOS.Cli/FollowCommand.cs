@@ -1,3 +1,4 @@
+using System.Text.Json;
 using AgentOS.Client;
 
 namespace AgentOS.Cli;
@@ -112,6 +113,13 @@ public static class FollowCommand
                 }
 
                 stdout.WriteLine($"#{ev.Sequence} {ev.Type}");
+                // A server from before outcomes were recorded names no acceptance.
+                if (ev.EndsExecution && ev.Payload.ValueKind == JsonValueKind.Object
+                    && ev.Payload.TryGetProperty("acceptance", out var acceptance) && acceptance.ValueKind == JsonValueKind.String)
+                {
+                    stdout.WriteLine($"acceptance {acceptance.GetString()}");
+                }
+
                 stdout.Flush();
             }
 

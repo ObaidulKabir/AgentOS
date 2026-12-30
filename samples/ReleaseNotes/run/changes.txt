@@ -1,0 +1,4 @@
+[c1] CSV exports keep the column order that is chosen in the table.
+[c2] Signing in no longer fails when the e-mail address contains capital letters.
+[c3] The build uses a newer compiler.
+[c4] The report page loads in half the time for large teams.

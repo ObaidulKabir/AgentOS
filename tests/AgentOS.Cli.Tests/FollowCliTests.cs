@@ -61,6 +61,23 @@ public class FollowCliTests
         Assert.Contains("#1 Execution.Completed", stdout.ToString(), StringComparison.Ordinal);
     }
 
+    [Theory]
+    [InlineData("{\"acceptance\":\"Rejected\"}", "acceptance Rejected")]
+    [InlineData("{}", null)]
+    [InlineData("null", null)]
+    public async Task FollowSaysHowTheOutcomeStandsWhenTheLastEventNamesIt(string payload, string? expected)
+    {
+        var sse = "id: 1\nevent: Execution.Failed\ndata: {\"id\":\"ev-1\",\"type\":\"Execution.Failed\",\"sequence\":1,\"occurredAt\":\"2026-12-24T00:00:00Z\",\"actor\":\"host\","
+            + "\"origin\":\"System\",\"correlationId\":\"c1\",\"causationId\":null,\"payload\":" + payload + "}\n\n";
+        using var http = new HttpClient(new FakeSseHandler(sse)) { BaseAddress = new Uri("http://localhost:5000") };
+        var stdout = new StringWriter();
+
+        await FollowCommand.RunAsync(["exec-1"], stdout, new StringWriter(), http);
+
+        var lines = stdout.ToString().Split(Environment.NewLine, StringSplitOptions.RemoveEmptyEntries);
+        Assert.Equal(expected is null ? ["#1 Execution.Failed"] : ["#1 Execution.Failed", expected], lines);
+    }
+
     [Fact]
     public async Task MissingExecutionReturnsExitCode2()
     {

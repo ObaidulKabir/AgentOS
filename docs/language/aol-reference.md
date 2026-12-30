@@ -368,6 +368,8 @@ command         = "switch" Identifier "to" "profile" Identifier
 
 Contract arguments may refer to a work item's `.output` in the same objective or to the application's sole input without a default. Work gates already have their own draft as `subject`, so they can only take other work items' outputs as arguments. Those references also add dependencies. A work gate that takes the application input receives the original stored input.
 
+The execution then shows how its outcome stands: `Accepted`, `Rejected`, `Inconclusive` or `NotEvaluated`. The guide explains the values and [how to read them](aol-guide.md#reading-the-outcome).
+
 **Reactions.** A reaction's event pattern starts with an event family the runtime knows: `Application`, `Deployment`, `Execution`, `Objective`, `WorkItem`, `WorkAssigned`, `Agent`, `AgentInstance`, `Space`, `Member`, `Interaction`, `Delegation`, `Artifact`, `Memory`, `Context`, `Budget`, `Allocation`, `QualityGate`, `Evaluation`, `Approval`, `Permission`, `CommandRejected`, `Resource`, `Timer`, `Remediation` or `Audit`. `Budget.*` matches every event in the family. In the `where` guard, `event` is the event that occurred.
 
 ```aol

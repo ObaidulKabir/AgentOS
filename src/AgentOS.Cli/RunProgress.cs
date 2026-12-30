@@ -26,6 +26,7 @@ internal static class RunProgress
         }
 
         WriteCost(state, output);
+        OutcomeLines.Write(state, output, "aos: ");
     }
 
     private static void WriteWork(ExecutionState state, string name, TextWriter output)

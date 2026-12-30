@@ -46,7 +46,8 @@ public static class Cli
           aos run --local (<file.aol> | <file.aopkg>) (--offering <id> | --offerings <file>) (--input <text> | --input-file <path>) (--recording <file> | --turns <file> | --providers <file>) [--tools <file>] [--sandbox <file>] [--quality <file>] [--execution <id>] [--profile-offering Agent.profile=<id>]
                                          Run the first achievement objective's work items with one
                                          pinned offering (independent items run concurrently),
-                                         complete the execution, then print the admitted events.
+                                         complete the execution, then print the admitted events and
+                                         how the outcome stands.
                                          --input-file reads the application's input from a UTF-8 file
                                          (removing a byte order mark, keeping line breaks and quotes).
                                          --recording answers every model call from a file, and
@@ -823,6 +824,7 @@ public static class Cli
             stdout.WriteLine($"event {happened.Sequence} {happened.Type}");
         }
 
+        OutcomeLines.Write(state, stdout);
         return 0;
     }
 

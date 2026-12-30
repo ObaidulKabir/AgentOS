@@ -603,6 +603,20 @@ public class ExecutionApiTests
         var state = (await store.FindExecutionAsync(id))!;
         Assert.Contains("\"contract\":\"FitsThePage\"", (await store.ExecutionEventsAsync(id))[0].PayloadJson, StringComparison.Ordinal);
         Assert.Equal((phase, acceptance), (state.Phase, state.Acceptance));
+        var read = (await client.GetFromJsonAsync<ExecutionResponse>("/v1/executions/exec-1", Json, timeout.Token))!;
+        var outcome = new DeclaredOutcome("summary", "summarize", "FitsThePage", new OutcomeArtifact("summarize", 1, state.OutcomeArtifact!.ContentHash));
+        Assert.Equal((acceptance.ToString(), outcome), (read.Acceptance, read.Outcome));
+        var report = (await client.GetFromJsonAsync<OutcomeReport>("/v1/executions/exec-1/outcome", Json, timeout.Token))!;
+        Assert.Equal((read.Acceptance, read.Outcome, read.Revision), (report.Acceptance, report.Outcome, report.Revision));
+        Assert.Equal("Short", Assert.Single(report.Criteria).Criterion);
+
+        // Another tenant learns nothing, also not that the execution exists.
+        using var elsewhere = new HttpClient { BaseAddress = client.BaseAddress };
+        elsewhere.DefaultRequestHeaders.Add(ExecutionApi.TenantHeader, "other");
+        elsewhere.DefaultRequestHeaders.Add(ExecutionApi.PrincipalHeader, "operator");
+        using var hidden = await elsewhere.GetAsync("/v1/executions/exec-1/outcome", timeout.Token);
+        Assert.Equal(HttpStatusCode.NotFound, hidden.StatusCode);
+
         using var explained = await client.GetAsync("/v1/executions/exec-1/explanation?workItem=summarize", timeout.Token);
         Assert.Equal(HttpStatusCode.OK, explained.StatusCode);
         await app.StopAsync(timeout.Token);
