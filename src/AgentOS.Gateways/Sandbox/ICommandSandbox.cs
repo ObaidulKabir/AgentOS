@@ -27,7 +27,9 @@ public enum SandboxOutcome
     /// <summary>It passed its time limit and was killed.</summary>
     Stopped,
 
-    /// <summary>It passed its memory limit and was killed.</summary>
+    /// <summary>
+    /// It passed its memory limit and was killed. A container tool does not always say so: then it is <see cref="Exited"/> with exit code 137.
+    /// </summary>
     OutOfMemory,
 }
 
