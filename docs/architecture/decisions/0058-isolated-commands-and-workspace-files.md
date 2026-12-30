@@ -185,7 +185,14 @@ The isolation table puts "run this generated code" under T2 (micro-VM). This ADR
 - **The review window (decision 15)** is not built. The workspace is deleted when the execution ends, because nothing can read it before slice 4. The workspace of an execution that was cut off stays until it is resumed and ends, or for 30 days.
 - **The time and CPU charge (decision 11)** is not built. The disk and time limits hold.
 
-**Timings (decision 12).** Not measured yet. The `Sandbox timing` workflow times a real `dotnet build` and `dotnet test` with and without gVisor; its first run stopped on a wrong image digest.
+**Timings (decision 12).** Measured on 2026-12-29 by the `Sandbox timing` workflow ([run 52632222669](https://github.com/ObaidulKabir/AgentOS/actions/runs/52632222669)): `dotnet build` and `dotnet test` of `tests/AgentOS.Language.Tests` on a GitHub runner, without network. It is one run, so the numbers are approximate.
+
+| Container | Copy in | Build | Test | Build again |
+|---|---|---|---|---|
+| Normal (runc) | 11.1 s | 4.2 s | 2.9 s | 4.1 s |
+| gVisor (runsc) | 16.4 s | 7.5 s | 5.8 s | 7.6 s |
+
+gVisor takes about twice as long for a build or a test, which here is about 3 seconds more for each.
 
 ## Security review
 

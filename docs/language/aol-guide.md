@@ -509,7 +509,7 @@ An application can declare [commands](aol-reference.md#workspaces-and-commands),
 ```json
 {
   "mode": "personal",
-  "images": ["mcr.microsoft.com/dotnet/sdk@sha256:20ea3ff66cb468380b277c332b64cf816a385e44179a11f43fbd9385de4b0f60"],
+  "images": ["mcr.microsoft.com/dotnet/sdk@sha256:cf3f65c82e25016f002204a1940137934f5a368b4fa7084b6b744b08a4832eff"],
   "folders": ["../shop"],
   "keep": [".env.example"]
 }
