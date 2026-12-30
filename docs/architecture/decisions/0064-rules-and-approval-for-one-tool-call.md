@@ -2,7 +2,7 @@
 
 | Field | Value |
 |---|---|
-| Status | Proposed. Nothing here is built. The three build items stay on hold until the owner accepts this decision and its risk |
+| Status | Accepted (2026-12-30), with the answers under "Questions decided". Nothing here is built. The three build items stay on hold until the owner accepts their risk and lifts the hold |
 | Date | 2026-12-30 |
 | Affects | AOL §4.2 (`call <Capability>` in autonomy and policy); Runtime §9.3 (Tool Gateway), §10.3; Domain Model §11.4 (approval), §13 (commands and events) |
 | Amends | [ADR-0039](0039-tool-gateway-and-capability-invocation.md): what an admitted call carries, when it is marked as sent, who records its answer, and the key a tool receives. [ADR-0056](0056-approvals-and-questions-to-people.md): what an approver sees of a tool call, and how a waiting step wakes up |
@@ -204,7 +204,7 @@ Rules about other actions, such as `read` and `write`, keep their warnings.
 - Every tool call costs one more commit.
 - During an upgrade, an older host must not run beside a newer one. It would hold a new write for review, which is safe, but it would not send it.
 - An agent that records its own tool answers with `CompleteCapabilityInvocation` is refused. In this repository only the runtime does so.
-- On acceptance, ADR-0039 and ADR-0056 get a note that points here, and the language reference changes with the build.
+- ADR-0039 and ADR-0056 have a note that points here. The language reference changes with the build.
 
 ## Which item builds what
 
@@ -229,10 +229,10 @@ After the first item alone, an approved write is still held for review. That is 
 | AC-7 `deny call X` is refused at admission | 1, 7 | With `allow tools` beside it. Nothing is sent |
 | AC-8 A rule that cannot be enforced stops the deployment and the run | 8 | One test for each refused row, through `aos run` and the server |
 
-## Questions for the owner
+## Questions decided
 
-Each has a proposed answer. Accepting this decision accepts them.
+The owner accepted the proposed answer to each on 2026-12-30.
 
-1. **Should a tool rule that cannot be enforced stop a deployment that only got a warning before?** Proposed: yes.
-2. **May other tool calls of the same turn be sent while one waits?** Proposed: yes. The model asked for them together and without knowing any result. A second choice is to hold every write of that turn, which is stricter, but then one waiting call blocks tools that need no approval, against AC-1.
-3. **When both `tools` and `call X` ask for approval from different roles, is the role on `call X` enough?** Proposed: yes, as for commands. The strictest choice is to ask both roles, one after the other.
+1. **Should a tool rule that cannot be enforced stop a deployment that only got a warning before?** Yes.
+2. **May other tool calls of the same turn be sent while one waits?** Yes. The model asked for them together and without knowing any result. Holding every write of that turn would be stricter, but then one waiting call blocks tools that need no approval, against AC-1.
+3. **When both `tools` and `call X` ask for approval from different roles, is the role on `call X` enough?** Yes, as for commands. Asking both roles, one after the other, would be stricter.

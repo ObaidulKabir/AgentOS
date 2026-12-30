@@ -4,6 +4,7 @@
 |---|---|
 | Status | Accepted (2026-12-17). Kernel, journal and HTTP gateway built and tested; runtime wiring that calls a tool from a work item is not yet |
 | Date | 2026-12-17 |
+| Amended by | [ADR-0064](0064-rules-and-approval-for-one-tool-call.md) (accepted 2026-12-30, not built): an admitted call carries its arguments and is marked before it is sent, the runtime records its answer, and the key a tool receives covers the execution |
 | Affects | Runtime RT-06, RT-07, §9.3 (Tool Gateway), §10.3; AOL autonomy verb `call <Capability>` (AOL §4.3, RT-14); MVP milestone M2 |
 | Builds on | [ADR-0014](0014-durable-steps-journal-and-reconciliation.md) (journal before send, reconciliation), [ADR-0015](0015-capability-mediated-aee-and-gateways.md) (gateways), [ADR-0037](0037-autonomy-action-vocabulary-mapping.md) (action keys) |
 

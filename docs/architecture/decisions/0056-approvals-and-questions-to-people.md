@@ -4,6 +4,7 @@
 |---|---|
 | Status | Proposed (2026-12-22). The owner agreed the design and the answers to its four questions on 2026-12-22; a person accepts it in DevWeave. Questions to people: first slice built (2026-12-23, AOS-W-ASK-A-PERSON-TOOL). Approvals: not built |
 | Date | 2026-12-22 |
+| Amended by | [ADR-0064](0064-rules-and-approval-for-one-tool-call.md) (accepted 2026-12-30, not built): an approver sees the arguments of a tool call, and a decision or a passed deadline wakes the waiting step durably |
 | Affects | Runtime §4.1 stage 9 (approval routing) and open question Q9; Domain Model §11.4 (Approval), §13 (`RequestApproval`, `Decide`); AOL §4 autonomy and policy rules; ADR-0037 action vocabulary |
 | Builds on | [ADR-0004](0004-admission-of-all-state-changes.md) (every change is admitted), [ADR-0034](0034-human-review-resource-pools.md) (people are governed resources; never approve by default), [ADR-0039](0039-tool-gateway-and-capability-invocation.md) (tool rounds), [ADR-0046](0046-authenticating-api-callers.md) (callers, roles), [ADR-0050](0050-durable-timers.md) (durable timers) |
 | Requirement | None yet. Proposed with this ADR: approvals (`AOS-REQ-APPROVALS`) and questions to people (`AOS-REQ-ASK-A-PERSON`). Asked for by the owner on 2026-12-22, for interactive applications such as a console coding agent |
