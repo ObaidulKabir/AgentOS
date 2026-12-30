@@ -431,13 +431,14 @@ public sealed class LocalWorkRunner
 
     /// <summary>
     /// Judges the published outcome by the contract recorded when the execution started (ADR-0063, points 5 and 6). A host whose
-    /// application does not have that contract judges nothing: the execution stays open for one that has it.
+    /// application does not have that contract judges nothing: the execution stays open for one that has it. The number of repairs the
+    /// application allows now does not matter, because the recorded number counts.
     /// </summary>
     private async Task<LocalRunResult> CheckOutcomeAsync(
         TenantId tenant, Principal issuer, ExecutionId executionId, CorrelationId correlationId, OutcomeCheck? outcome, AdmissionResult start,
         ExecutionState state, ModelSelection? selection, ReactionDispatcher? dispatcher, CancellationToken cancellationToken)
     {
-        if (outcome?.Contract is not { } contract || outcome.Declaration != state.Outcome)
+        if (outcome?.Contract is not { } contract || outcome.Declaration with { MaxRepairs = state.Outcome!.MaxRepairs } != state.Outcome)
         {
             return new LocalRunResult(false, start, null, null,
                 $"The execution must reach the outcome '{state.Outcome!.Name}' of '{state.Outcome.WorkItemName}' by contract '{state.Outcome.Contract}', and the application run here declares another one, so the outcome was not judged.",

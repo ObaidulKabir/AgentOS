@@ -20,6 +20,7 @@
 
   <ItemGroup>
     <Compile Include="..\OutcomeGuardScenarios.cs" Link="OutcomeGuardScenarios.cs" />
+    <Compile Include="..\OutcomeRepairScenarios.cs" Link="OutcomeRepairScenarios.cs" />
     <Compile Include="..\OutcomeJudgeScenarios.cs" Link="OutcomeJudgeScenarios.cs" />
     <Compile Include="..\CalibrationFixture.cs" Link="CalibrationFixture.cs" />
     <Compile Include="..\ToolRuleScenarios.cs" Link="ToolRuleScenarios.cs" />

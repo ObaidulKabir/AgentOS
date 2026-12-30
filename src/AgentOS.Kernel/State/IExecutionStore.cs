@@ -202,6 +202,15 @@ public sealed record ProposeSplitCommit(
     long ExpectedRevision,
     IReadOnlyList<SplitWorkItem> Items) : CommitRequest(Tenant, ExecutionId, Idempotency, Event);
 
+/// <summary>Records an admitted repair of a rejected outcome: its work item joins the execution's work (ADR-0063).</summary>
+public sealed record ProposeRepairCommit(
+    TenantId Tenant,
+    ExecutionId ExecutionId,
+    IdempotencyRecord Idempotency,
+    PendingEvent Event,
+    long ExpectedRevision,
+    RepairWorkItem Repair) : CommitRequest(Tenant, ExecutionId, Idempotency, Event);
+
 /// <summary>Records a proposed delegation (ADR-0051, rule 5): the link is journaled, and the work item stays with its delegator until acceptance.</summary>
 public sealed record DelegateCommit(
     TenantId Tenant,

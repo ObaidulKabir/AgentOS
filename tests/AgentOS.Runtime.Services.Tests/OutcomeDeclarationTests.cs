@@ -1,4 +1,5 @@
 using AgentOS.Abstractions;
+using AgentOS.Kernel.Admission;
 using AgentOS.Language.Csm;
 using AgentOS.Language.Diagnostics;
 using AgentOS.Language.Formatting;
@@ -181,6 +182,35 @@ public class OutcomeDeclarationTests
         Assert.NotEqual(Source, source);
         var deployment = Deploy(Compile(source).Compiled).Deployment!;
         Assert.Contains("contract 'AnswersTheQuestion' of outcome 'report' of objective 'Answer': remediation step 'revise' is not run yet", deployment.Warnings);
+    }
+
+    [Theory]
+    [InlineData("", 0)]
+    [InlineData(" remediate { revise fail }", 1)]
+    [InlineData(" remediate { revise max 2 fail }", 2)]
+    [InlineData(" remediate { revise max 0 fail }", 0)]
+    [InlineData(" remediate { retry max 3 fail }", 0)]
+    public void TheOutcomeCarriesTheNumberOfRepairsItsContractAllows(string remediation, int repairs)
+    {
+        var source = Source.Replace("contains(subject.body, question) }", "contains(subject.body, question)" + remediation + " }", StringComparison.Ordinal);
+        Assert.Equal(remediation.Length == 0, source == Source);
+
+        var outcome = Deploy(Compile(source).Compiled).Deployment!.Outcome!;
+
+        Assert.Equal(new OutcomeDeclaration("report", "compose", "AnswersTheQuestion", repairs), outcome.Declaration);
+    }
+
+    [Fact]
+    public void OnlyTheHostMayAskForARepair()
+    {
+        var caller = new PrincipalId("corp:caller");
+        var catalog = Deployment.FromCompiled(Compile(Source).Compiled, Tenant, Host, [caller]).Deployment!.Catalog;
+
+        bool May(PrincipalId issuer) =>
+            catalog.HasGrant(Tenant, issuer, AdmissionActions.WorkRepair, [ResourcePattern.Execution("any")], DateTimeOffset.UnixEpoch);
+
+        Assert.True(May(Host.Id));
+        Assert.All([new PrincipalId(QualityGates.EnginePrincipal), new PrincipalId("Writer"), new PrincipalId("Researcher"), caller], issuer => Assert.False(May(issuer)));
     }
 
     private static DeploymentCompilation DeployBuiltBefore(string valid, string old, string source = Source)

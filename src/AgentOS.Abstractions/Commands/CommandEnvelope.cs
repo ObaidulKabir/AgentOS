@@ -44,6 +44,7 @@ public static class CommandTypes
     public const string RecordOutcomeVerdict = "RecordOutcomeVerdict";
     public const string RecordArtifactIntegrityFailure = "RecordArtifactIntegrityFailure";
     public const string ProposeSplit = "ProposeSplit";
+    public const string ProposeRepair = "ProposeRepair";
     public const string Delegate = "Delegate";
     public const string AcceptDelegation = "AcceptDelegation";
     public const string DelegateExternal = "DelegateExternal";
@@ -86,6 +87,7 @@ public static class EventTypes
     public const string OutcomeDecided = "Quality.OutcomeDecided";
     public const string ArtifactIntegrityFailed = "Artifact.IntegrityFailed";
     public const string WorkItemSplit = "WorkItem.Split";
+    public const string WorkItemRepair = "WorkItem.Repair";
     public const string DelegationProposed = "Delegation.Proposed";
     public const string ExternalDelegationRequested = "ExternalDelegation.Requested";
     public const string ExternalDelegationUpdated = "ExternalDelegation.Updated";
@@ -117,8 +119,9 @@ public sealed record StartExecutionPayload(
 /// <summary>
 /// The outcome of an execution's objective (ADR-0063, point 5): its name, the work item whose artifact it is, and the contract that
 /// artifact must pass, or null. It is recorded when the execution starts and never changes, so a later deployment cannot drop the check.
+/// <see cref="MaxRepairs"/> is how many times a rejected outcome may be repaired: the <c>revise max N</c> of that contract, or 0 (point 13).
 /// </summary>
-public sealed record OutcomeDeclaration(string Name, string WorkItemName, string? Contract = null);
+public sealed record OutcomeDeclaration(string Name, string WorkItemName, string? Contract = null, int MaxRepairs = 0);
 
 /// <summary>
 /// The package an execution runs from (ADR-0045): its identity, the SHA-256 of its lock written <c>sha256:</c> and 64
@@ -232,6 +235,27 @@ public sealed record RecordOutcomeVerdictPayload(
 public sealed record OutcomeCriterionResult(
     string Criterion, string Outcome, bool Mandatory, decimal? Score, string? Operator, decimal? Threshold,
     decimal? Confidence, string? Rationale, IReadOnlyList<string> Evidence);
+
+/// <summary>The kinds of repair. There is one: the work item that produced the outcome is revised (ADR-0063, point 13).</summary>
+public static class RepairKinds
+{
+    public const string Revise = "revise";
+}
+
+/// <summary>
+/// The least a repair needs from the budget: its model calls, with the judge's, and their cost and tokens at worst. A cost or a token
+/// count is null when it is not known, which an application with that limit refuses.
+/// </summary>
+public sealed record RepairNeed(int ModelCalls, decimal? Usd = null, long? Tokens = null);
+
+/// <summary>
+/// Asks for one repair of a rejected outcome (ADR-0063, points 10 to 13). <see cref="Answers"/> is the version whose Failed verdict it
+/// answers, <see cref="Criteria"/> are all the criteria that failed on it, and <see cref="Target"/> is the work item to revise. Admission
+/// adds one work item for it, checks <see cref="Need"/> against what the budget has left, and lets only the runtime ask. Nothing is
+/// reserved: each model call of the repair is checked again when it is made.
+/// </summary>
+public sealed record ProposeRepairPayload(
+    ArtifactReference Answers, IReadOnlyList<string> Criteria, string Kind, string Target, RepairNeed Need) : CommandPayload;
 
 /// <summary>How the outcome of an execution stands (ADR-0063, point 4). It is separate from how the execution ended.</summary>
 public enum OutcomeAcceptance
@@ -362,7 +386,7 @@ public sealed record CompleteCommandRunPayload(
 public sealed record BeginStepPayload(
     string WorkItemName, int StepNumber, IReadOnlyList<ArtifactReference>? Inputs = null, string? Agent = null, bool WithApplicationInput = false) : CommandPayload;
 
-/// <summary>Closes an open step after its artifact has been published.</summary>
+/// <summary>Closes an open step after its artifact has been published. A repair's artifact is the next version of its target's (ADR-0063).</summary>
 public sealed record CompleteStepPayload(string WorkItemName) : CommandPayload;
 
 /// <summary>

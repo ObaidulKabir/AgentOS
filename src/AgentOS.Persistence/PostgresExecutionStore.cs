@@ -175,6 +175,9 @@ public sealed class PostgresExecutionStore : IExecutionStore, ITimerStore, IExte
         if (await ScalarAsync(connection, outcomeResultsColumn, cancellationToken).ConfigureAwait(false) is null)
             await ApplyAsync("0034_outcome_results.sql").ConfigureAwait(false);
 
+        if (await ScalarAsync(connection, "select to_regclass('kernel.repair_item')::text", cancellationToken).ConfigureAwait(false) is not string)
+            await ApplyAsync("0035_outcome_repairs.sql").ConfigureAwait(false);
+
         const string failureColumn =
             "select 1 from information_schema.columns where table_schema = 'kernel' and table_name = 'model_call' and column_name = 'failed_attempts'";
         if (await ScalarAsync(connection, failureColumn, cancellationToken).ConfigureAwait(false) is null)
@@ -460,12 +463,12 @@ public sealed class PostgresExecutionStore : IExecutionStore, ITimerStore, IExte
                 await ExecuteAsync(connection, tx, ct,
                     """
                     insert into kernel.execution (execution_id, tenant, application_name, phase, revision, input, package_identity, package_version, start_idempotency_key,
-                        outcome_name, outcome_work_item, outcome_contract)
-                    values ($1, $2, $3, $4, 1, $5, $6, $7, $8, $9, $10, $11)
+                        outcome_name, outcome_work_item, outcome_contract, outcome_max_repairs)
+                    values ($1, $2, $3, $4, 1, $5, $6, $7, $8, $9, $10, $11, $12)
                     """,
                     create.ExecutionId.Value, create.Tenant.Value, create.ApplicationName, nameof(ExecutionPhase.Running), create.Input,
                     (object?)create.Package?.Identity ?? DBNull.Value, (object?)create.Package?.Version ?? DBNull.Value, create.Idempotency.Key,
-                    create.Outcome?.Name, create.Outcome?.WorkItemName, create.Outcome?.Contract).ConfigureAwait(false);
+                    create.Outcome?.Name, create.Outcome?.WorkItemName, create.Outcome?.Contract, create.Outcome?.MaxRepairs ?? 0).ConfigureAwait(false);
                 await InsertEventAsync(connection, tx, "kernel.execution_event", create.Tenant, create.ExecutionId, 1, create.Event, ct).ConfigureAwait(false);
                 return await CommittedAsync(connection, tx, create, ct).ConfigureAwait(false);
 
@@ -594,6 +597,23 @@ public sealed class PostgresExecutionStore : IExecutionStore, ITimerStore, IExte
 
                 await AdvanceAsync(connection, tx, splitCommit, splitting.Phase, splitting.Revision + 1, ct).ConfigureAwait(false);
                 return await CommittedAsync(connection, tx, splitCommit, ct).ConfigureAwait(false);
+
+            case ProposeRepairCommit repairCommit:
+                var repairing = await LockExecutionAsync(connection, tx, repairCommit.ExecutionId, ct).ConfigureAwait(false);
+                if (repairing is null || repairing.Tenant != repairCommit.Tenant || repairing.Revision != repairCommit.ExpectedRevision
+                    || repairing.Phase != ExecutionPhase.Running)
+                    return new CommitOutcome(CommitOutcomeKind.Conflict, null, null);
+
+                var repair = repairCommit.Repair;
+                await ExecuteAsync(connection, tx, ct,
+                    """
+                    insert into kernel.repair_item (execution_id, round, work_item_name, target, kind, agent, answers_version, answers_hash, criteria)
+                    values ($1, $2, $3, $4, $5, $6, $7, $8, $9)
+                    """,
+                    repairCommit.ExecutionId.Value, repair.Round, repair.WorkItemName, repair.Target, repair.Kind, repair.Agent,
+                    repair.Answers.Version, repair.Answers.ContentHash, JsonSerializer.Serialize(repair.Criteria)).ConfigureAwait(false);
+                await AdvanceAsync(connection, tx, repairCommit, repairing.Phase, repairing.Revision + 1, ct).ConfigureAwait(false);
+                return await CommittedAsync(connection, tx, repairCommit, ct).ConfigureAwait(false);
 
             case DelegateCommit delegateCommit:
                 var delegating = await LockExecutionAsync(connection, tx, delegateCommit.ExecutionId, ct).ConfigureAwait(false);
@@ -894,7 +914,7 @@ public sealed class PostgresExecutionStore : IExecutionStore, ITimerStore, IExte
                 var openStep = closing?.Steps.FirstOrDefault(s => s.WorkItemName == completeStep.WorkItemName);
                 if (closing is null || closing.Tenant != completeStep.Tenant || closing.Revision != completeStep.ExpectedRevision
                     || closing.Phase != ExecutionPhase.Running || openStep is null || openStep.Outcome is not null
-                    || closing.Artifacts.All(a => a.WorkItemName != completeStep.WorkItemName))
+                    || !closing.HasPublished(completeStep.WorkItemName))
                     return new CommitOutcome(CommitOutcomeKind.Conflict, null, null);
 
                 await ExecuteAsync(connection, tx, ct,
@@ -1061,7 +1081,7 @@ public sealed class PostgresExecutionStore : IExecutionStore, ITimerStore, IExte
         PackageRef? package;
         OutcomeDeclaration? outcome;
         await using (var command = new NpgsqlCommand(
-            "select tenant, application_name, phase, revision, input, budget_threshold_reached, package_identity, package_version, outcome_name, outcome_work_item, outcome_contract from kernel.execution where execution_id = $1",
+            "select tenant, application_name, phase, revision, input, budget_threshold_reached, package_identity, package_version, outcome_name, outcome_work_item, outcome_contract, outcome_max_repairs from kernel.execution where execution_id = $1",
             connection, tx))
         {
             command.Parameters.AddWithValue(id.Value);
@@ -1076,7 +1096,7 @@ public sealed class PostgresExecutionStore : IExecutionStore, ITimerStore, IExte
             input = reader.GetString(4);
             thresholdReached = reader.GetBoolean(5);
             package = reader.IsDBNull(6) ? null : new PackageRef(reader.GetString(6), reader.IsDBNull(7) ? "" : reader.GetString(7));
-            outcome = reader.IsDBNull(8) ? null : new OutcomeDeclaration(reader.GetString(8), reader.GetString(9), reader.IsDBNull(10) ? null : reader.GetString(10));
+            outcome = reader.IsDBNull(8) ? null : new OutcomeDeclaration(reader.GetString(8), reader.GetString(9), reader.IsDBNull(10) ? null : reader.GetString(10), reader.GetInt32(11));
         }
 
         // One connection runs one command at a time, so the three journals load in turn.
@@ -1097,8 +1117,9 @@ public sealed class PostgresExecutionStore : IExecutionStore, ITimerStore, IExte
         var questions = await LoadQuestionsAsync(connection, tx, id, ct).ConfigureAwait(false);
         var approvals = await LoadApprovalsAsync(connection, tx, id, ct).ConfigureAwait(false);
         var outcomeVerdicts = await LoadOutcomeVerdictsAsync(connection, tx, id, ct).ConfigureAwait(false);
+        var repairs = await LoadRepairsAsync(connection, tx, id, ct).ConfigureAwait(false);
         return new ExecutionState(id, tenant, application, phase, revision, artifacts, calls, steps, input, thresholdReached, profiles, allocations, capabilityCalls, spaces, interactions, verdicts, splitItems, gateVerdicts, timers, delegations, package,
-            externalDelegations, questions, approvals, outcome, outcomeVerdicts);
+            externalDelegations, questions, approvals, outcome, outcomeVerdicts, repairs);
     }
 
     private static async Task<ApprovalRequest[]> LoadApprovalsAsync(NpgsqlConnection connection, NpgsqlTransaction? tx, ExecutionId id, CancellationToken ct)
@@ -1368,6 +1389,25 @@ public sealed class PostgresExecutionStore : IExecutionStore, ITimerStore, IExte
             items.Add(new OutcomeVerdict(
                 new ArtifactReference(reader.GetString(0), reader.GetInt32(1), reader.GetString(2)), reader.GetString(3), reader.GetString(4),
                 JsonSerializer.Deserialize<string[]>(reader.GetString(5))!, JsonSerializer.Deserialize<OutcomeCriterionResult[]>(reader.GetString(6))!));
+        }
+
+        return items.ToArray();
+    }
+
+    private static async Task<RepairWorkItem[]> LoadRepairsAsync(NpgsqlConnection connection, NpgsqlTransaction? tx, ExecutionId id, CancellationToken ct)
+    {
+        await using var command = new NpgsqlCommand(
+            "select work_item_name, target, kind, round, agent, answers_version, answers_hash, criteria from kernel.repair_item where execution_id = $1 order by round",
+            connection, tx);
+        command.Parameters.AddWithValue(id.Value);
+        await using var reader = await command.ExecuteReaderAsync(ct).ConfigureAwait(false);
+        var items = new List<RepairWorkItem>();
+        while (await reader.ReadAsync(ct).ConfigureAwait(false))
+        {
+            var target = reader.GetString(1);
+            items.Add(new RepairWorkItem(
+                reader.GetString(0), target, reader.GetString(2), reader.GetInt32(3), reader.GetString(4),
+                new ArtifactReference(target, reader.GetInt32(5), reader.GetString(6)), JsonSerializer.Deserialize<string[]>(reader.GetString(7))!));
         }
 
         return items.ToArray();

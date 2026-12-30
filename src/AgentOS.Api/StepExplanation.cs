@@ -107,6 +107,7 @@ public static partial class StepExplainer
         [EventTypes.OutcomeDecided] = CommandTypes.RecordOutcomeVerdict,
         [EventTypes.ArtifactIntegrityFailed] = CommandTypes.RecordArtifactIntegrityFailure,
         [EventTypes.WorkItemSplit] = CommandTypes.ProposeSplit,
+        [EventTypes.WorkItemRepair] = CommandTypes.ProposeRepair,
         [EventTypes.DelegationProposed] = CommandTypes.Delegate,
         [EventTypes.DelegationAccepted] = CommandTypes.AcceptDelegation,
         [EventTypes.ToolAnswerRecorded] = CommandTypes.RecordToolAnswer,

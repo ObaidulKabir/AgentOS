@@ -241,6 +241,8 @@ public static class AdmissionActions
     public const string DefineSpace = "space.define";
     /// <summary>Splitting an agent's own work item (ADR-0037, ADR-0043).</summary>
     public const string WorkSplit = "work.split";
+    /// <summary>Adding the work item that repairs a rejected outcome: the runtime's own action (ADR-0063, point 10).</summary>
+    public const string WorkRepair = "work.repair";
 
     /// <summary>Delegating an open work item to another agent in a shared space (ADR-0051). Accepting one is checked under the same key.</summary>
     public const string Delegate = "coordination.delegate";
@@ -705,7 +707,8 @@ public sealed class AdmissionCatalog
             : ModelCallBudgetDecision.Reserve;
     }
 
-    public ModelCallBudgetDecision ReserveModelCall(int alreadyRecorded)
+    /// <summary>Checks <paramref name="calls"/> more model calls against the smallest model-call limit.</summary>
+    public ModelCallBudgetDecision ReserveModelCall(int alreadyRecorded, int calls = 1)
     {
         if (_modelCalls.Count == 0)
         {
@@ -718,7 +721,7 @@ public sealed class AdmissionCatalog
         }
 
         var hard = _modelCalls.Min(rule => rule.HardLimit!.Value);
-        return alreadyRecorded + 1 > hard
+        return (long)alreadyRecorded + calls > hard
             ? ModelCallBudgetDecision.Exhausted
             : ModelCallBudgetDecision.Reserve;
     }
