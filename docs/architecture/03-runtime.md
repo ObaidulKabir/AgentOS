@@ -268,12 +268,15 @@ never disagree about which action they mean. Each verb AOL authors write in `aut
 and `policy { allow <verb> … }` maps to exactly one such key through ADR-0037's table, applied when a
 deployment compiles its admission catalog. `start`, `cancel`, `publish`, `step`, `complete` and `fail` are the
 kernel's own lifecycle actions and are enforced today. A bare `call` means `model.call` only; a capability
-invoked by name (`call <Capability>`) or by effect class (`tools`) is a **different** key
-(`capability.invoke`) that no admitted command uses yet. `delegate`, `message`, `split` and `allocate` are
-likewise accepted but unenforced, pending Coordination Broker, planner and Resource Manager commands.
-`spend` is never an autonomy key: it belongs to the Budget stage (stage 8, ADR-0007). Every accepted but
-unenforced rule is reported as a deployment warning, never silently dropped. ADR-0037 is the authoritative
-mapping table and the place any new verb or admitted command is added.
+is invoked under a **different** key, `capability.invoke`. A bare `tools` rule covers every capability and is
+enforced. A rule for one capability (`call <Capability>`) or for an effect class is not, because the kernel
+checks one key for all capabilities. `allocate`, `message <Agent>`, `split depth <= N`, `delegate depth <= N`,
+`ask by role <role>` and `run <Command>` are enforced too. `message` without a recipient, `read <Workspace>`
+and `write <Workspace>` are accepted but unenforced. `spend` is never an autonomy key: it belongs to the
+Budget stage (stage 8, ADR-0007), which enforces the application's money budget and not yet an agent's own
+limit. Every accepted but unenforced rule is reported as a deployment warning, never silently dropped.
+ADR-0037 is the authoritative mapping table and the place any new verb or admitted command is added. Its
+"Enforced today?" column is older than this paragraph.
 
 ---
 
