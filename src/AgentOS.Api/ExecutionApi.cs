@@ -236,7 +236,7 @@ public static partial class ExecutionApi
             new ExecutionId(executionId),
             new CorrelationId(body.CorrelationId ?? ""),
             CausationId: null,
-            new StartExecutionPayload(body.ApplicationName ?? "", body.Input ?? "", application?.Package));
+            new StartExecutionPayload(body.ApplicationName ?? "", body.Input ?? "", application?.Package, application?.Deployment.Outcome?.Declaration));
 
         var result = await pipeline.SubmitAsync(command, cancellation).ConfigureAwait(false);
         var visible = Visible(result.State, tenant);

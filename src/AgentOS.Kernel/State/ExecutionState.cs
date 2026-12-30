@@ -86,8 +86,12 @@ public sealed record GateVerdict(string WorkItemName, int Draft, string Contract
     public bool Passed => Outcome == QualityOutcomes.Passed;
 }
 
-/// <summary>The outcome contract's verdict on one version of the outcome's artifact, with the mandatory criteria that did not pass (ADR-0063).</summary>
-public sealed record OutcomeVerdict(ArtifactReference Artifact, string Contract, string Outcome, IReadOnlyList<string> NotPassed);
+/// <summary>
+/// The outcome contract's verdict on one version of the outcome's artifact, with the mandatory criteria that did not pass and the
+/// result of every criterion that ran (ADR-0063).
+/// </summary>
+public sealed record OutcomeVerdict(
+    ArtifactReference Artifact, string Contract, string Outcome, IReadOnlyList<string> NotPassed, IReadOnlyList<OutcomeCriterionResult> Results);
 
 /// <summary>
 /// One step of a work item. <see cref="Outcome"/> is null while the step is open.

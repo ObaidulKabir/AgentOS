@@ -19,7 +19,7 @@ aos calibrate samples/MarketBrief/MarketBrief.aol --evaluator Consistency \
   --gold gold.json --judge judge --providers providers.json -o consistency.calibration.json
 ```
 
-This makes one provider call per example after validating the set. It uses the named connection and the same prompt and decision rule the gate uses. For an offline rehearsal, use `--recording answers.json` instead of `--providers`; the file is a JSON array with one `{ "score": 0.9, "confidence": 0.9 }` answer per gold case, in order. A replay checks the plumbing; it is not evidence that a live model will agree with the labels.
+This makes one provider call per example after validating the set. It uses the named connection and the same prompt and decision rule the gate uses. An evaluator used only in an `outcome` contract is calibrated the same way. For an offline rehearsal, use `--recording answers.json` instead of `--providers`; the file is a JSON array with one `{ "score": 0.9, "confidence": 0.9 }` answer per gold case, in order. A replay checks the plumbing; it is not evidence that a live model will agree with the labels.
 
 In the quality file, replace the previous inline number or provisional object with a path to the generated record. Relative paths resolve from the quality file's directory.
 

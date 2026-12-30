@@ -773,7 +773,8 @@ public static class Cli
             spaces: deployment.Spaces,
             selection: selection,
             reactions: deployment.Reactions,
-            wallTime: deployment.WallTime).ConfigureAwait(false);
+            wallTime: deployment.WallTime,
+            outcome: deployment.OutcomeWith(offerings: selection?.Catalog)).ConfigureAwait(false);
 
         var state = result.State;
         if (sandbox is not null

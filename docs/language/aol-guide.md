@@ -741,7 +741,18 @@ outcome report = compose.output accept AnswersTheQuestion(question)
 
 In either a work or an outcome contract, each argument can name a work output in the objective or the sole application input without a default. Work gates run before publication: reference their draft as `subject` inside the contract, and use another item's `.output` for an argument. An artifact argument makes the gated work wait for that item. If the work gate takes `question`, the judge reads the original input saved at execution start.
 
-An outcome contract is optional. Deployment warns when one omits the application input, because it cannot compare its result with the original goal. It also warns that outcome contracts are not checked yet. A work gate and an outcome contract are separate; passing a work gate does not judge the outcome.
+The outcome is judged after every work item has finished, and the execution completes only when it passes:
+
+| Result | The execution ends | Acceptance |
+|---|---|---|
+| Every `require` criterion passed | `Completed` | `Accepted` |
+| A `require` criterion failed | `Failed` | `Rejected` |
+| None failed, and one could not be decided | `Failed` | `Inconclusive` |
+| There is no outcome contract | `Completed` | `NotEvaluated` |
+
+All `require` criteria run, even after one fails, so the reason names everything that did not pass. A judge must be calibrated and independent of the model that wrote the outcome, as at a work gate. Its calls count against the application's budget. The finished work stays readable after a rejection. It is not repaired: `revise` in an outcome's contract is reported and not run yet.
+
+An outcome contract is optional. Deployment warns when one omits the application input, because it cannot compare its result with the original goal. It also warns when a `require` criterion cannot be decided, for example without a calibration record, because then no execution can complete, and when a contract has no `require` criterion, because then it accepts every result. A work gate and an outcome contract are separate; passing a work gate does not judge the outcome.
 
 ## The application
 

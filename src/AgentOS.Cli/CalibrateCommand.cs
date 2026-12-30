@@ -54,7 +54,7 @@ internal static class CalibrateCommand
                 return 1;
             }
 
-            var criteria = deployment.Gates.Values.SelectMany(gate => gate.Criteria)
+            var criteria = deployment.Contracts.SelectMany(contract => contract.Criteria)
                 .Where(criterion => criterion.Evaluator == evaluator && criterion.Evaluation is ModelEvaluation)
                 .DistinctBy(CalibrationRecord.Fingerprint).ToArray();
             if (criteria.Length != 1)

@@ -217,11 +217,21 @@ public sealed record RecordGateVerdictPayload(string WorkItemName, int Draft, st
 
 /// <summary>
 /// The verdict of the outcome's contract on one version of the outcome's artifact (ADR-0063, point 6): <see cref="Outcome"/> is one of
-/// <see cref="QualityOutcomes"/>, and <see cref="NotPassed"/> names the mandatory criteria that did not pass. The quality engine records it.
+/// <see cref="QualityOutcomes"/>, and <see cref="NotPassed"/> names the mandatory criteria that did not pass. The quality engine records it,
+/// with the result of every criterion it rests on, so a verdict is never recorded without its evidence.
 /// A Passed or Failed verdict is final for its version. An Inconclusive one may be followed by another.
 /// </summary>
 public sealed record RecordOutcomeVerdictPayload(
-    ArtifactReference Artifact, string Contract, string Outcome, IReadOnlyList<string> NotPassed) : CommandPayload;
+    ArtifactReference Artifact, string Contract, string Outcome, IReadOnlyList<string> NotPassed,
+    IReadOnlyList<OutcomeCriterionResult> Results) : CommandPayload;
+
+/// <summary>
+/// One criterion's result on a version of the outcome (ADR-0063, point 7). <see cref="Operator"/> and <see cref="Threshold"/> are the
+/// rule the score was compared with, and are null when the criterion could not run.
+/// </summary>
+public sealed record OutcomeCriterionResult(
+    string Criterion, string Outcome, bool Mandatory, decimal? Score, string? Operator, decimal? Threshold,
+    decimal? Confidence, string? Rationale, IReadOnlyList<string> Evidence);
 
 /// <summary>How the outcome of an execution stands (ADR-0063, point 4). It is separate from how the execution ended.</summary>
 public enum OutcomeAcceptance

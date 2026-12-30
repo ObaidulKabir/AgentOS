@@ -95,31 +95,99 @@ public class OutcomeDeclarationTests
     }
 
     [Theory]
-    [InlineData(" accept AnswersTheQuestion(question)", true, false)]
-    [InlineData(" accept Sourced(gather.output)", true, true)]
-    [InlineData("", false, false)]
-    public void DeploymentWarnsAboutUncheckedOutcomesAndMissingInput(string clause, bool uncheckedWarning, bool inputWarning)
+    [InlineData(" accept AnswersTheQuestion(question)", "AnswersTheQuestion", false)]
+    [InlineData(" accept Sourced(gather.output)", "Sourced", true)]
+    [InlineData("", null, false)]
+    public void DeploymentChecksTheOutcomeAndWarnsWhenItsContractDoesNotTakeTheInput(string clause, string? contract, bool inputWarning)
     {
         var source = Source.Replace(" accept AnswersTheQuestion(question)", clause, StringComparison.Ordinal);
         var (_, compiled) = Compile(source);
         var deployment = Deploy(CsmReader.Read(CanonicalJson.Serialize(compiled))).Deployment!;
-        Assert.Equal(uncheckedWarning, deployment.Warnings.Any(w => w.Contains("outcome 'report'", StringComparison.Ordinal) && w.EndsWith("is not checked yet", StringComparison.Ordinal)));
+        Assert.Equal(new OutcomeDeclaration("report", "compose", contract), deployment.Outcome!.Declaration);
+        Assert.Equal(contract, deployment.Outcome.Contract?.Contract);
+        Assert.DoesNotContain(deployment.Warnings, w => w.Contains("not checked yet", StringComparison.Ordinal));
         Assert.Equal(inputWarning, deployment.Warnings.Any(w => w.Contains("outcome 'report'", StringComparison.Ordinal) && w.Contains("does not take the application's input", StringComparison.Ordinal)));
         Assert.False(deployment.Gates.ContainsKey("report"));
         Assert.Equal("Sourced", deployment.Gates["compose"].Contract);
     }
 
     [Theory]
-    [InlineData("AnswersTheQuestion(question)", "AnswersTheQuestion(backup)", "outcome 'report'")]
-    [InlineData("Sourced(gather.output)", "Sourced(backup)", "work item 'compose'")]
-    public void DeploymentOfCanonicalCsmRefusesUnsupportedContractArguments(string valid, string invalid, string owner)
+    [InlineData("AnswersTheQuestion(question)", "AnswersTheQuestion(backup)", "a contract argument must name")]
+    [InlineData("AnswersTheQuestion(question)", "Missing(question)", "names no contract 'Missing'")]
+    [InlineData("AnswersTheQuestion(question)", "AnswersTheQuestion()", "takes 1 argument(s), found 0")]
+    [InlineData("\"compose.output\"", "\"compose.output.body\"", "must name a work item's output")]
+    public void DeploymentOfCanonicalCsmRefusesAnOutcomeContractItCannotBind(string valid, string invalid, string reason)
     {
-        var (_, compiled) = Compile(Source);
-        var json = CanonicalJson.Serialize(compiled).Replace(valid, invalid, StringComparison.Ordinal);
-        var result = Deploy(CsmReader.Read(json));
+        var result = DeployBuiltBefore(valid, invalid);
         Assert.Null(result.Deployment);
-        Assert.Contains(owner, result.Error, StringComparison.Ordinal);
-        Assert.Contains("a contract argument must name", result.Error, StringComparison.Ordinal);
+        Assert.Contains("outcome 'report'", result.Error, StringComparison.Ordinal);
+        Assert.Contains(reason, result.Error, StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public void APackageBuiltBeforeOutcomesWereCheckedStillDeploysWhenItsOutcomeIsNotAWorkItemsOutput()
+    {
+        // The compiler refuses this now. It did not when such a package was built, and the package has no outcome contract (AC-9).
+        var deployed = DeployBuiltBefore("\"compose.output\"", "\"compose.output.body\"", Source.Replace(" accept AnswersTheQuestion(question)", "", StringComparison.Ordinal));
+        Assert.True(deployed.Deployment is not null, deployed.Error);
+        Assert.Null(deployed.Deployment!.Outcome);
+        Assert.Contains("outcome 'report' of objective 'Answer' is not recorded: 'compose.output.body' is not the output of a work item in the same objective", deployed.Deployment.Warnings);
+        Assert.Equal("Sourced", deployed.Deployment.Gates["compose"].Contract);
+    }
+
+    [Fact]
+    public void APackageWhoseWorkContractIsGivenAnUnavailableInputStillDeploysAndIsReported()
+    {
+        var deployed = DeployBuiltBefore("Sourced(gather.output)", "Sourced(backup)");
+        Assert.True(deployed.Deployment is not null, deployed.Error);
+        Assert.Contains(deployed.Deployment!.Warnings, w => w.Contains("quality gate 'Sourced' of work item 'compose': parameter 'findings' is given neither", StringComparison.Ordinal));
+        Assert.Equal("Sourced", deployed.Deployment.Gates["compose"].Contract);
+    }
+
+    [Fact]
+    public void AnOutcomeContractThatCannotBeDecidedIsReportedAtDeployment()
+    {
+        // Its criterion has no evaluator the runtime can run, so every execution would end as Failed after all its work.
+        var deployment = Deploy(Compile(Source).Compiled).Deployment!;
+        Assert.Contains(
+            "contract 'AnswersTheQuestion' of outcome 'report' of objective 'Answer': a mandatory criterion cannot be decided, so no execution can complete until it can",
+            deployment.Warnings);
+    }
+
+    [Theory]
+    [InlineData("advise contains(subject.body, question)", true)]
+    [InlineData("", true)]
+    [InlineData("require contains(subject.body, question)", false)]
+    public void AnOutcomeContractThatAcceptsEveryResultIsReportedAtDeployment(string criteria, bool reported)
+    {
+        var deployment = Deploy(Compile(Source.Replace("{ require contains(subject.body, question) }", "{ " + criteria + " }", StringComparison.Ordinal)).Compiled).Deployment!;
+        const string Warning = "contract 'AnswersTheQuestion' of outcome 'report' of objective 'Answer' has no 'require' criterion, so it accepts every result";
+        Assert.Equal(reported, deployment.Warnings.Contains(Warning));
+    }
+
+    [Fact]
+    public void OnlyTheObjectiveThatRunsHasAnOutcomeToReach()
+    {
+        var source = Source.Replace(
+            "work elsewhere = Gather(question) by Researcher", "work elsewhere = Gather(question) by Researcher\n    outcome other = elsewhere.output", StringComparison.Ordinal);
+        Assert.NotEqual(Source, source);
+        Assert.Equal("report", Deploy(Compile(source).Compiled).Deployment!.Outcome!.Declaration.Name);
+    }
+
+    [Fact]
+    public void ARepairStepOfAnOutcomeContractIsReportedAsNotRun()
+    {
+        var source = Source.Replace("contains(subject.body, question) }", "contains(subject.body, question) remediate { revise max 2 fail } }", StringComparison.Ordinal);
+        Assert.NotEqual(Source, source);
+        var deployment = Deploy(Compile(source).Compiled).Deployment!;
+        Assert.Contains("contract 'AnswersTheQuestion' of outcome 'report' of objective 'Answer': remediation step 'revise' is not run yet", deployment.Warnings);
+    }
+
+    private static DeploymentCompilation DeployBuiltBefore(string valid, string old, string source = Source)
+    {
+        var json = CanonicalJson.Serialize(Compile(source).Compiled);
+        Assert.Contains(valid, json, StringComparison.Ordinal);
+        return Deploy(CsmReader.Read(json.Replace(valid, old, StringComparison.Ordinal)));
     }
 
     private static DeploymentCompilation Deploy(CompiledModule compiled) =>

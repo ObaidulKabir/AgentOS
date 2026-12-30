@@ -363,7 +363,7 @@ command         = "switch" Identifier "to" "profile" Identifier
 - `after gather` adds the dependency explicitly. `after gather soft` is accepted and stored as an ordinary `after`.
 - `accept` names the contract that gates the item's output.
 
-**Outcomes.** An objective can declare one `outcome`. Its expression must be a direct `<work>.output` reference to a work item in that objective. An optional `accept Contract(args)` uses the same calling convention as a work gate. The contract's subject type must match the capability's return type. Deployment warns that outcome contracts are not checked yet, and separately warns when one omits the original application input.
+**Outcomes.** An objective can declare one `outcome`. Its expression must be a direct `<work>.output` reference to a work item in that objective. An optional `accept Contract(args)` uses the same calling convention as a work gate. The contract's subject type must match the capability's return type. After the last work item, the quality engine judges the outcome by this contract, and the execution completes only when it passes. Every `require` criterion runs, even after one fails. Deployment warns when a contract omits the original application input, when one of its `require` criteria cannot be decided, and when it has none.
 
 Contract arguments may refer to a work item's `.output` in the same objective or to the application's sole input without a default. Work gates already have their own draft as `subject`, so they can only take other work items' outputs as arguments. Those references also add dependencies. A work gate that takes the application input receives the original stored input.
 

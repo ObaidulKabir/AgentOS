@@ -115,7 +115,8 @@ public sealed class ExecutionWorker : BackgroundService
                 _application.Selection,
                 deployment.Spaces,
                 deployment.Reactions,
-                deployment.WallTime).ConfigureAwait(false);
+                deployment.WallTime,
+                deployment.OutcomeWith(_application.ReserveUsd)).ConfigureAwait(false);
             if (run.QuestionResumeRevision is { } revision && result.State is { } state && state.Revision >= revision && _questions is not null)
             {
                 // A crash before this point leaves the wakeup durable, and a newer answer can't be acknowledged by this run.
