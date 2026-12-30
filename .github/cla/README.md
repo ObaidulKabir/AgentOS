@@ -22,8 +22,9 @@ A contributor signs by posting the signing sentence from [`config.json`](config.
 
 Merging is blocked only once the owner turns this on:
 1. Merge this workflow to `master`.
-2. Let it run on one pull request.
-3. In the repository settings, add a branch rule or ruleset for `master` that requires the status check named **CLA**.
+2. In [Actions policies](https://docs.github.com/en/actions/how-tos/administer/control-workflow-execution), allow `pull_request_target` and `issue_comment` for `.github/workflows/cla.yml` only. GitHub blocks `pull_request_target` by default on public repositories; without this policy the run can fail before a job starts.
+3. Let it run on one pull request.
+4. In the repository settings, add a branch rule or ruleset for `master` that requires the status check named **CLA**.
 
 The status only appears in the settings' list after it has run once.
 

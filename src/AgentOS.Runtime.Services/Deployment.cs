@@ -155,9 +155,14 @@ public sealed record Deployment(
             grants.Add(new Grant(tenant, agent, AdmissionActions.Ask));
             grants.Add(new Grant(tenant, agent, AdmissionActions.CommandRun));
             var definition = compiled.Nodes.OfType<AgentDefinitionCsm>().FirstOrDefault(a => a.Name == name);
+            if (definition is not null)
+            {
+                UnappliedRules.OfAgent(compiled, definition, warnings);
+            }
+
             foreach (var rule in definition?.EffectiveAutonomy ?? [])
             {
-                if (TryGovernedRule(rule.Verdict, rule.Action, rule.WhereSource, quoted => $"autonomy rule {quoted} of agent '{name}'", warnings,
+                if (TryGovernedRule(rule.Verdict, rule.Action, rule.WhereSource, quoted => $"autonomy rule {quoted} of agent '{name}'", isPolicy: false, warnings,
                     out var verdict, out var key, out var bound, out var role, out var askTimeout, out var approvalTimeout))
                 {
                     autonomy.Add(new AutonomyConstraint(agent, key, verdict, bound, role, askTimeout, approvalTimeout));
@@ -177,10 +182,12 @@ public sealed record Deployment(
             warnings.Add($"role '{role.Name}' that application '{application.Name}' requires has no binding here, so approvals, waivers and notifications that name it reach no one");
         }
 
+        UnappliedRules.OfApplication(compiled, application, warnings);
+
         var policies = new List<PolicyConstraint>();
         foreach (var rule in application.Policies.SelectMany(policy => policy.Rules))
         {
-            if (TryGovernedRule(rule.Verdict, rule.Action, rule.WhereSource, quoted => $"policy rule {quoted} of application '{application.Name}'", warnings,
+            if (TryGovernedRule(rule.Verdict, rule.Action, rule.WhereSource, quoted => $"policy rule {quoted} of application '{application.Name}'", isPolicy: true, warnings,
                 out var verdict, out var key, out _, out var role, out _, out var approvalTimeout))
             {
                 policies.Add(new PolicyConstraint(key, verdict, role, approvalTimeout));
@@ -396,7 +403,9 @@ public sealed record Deployment(
             chains,
             OutputLimitsOf(offerings),
             Catalog.AskRoleFor(new PrincipalId(item.Assignee)) is not null,
-            Commands.Where(command => Catalog.MayRun(new PrincipalId(item.Assignee), command.Name)).ToArray() is { Length: > 0 } allowed ? allowed : null)).ToArray();
+            Commands.Where(command => Catalog.MayRun(new PrincipalId(item.Assignee), command.Name)).ToArray() is { Length: > 0 } allowed ? allowed : null,
+            item.Parameters,
+            item.TextInputs)).ToArray();
     }
 
     /// <summary>Maximum output tokens by offering id, from the offerings catalog.</summary>
@@ -495,7 +504,7 @@ public sealed record Deployment(
     /// think it is checked. <paramref name="describe"/> names the quoted rule and its owner.
     /// </summary>
     private static bool TryGovernedRule(
-        string verdictName, string action, string? where, Func<string, string> describe, List<string> warnings, out AutonomyVerdict verdict, out string key, out int? bound,
+        string verdictName, string action, string? where, Func<string, string> describe, bool isPolicy, List<string> warnings, out AutonomyVerdict verdict, out string key, out int? bound,
         out string? role, out TimeSpan? askTimeout, out TimeSpan? approvalTimeout)
     {
         key = "";
@@ -549,7 +558,21 @@ public sealed record Deployment(
         if (verdict == AutonomyVerdict.Allow && qualified
             && (where is not null || (resolved.Bound is null && resolved.Role is null && !resolved.Key!.Contains(':', StringComparison.Ordinal))))
         {
+            // An agent is denied what nothing allows; a policy allows what it does not deny. So the same loss reads differently.
+            warnings.Add($"{rule} is not installed, so it {(isPolicy ? "limits" : "allows")} nothing: {Unread(resolved.Verb, where)}");
             return false;
+        }
+
+        // A deny or an approval is installed under its bare key when its qualifier or condition cannot be checked, which is
+        // wider than what was written. That is the safe side (ADR-0005), but its author has to be told.
+        if (verdict != AutonomyVerdict.Allow && qualified
+            && (where is not null || !resolved.Key!.Contains(':', StringComparison.Ordinal)))
+        {
+            warnings.Add($"{rule} applies to every '{resolved.Verb}': {Unread(resolved.Verb, where)}");
+        }
+        else if (!isPolicy && verdict == AutonomyVerdict.Allow && resolved.Key == AdmissionActions.Delegate)
+        {
+            warnings.Add($"{rule} has no effect yet: the rule is checked, but a run gives an agent no way to delegate");
         }
 
         key = resolved.Key!;
@@ -558,6 +581,9 @@ public sealed record Deployment(
         askTimeout = resolved.AskTimeout;
         return true;
     }
+
+    private static string Unread(string verb, string? where) =>
+        where is null ? $"only '{verb}' as a whole is checked" : "its condition is not evaluated yet";
 
     private static string Spoken(AutonomyVerdict verdict) => verdict switch
     {

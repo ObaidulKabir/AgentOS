@@ -54,6 +54,20 @@ public sealed class ServerLiveTests : LiveContainerTests
     public ServerLiveTests() : base(SandboxMode.Server)
     {
     }
+
+    [LiveFact]
+    public async Task TheKernelACommandSeesIsGVisors()
+    {
+        if (await StartAsync() is not { } sandbox)
+        {
+            return;
+        }
+
+        // gVisor reports its own kernel release without granting access to the kernel log.
+        var result = await sandbox.RunAsync(Scope(), "k", Shell("uname -r"), false);
+        Assert.Equal((SandboxOutcome.Exited, 0), (result.Outcome, result.ExitCode));
+        Assert.EndsWith("-gvisor", result.Output.Trim(), StringComparison.Ordinal);
+    }
 }
 
 /// <summary>A real container tool, and commands that try to get out (ADR-0058, decisions 2, 5, 6, 12 and 16; AOS-REQ-ISOLATED-COMMANDS AC-1, AC-3, AC-4).</summary>
@@ -267,21 +281,6 @@ public abstract class LiveContainerTests : IAsyncLifetime
 
         Assert.All(lines, line => Assert.Matches("^(user=10001|Cap(Eff|Prm|Bnd):0+|NoNewPrivs:1)$", line));
         Assert.Contains(_said, line => line.Contains(".env", StringComparison.Ordinal));
-    }
-
-    [LiveFact]
-    public async Task OnAServerACommandNeverSeesTheHostsKernel()
-    {
-        if (await StartAsync() is not { } sandbox)
-        {
-            return;
-        }
-
-        // A normal container shares the host's kernel; gVisor answers with its own.
-        var kernel = (await sandbox.RunAsync(Scope(), "1", Shell("cat /proc/version"), false)).Output.Trim();
-        var host = (await File.ReadAllTextAsync("/proc/version")).Trim();
-        Assert.StartsWith("Linux version", kernel, StringComparison.Ordinal);
-        Assert.Equal(_mode == SandboxMode.Personal, kernel == host);
     }
 
     [LiveFact]

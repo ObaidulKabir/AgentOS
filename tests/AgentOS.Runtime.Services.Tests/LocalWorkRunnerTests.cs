@@ -1341,7 +1341,7 @@ public class LocalWorkRunnerTests
     }
 
     /// <summary>Shows one work item's stored content as altered in every state the store returns, leaving its hash as it was (ADR-0041).</summary>
-    private sealed class AlteredStore(IExecutionStore inner, string workItemName, string content) : IExecutionStore
+    internal sealed class AlteredStore(IExecutionStore inner, string workItemName, string content) : IExecutionStore
     {
         public Task<long> GetEpochAsync(CancellationToken cancellationToken = default) => inner.GetEpochAsync(cancellationToken);
 

@@ -787,11 +787,7 @@ public sealed class AdmissionPipeline
                 command.Tenant,
                 command.ExecutionId,
                 record,
-                EventFor(command, EventTypes.StepStarted, JsonSerializer.Serialize(new
-                {
-                    workItemName = step.WorkItemName,
-                    stepNumber = step.StepNumber,
-                })),
+                EventFor(command, EventTypes.StepStarted, StepStartedEvent(step)),
                 command.ExpectedRevision ?? throw new InvalidOperationException("State stage requires a revision."),
                 new StepJournal(step.WorkItemName, step.StepNumber, Outcome: null, Inputs: step.Inputs, Agent: step.Agent)),
             CompleteStepPayload done => new CompleteStepCommit(
@@ -2874,6 +2870,15 @@ public sealed class AdmissionPipeline
                 package = new { identity = package.Identity, version = package.Version },
             })
             : JsonSerializer.Serialize(new { applicationName = start.ApplicationName, input = start.Input });
+
+    /// <summary>
+    /// The step's start. It says when the step reads the application's input beside its pinned versions, so a resumed run knows
+    /// (ADR-0041). A step that began before steps recorded this read its versions alone.
+    /// </summary>
+    private static string StepStartedEvent(BeginStepPayload step) =>
+        step.WithApplicationInput
+            ? JsonSerializer.Serialize(new { workItemName = step.WorkItemName, stepNumber = step.StepNumber, withApplicationInput = true })
+            : JsonSerializer.Serialize(new { workItemName = step.WorkItemName, stepNumber = step.StepNumber });
 
     private PendingEvent EventFor(CommandEnvelope command, string type, string payloadJson)
     {

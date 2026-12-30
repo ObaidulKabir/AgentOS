@@ -11,6 +11,7 @@ namespace AgentOS.Agent;
 /// <param name="FallbackOfferings">
 /// Offerings to try, in order, after a transport failure on <see cref="PinnedOfferingId"/> (ADR-0048).
 /// </param>
+/// <param name="WithApplicationInput">True when <paramref name="InputText"/> holds the application's input beside the versions in <paramref name="Inputs"/>.</param>
 public sealed record WorkStep(
     string ApplicationName,
     string WorkItemName,
@@ -28,7 +29,8 @@ public sealed record WorkStep(
     IReadOnlyList<string>? FallbackOfferings = null,
     IReadOnlyDictionary<string, long>? OutputLimits = null,
     bool MayAsk = false,
-    IReadOnlyList<RunnableCommand>? Commands = null);
+    IReadOnlyList<RunnableCommand>? Commands = null,
+    bool WithApplicationInput = false);
 
 /// <summary>
 /// The command that opens the execution. Every run re-sends it with the same key, which the
@@ -194,7 +196,7 @@ public sealed partial class StandardLoop
                 key: "begin:step:" + executionId.Value + ":" + step.WorkItemName,
                 type: CommandTypes.BeginStep,
                 revision: state.Revision,
-                payload: new BeginStepPayload(step.WorkItemName, 1, step.Inputs, step.Assignee),
+                payload: new BeginStepPayload(step.WorkItemName, 1, step.Inputs, step.Assignee, step.WithApplicationInput),
                 cancellationToken).ConfigureAwait(false);
             if (!opened.Accepted || opened.State is null)
             {

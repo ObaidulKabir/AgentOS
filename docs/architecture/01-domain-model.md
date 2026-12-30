@@ -647,7 +647,7 @@ A set of interchangeable resources with shared capacity: e.g. "pooled Analyst in
 
 ### 9.1 OptimizationProfile and ObjectiveFunction [PROPOSED]
 
-An **ObjectiveFunction** expresses preferences over outcome quality, cost, latency, throughput and reliability (Charter §10.3), e.g. weights or a lexicographic order ("quality first, then cost"). An **OptimizationProfile** bundles an objective function with constraints and SLOs and is attached to an application, objective or work item.
+An **ObjectiveFunction** ranks the candidates that can meet the mandatory quality requirements, by cost, latency, throughput and reliability (Charter §10.3). The default order is the lowest expected cost of an accepted outcome, then latency, then reliability; weights or a deadline-first order may be declared instead. Quality is never a weighted term, so a cheaper candidate cannot make up for missing mandatory quality ([ADR-0027](decisions/0027-optimize-expected-cost-of-accepted-outcome.md)). It acts as a constraint, or as cost through the chance of failure and repair. An **OptimizationProfile** bundles an objective function with constraints and SLOs and is attached to an application, objective or work item.
 
 ### 9.2 Constraint [PROPOSED]
 
