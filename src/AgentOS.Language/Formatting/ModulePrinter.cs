@@ -56,7 +56,7 @@ public static class ModulePrinter
 
     private static string Vis(bool isPublic) => isPublic ? "public " : "";
 
-    private static string PrintTypeRef(TypeRef t)
+    internal static string PrintTypeRef(TypeRef t)
     {
         var sb = new StringBuilder(t.Name);
         if (t.TypeArguments.Count > 0)
@@ -326,7 +326,11 @@ public static class ModulePrinter
                 sb.AppendLine();
             }
             if (o.Outcome is { } outcome)
-                sb.AppendLine($"    outcome {outcome.Name} = {ExprPrinter.Print(outcome.Value)}");
+            {
+                sb.Append($"    outcome {outcome.Name} = {ExprPrinter.Print(outcome.Value)}");
+                if (outcome.AcceptContract is not null) sb.Append($" accept {ExprPrinter.Print(outcome.AcceptContract)}");
+                sb.AppendLine();
+            }
             sb.AppendLine("  }");
         }
 

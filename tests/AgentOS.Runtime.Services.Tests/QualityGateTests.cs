@@ -5,6 +5,7 @@ using AgentOS.Agent.Quality;
 using AgentOS.Gateways.Inference;
 using AgentOS.Kernel.Admission;
 using AgentOS.Kernel.State;
+using AgentOS.Tests;
 
 namespace AgentOS.Runtime.Services.Tests;
 
@@ -126,6 +127,29 @@ public class QualityGateTests
     }
 
     [Fact]
+    public async Task AWorkContractJudgeReceivesTheOriginalInputAlongsideTheArtifact()
+    {
+        var source = File.ReadAllText(MarketBriefPath())
+            .Replace("Consistency(subject: Brief, findings: ResearchFindings)", "Consistency(subject: Brief, findings: ResearchFindings, goal: Text)", StringComparison.Ordinal)
+            .Replace("Consistency(subject, findings)", "Consistency(subject, findings, goal)", StringComparison.Ordinal)
+            .Replace("BriefAcceptance(findings: ResearchFindings)", "BriefAcceptance(findings: ResearchFindings, goal: Text)", StringComparison.Ordinal)
+            .Replace("accept BriefAcceptance(gather.output)", "accept BriefAcceptance(gather.output, topic)", StringComparison.Ordinal);
+        var setup = QualitySetup.Parse(MarketBriefQuality.SetupJson,
+            _ => CalibrationFixture.Record(source, "Consistency", MarketBriefQuality.JudgeOffering).ToJson());
+        var gateway = Gateway(("compose", [Text(Cited)]), ("compose#gate:Consistency:1", [Text(MarketBriefQuality.JudgeAnswer)]));
+        const string input = "Should we enter the EU market?\nAnswer for small merchants.";
+
+        var (result, _, _) = await Run(setup, gateway, source, input);
+
+        Assert.True(result.Completed, result.Failure);
+        Assert.Equal(input, result.State!.Input);
+        var judged = Assert.Single(gateway.Plain, request => request.WorkItemName == "compose#gate:Consistency:1");
+        Assert.Contains("[goal]\n" + input, judged.InputText, StringComparison.Ordinal);
+        Assert.Contains("[findings]\n" + Findings, judged.InputText, StringComparison.Ordinal);
+        Assert.DoesNotContain(input, Assert.Single(gateway.Plain, r => r.WorkItemName == "compose").InputText, StringComparison.Ordinal);
+    }
+
+    [Fact]
     public void MaxLengthAndContainsAllScoreTheSubject()
     {
         Assert.Equal(1m, BuiltInEvaluators.All["max-length"].Score("short", [], Settings("""{"chars": 10}""")).Score);
@@ -224,7 +248,7 @@ public class QualityGateTests
         var consistency = result.State!.VerdictOf("compose", 1, "Consistency")!;
         Assert.Equal(QualityOutcomes.Inconclusive, consistency.Outcome);
         Assert.Contains("no calibration record", consistency.Rationale, StringComparison.Ordinal);
-        Assert.Empty(gateway.Plain);
+        Assert.Empty(gateway.JudgeCalls);
     }
 
     [Fact]
@@ -238,7 +262,7 @@ public class QualityGateTests
         Assert.False(result.Completed);
         Assert.Contains(deployment.Warnings, warning => warning.Contains("different rubric or decision rule", StringComparison.Ordinal));
         Assert.Equal(QualityOutcomes.Inconclusive, result.State!.VerdictOf("compose", 1, "Consistency")!.Outcome);
-        Assert.Empty(gateway.Plain);
+        Assert.Empty(gateway.JudgeCalls);
     }
 
     [Fact]
@@ -253,7 +277,7 @@ public class QualityGateTests
         var verdict = result.State!.VerdictOf("compose", 1, "Consistency")!;
         Assert.Equal(QualityOutcomes.Inconclusive, verdict.Outcome);
         Assert.Contains("calibrated offering ('judge-1')", verdict.Rationale, StringComparison.Ordinal);
-        Assert.Empty(gateway.Plain);
+        Assert.Empty(gateway.JudgeCalls);
     }
 
     [Fact]
@@ -267,7 +291,7 @@ public class QualityGateTests
 
         Assert.False(result.Completed);
         Assert.Contains("is not known", result.State!.VerdictOf("compose", 1, "Consistency")!.Rationale, StringComparison.Ordinal);
-        Assert.Empty(gateway.Plain);
+        Assert.Empty(gateway.JudgeCalls);
     }
 
     [Fact]
@@ -327,13 +351,13 @@ public class QualityGateTests
     }
 
     private static async Task<(LocalRunResult Result, Deployment Deployment, InMemoryExecutionStore Store)> Run(
-        QualitySetup setup, IInferenceGateway gateway, string? source = null)
+        QualitySetup setup, IInferenceGateway gateway, string? source = null, string input = "EU payments")
     {
         var deployment = Compile(setup, source);
         var store = new InMemoryExecutionStore();
         var runner = new LocalWorkRunner(new AdmissionPipeline(store, deployment.Catalog), gateway);
         var result = await runner.RunPlanAsync(
-            deployment.Tenant, deployment.Host, new ExecutionId("exec-gate"), new CorrelationId("corr"), deployment.PlanWith("pinned-1", reserveUsd: 1m), "EU payments");
+            deployment.Tenant, deployment.Host, new ExecutionId("exec-gate"), new CorrelationId("corr"), deployment.PlanWith("pinned-1", reserveUsd: 1m), input);
         return (result, deployment, store);
     }
 
@@ -349,7 +373,7 @@ public class QualityGateTests
         return Path.Combine(dir!, "samples", "MarketBrief", "MarketBrief.aol");
     }
 
-    /// <summary>A scripted gateway that also keeps the plain requests, where a gate's model evaluation arrives.</summary>
+    /// <summary>A scripted gateway that also keeps the plain producer and judge requests.</summary>
     private sealed class Recorder(ScriptedTurnGateway inner) : IInferenceGateway
     {
         private readonly List<InferenceRequest> _plain = [];
@@ -365,16 +389,15 @@ public class QualityGateTests
             }
         }
 
+        public IEnumerable<InferenceRequest> JudgeCalls => Plain.Where(request => MarketBriefQuality.IsJudgeCall(request.WorkItemName));
+
         public IReadOnlyList<TurnRequest> Turns => inner.Requests;
 
         public Task<InferenceResponse> CompleteAsync(InferenceRequest request, CancellationToken cancellationToken = default)
         {
-            if (MarketBriefQuality.IsJudgeCall(request.WorkItemName))
+            lock (_plain)
             {
-                lock (_plain)
-                {
-                    _plain.Add(request);
-                }
+                _plain.Add(request);
             }
 
             return inner.CompleteAsync(request, cancellationToken);

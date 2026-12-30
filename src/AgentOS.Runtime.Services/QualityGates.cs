@@ -2,7 +2,11 @@ using System.Globalization;
 using System.Text.RegularExpressions;
 using AgentOS.Agent;
 using AgentOS.Agent.Quality;
+using AgentOS.Language.Ast;
 using AgentOS.Language.Csm;
+using AgentOS.Language.Diagnostics;
+using AgentOS.Language.Semantics;
+using AgentOS.Language.Syntax;
 
 namespace AgentOS.Runtime.Services;
 
@@ -18,12 +22,6 @@ public static partial class QualityGates
     [GeneratedRegex(@"^\s*([A-Za-z_][A-Za-z0-9_]*)\s*\((.*)\)\s*(==|!=|<=|>=|<|>)\s*(-?[0-9]+(?:\.[0-9]+)?)\s*$")]
     private static partial Regex CriterionForm();
 
-    [GeneratedRegex(@"^\s*([A-Za-z_][A-Za-z0-9_]*)\s*\((.*)\)\s*$")]
-    private static partial Regex CallForm();
-
-    [GeneratedRegex(@"^\s*([A-Za-z_][A-Za-z0-9_]*)\.output\s*$")]
-    private static partial Regex OutputOf();
-
     private static readonly string[] Levels = ["L1", "L2", "by modelFamily", "by provider"];
 
     public static IReadOnlyDictionary<string, GateDefinition> Build(
@@ -34,22 +32,30 @@ public static partial class QualityGates
         ArgumentNullException.ThrowIfNull(setup);
         var contracts = compiled.Nodes.OfType<ContractCsm>().ToDictionary(contract => contract.Name, StringComparer.Ordinal);
         var evaluators = compiled.Nodes.OfType<EvaluatorCsm>().ToDictionary(evaluator => evaluator.Name, StringComparer.Ordinal);
+        var application = compiled.Nodes.OfType<ApplicationVersionCsm>().FirstOrDefault(app => app.Name == plan.FirstOrDefault()?.ApplicationName);
+        var input = ContractReferences.ExecutionInput(application?.Inputs.Where(i => i.DefaultValueSource is null).Select(i => i.Name) ?? []);
+        if (application is not null)
+            CheckOutcomes(application, compiled.Nodes.OfType<CapabilityCsm>(), contracts, input, warnings);
+
+        var workNames = plan.Select(item => item.WorkItemName).ToHashSet(StringComparer.Ordinal);
         var gates = new Dictionary<string, GateDefinition>(StringComparer.Ordinal);
         foreach (var item in plan.Where(item => item.AcceptContract is not null))
         {
-            var call = CallForm().Match(item.AcceptContract!);
-            if (!call.Success || !contracts.TryGetValue(call.Groups[1].Value, out var contract))
+            var owner = $"work item '{item.WorkItemName}'";
+            var (name, values) = ContractCall(item.AcceptContract!, owner);
+            CheckArguments(values, owner, workNames, input, excludedWork: item.WorkItemName);
+            if (!contracts.TryGetValue(name, out var contract))
             {
                 warnings.Add($"quality gate '{item.AcceptContract}' of work item '{item.WorkItemName}' names no contract this deployment can run");
                 continue;
             }
 
             var where = $"quality gate '{contract.Name}' of work item '{item.WorkItemName}'";
-            var values = Split(call.Groups[2].Value);
+            CheckCount(contract, values, owner);
             var arguments = contract.Parameters
-                .Select((parameter, index) => new GateArgument(
-                    parameter.Name,
-                    index < values.Count && OutputOf().Match(values[index]) is { Success: true } output ? output.Groups[1].Value : parameter.Name))
+                .Zip(values, (parameter, value) => ContractReferences.IsExecutionInput(value, input)
+                    ? new GateArgument(parameter.Name, null) { ReadsExecutionInput = true }
+                    : new GateArgument(parameter.Name, ContractReferences.WorkOutput(value)))
                 .ToArray();
             var parameters = contract.Parameters.Select(parameter => parameter.Name).ToHashSet(StringComparer.Ordinal);
             var names = new HashSet<string>(StringComparer.Ordinal);
@@ -80,6 +86,71 @@ public static partial class QualityGates
         }
 
         return gates;
+    }
+
+    private static void CheckOutcomes(
+        ApplicationVersionCsm application, IEnumerable<CapabilityCsm> capabilities,
+        IReadOnlyDictionary<string, ContractCsm> contracts, string? input, List<string> warnings)
+    {
+        foreach (var objective in application.Objectives)
+        {
+            if (objective.OutcomeName is null && objective.OutcomeSource is null && objective.OutcomeAcceptContractSource is null) continue;
+
+            var owner = $"outcome '{objective.OutcomeName}' of objective '{objective.Name}'";
+            var output = objective.OutcomeSource is { } source ? ContractReferences.WorkOutput(Parse(source, owner)) : null;
+            var work = objective.WorkItems.FirstOrDefault(item => item.Name == output);
+            if (work is null)
+                throw new DeploymentRefusedException($"{owner} must name a work item's output in the same objective");
+
+            if (objective.OutcomeAcceptContractSource is not { } accept) continue;
+            var (name, values) = ContractCall(accept, owner);
+            if (!contracts.TryGetValue(name, out var contract))
+                throw new DeploymentRefusedException($"{owner} names no contract '{name}' this deployment can resolve");
+
+            CheckCount(contract, values, owner);
+            CheckArguments(values, owner, objective.WorkItems.Select(item => item.Name).ToHashSet(StringComparer.Ordinal), input);
+            var capability = capabilities.FirstOrDefault(c => c.Id == work.CapabilityId || c.Name == work.CapabilityId);
+            if (capability is null || !SameType(capability.ReturnType, contract.SubjectType))
+                throw new DeploymentRefusedException($"contract '{name}' of {owner} must match the subject type produced by '{work.Name}'");
+
+            warnings.Add($"contract '{name}' of {owner} is not checked yet");
+            if (!values.Any(value => ContractReferences.IsExecutionInput(value, input)))
+                warnings.Add($"contract '{name}' of {owner} does not take the application's input and cannot compare the result with it");
+        }
+    }
+
+    private static bool SameType(CsmTypeRef left, CsmTypeRef right) =>
+        left.Name == right.Name && left.IsOptional == right.IsOptional && left.TypeArguments.Count == right.TypeArguments.Count
+        && left.TypeArguments.Zip(right.TypeArguments, SameType).All(matches => matches);
+
+    private static Expr Parse(string source, string owner)
+    {
+        var diagnostics = new DiagnosticBag();
+        var expression = Parser.ParseStandaloneExpression(source, diagnostics);
+        return diagnostics.HasErrors
+            ? throw new DeploymentRefusedException($"{owner} has an invalid expression '{source}'")
+            : expression;
+    }
+
+    private static (string Name, IReadOnlyList<Expr> Arguments) ContractCall(string source, string owner) =>
+        Parse(source, owner) is CallExpr { Callee: IdentifierExpr name } call
+            ? (name.Name, call.Arguments)
+            : throw new DeploymentRefusedException($"{owner}: 'accept' needs a contract call");
+
+    private static void CheckCount(ContractCsm contract, IReadOnlyList<Expr> arguments, string owner)
+    {
+        if (contract.Parameters.Count != arguments.Count)
+            throw new DeploymentRefusedException($"{owner}: contract '{contract.Name}' takes {contract.Parameters.Count} argument(s), found {arguments.Count}");
+    }
+
+    private static void CheckArguments(IReadOnlyList<Expr> arguments, string owner, IReadOnlySet<string> workNames, string? input, string? excludedWork = null)
+    {
+        foreach (var value in arguments)
+        {
+            if (ContractReferences.IsExecutionInput(value, input)) continue;
+            if (ContractReferences.WorkOutput(value) is { } work && work != excludedWork && workNames.Contains(work)) continue;
+            throw new DeploymentRefusedException($"{owner}: a contract argument must name an available work output in this objective or the application's only input without a default");
+        }
     }
 
     private static GateCriterion Criterion(

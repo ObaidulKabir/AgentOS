@@ -1,3 +1,5 @@
+using System.Text.Json.Serialization;
+
 namespace AgentOS.Language.Csm;
 
 /// <summary>
@@ -78,7 +80,9 @@ public sealed record CsmWorkItem(
     IReadOnlyList<string> DependsOn, string? AcceptContractSource,
     IReadOnlyList<string> SoftDependsOn);
 
-public sealed record CsmObjective(string Name, string Kind, IReadOnlyList<CsmWorkItem> WorkItems, string? OutcomeName, string? OutcomeSource);
+public sealed record CsmObjective(
+    string Name, string Kind, IReadOnlyList<CsmWorkItem> WorkItems, string? OutcomeName, string? OutcomeSource,
+    [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] string? OutcomeAcceptContractSource = null);
 
 public sealed record CsmInput(string Name, CsmTypeRef Type, string? DefaultValueSource);
 /// <summary>

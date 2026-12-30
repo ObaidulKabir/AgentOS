@@ -153,7 +153,8 @@ public sealed class Lowering
                 .SelectMany(ExprWalker.CollectIdentifierNames)
                 .Where(name => name != w.Name && workNames.Contains(name));
             var afterNames = w.AfterDependencies.Select(d => d.Name);
-            var dependsOn = afterNames.Concat(inferred).Distinct().ToList();
+            var gateInputs = ContractReferences.WorkGateDependencies(w).Where(workNames.Contains);
+            var dependsOn = afterNames.Concat(inferred).Concat(gateInputs).Distinct().ToList();
             var softDependsOn = w.AfterDependencies.Where(d => d.IsSoft).Select(d => d.Name).Distinct().ToList();
 
             string? capabilityId = _binder.FindCapability(w.CapabilityName) is not null
@@ -166,7 +167,8 @@ public sealed class Lowering
         }).ToList();
 
         return new CsmObjective(o.Name, o.Kind.ToString(), workItems,
-            o.Outcome?.Name, o.Outcome is null ? null : Slice(o.Outcome.Value.Value));
+            o.Outcome?.Name, o.Outcome is null ? null : Slice(o.Outcome.Value),
+            o.Outcome?.AcceptContract is { } accept ? Slice(accept) : null);
     }
 
     private WorkspaceCsm LowerWorkspace(string module, WorkspaceDecl w)

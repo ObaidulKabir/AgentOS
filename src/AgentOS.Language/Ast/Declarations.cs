@@ -121,9 +121,11 @@ public sealed record WorkDecl(
 
 public enum ObjectiveKind { Achievement, Maintenance, Optimization, Reactive }
 
+public sealed record OutcomeDecl(string Name, Expr Value, Expr? AcceptContract, TextSpan Span);
+
 public sealed record ObjectiveDecl(
     string Name, ObjectiveKind Kind, IReadOnlyList<WorkDecl> WorkItems,
-    (string Name, Expr Value)? Outcome, TextSpan Span);
+    OutcomeDecl? Outcome, TextSpan Span);
 
 /// <summary>One command statement in a reaction body (AOL §8.2): <c>switch A to profile P</c>, <c>notify X</c>, <c>request revision of W</c>, ...</summary>
 public sealed record CommandStmt(string Kind, IReadOnlyList<string> Args, TextSpan Span);
