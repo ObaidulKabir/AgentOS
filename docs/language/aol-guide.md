@@ -502,6 +502,19 @@ dotnet run --project src/AgentOS.Cli -- run --local samples/MarketBrief/MarketBr
 
 A tool answer longer than 4,000 characters is cut. Set `maxAnswerChars` on a tool to change that, up to 100,000. Every later turn of the step sends the answer to the model again, so a higher limit costs more.
 
+Tools have rules of their own in `autonomy`, and in an application's `policy`. `tools` is about every tool, and `call X` is about the tool `X` only:
+
+```text
+allow tools
+require approval call IssueRefund by role manager within 2h
+deny call DeleteOrder
+```
+
+- Both kinds of rule apply to a call, and the strictest one holds: `deny`, then `require approval`, then `allow`. A tool that no rule allows is denied, so `allow call FindOrder` alone allows that tool and no other. After `deny tools`, an `allow call X` has no effect.
+- A denied tool is not offered to the model. If the model asks for it anyway, the call is refused, nothing is sent, and the model is told so and can go on.
+- A call that needs approval waits, and nothing is sent. The other tool calls of the same turn are sent. The rule for the tool names who approves. **Not finished yet:** after an approval, a tool that only reads is called, but one that writes is held for review and not called.
+- A `deny` or `require approval` rule about tools that would not protect stops `aos run` and the server, with a message that names the rule. That is one with an effect filter (`tools with effects …`), one in a `profile`, or one that the agent does not keep because it keeps one rule for each action, unless the agent's other rules are as strict. An `allow` that cannot be used is a warning, because it only gives less.
+
 ### Let agents run commands
 
 An application can declare [commands](aol-reference.md#workspaces-and-commands), such as a build or a test run. `--sandbox` names a file that says how they may run on this machine:
@@ -589,7 +602,7 @@ test "a rejected verdict binds its reason" {
 
 An agent may `provide` several capabilities and `use` tools. `model` states requirements with `require` and preferences with `prefer`. A comparison such as `contextWindow >= 128k tokens` is one requirement. `128k` is the number 128000, and `tokens` is the unit.
 
-`autonomy` is default-deny in spirit: write the `allow` and `deny` rules that govern the agent. A `where` clause narrows a rule once conditions are evaluated; [until then](#the-smallest-program) the safe side applies. `require approval` is a third verdict. When several rules apply, the more restrictive one wins. A profile cannot widen that result. A profile may tighten a model requirement. It may not turn a `deny` into an `allow`. The compiler checks this, but a run does not apply a profile's `autonomy` yet: switching to a profile changes only the model.
+`autonomy` is default-deny in spirit: write the `allow` and `deny` rules that govern the agent. A `where` clause narrows a rule once conditions are evaluated; [until then](#the-smallest-program) the safe side applies. `require approval` is a third verdict. When several rules apply, the more restrictive one wins. A profile cannot widen that result. A profile may tighten a model requirement. It may not turn a `deny` into an `allow`. The compiler checks this, but a run does not apply a profile's `autonomy` yet: switching to a profile changes only the model. So a profile that limits tools more than its agent does [stops the run](#give-agents-tools).
 
 An agent keeps one rule for each action. Two rules for `message`, such as `allow message Writer` and `allow message Editor`, do not add up: the first is kept, and a run reports the other. `call`, `run`, `read` and `write` are the exception, and keep one rule for each name. `allow delegate depth <= 1` is checked, but a run gives an agent no way to delegate yet.
 
@@ -886,4 +899,4 @@ These words are reserved or described in the architecture, and the compiler reje
 - A language server, and the CLI commands `publish`, `deploy`, and `explain`.
 - The expression function `matches` (regular expressions).
 
-The runtime is narrower than the language. [Run it](#run-it) executes the achievement work items of the first achievement objective, running independent items concurrently, then completes the execution. It enforces `modelCalls`, `money`, `tokens` and `wallTime` limits, quality gates whose evaluators are bound, and autonomy and policy rules without a condition. When a run does not apply something as written, it prints a warning that starts with `aos: warning:` and names the rule. Three gaps are not reported yet: an answer is not checked against its declared type, a capability's `effects` is not compared with the tools its agent calls, and a trait's rule is not mentioned when another rule for the same action replaces it.
+The runtime is narrower than the language. [Run it](#run-it) executes the achievement work items of the first achievement objective, running independent items concurrently, then completes the execution. It enforces `modelCalls`, `money`, `tokens` and `wallTime` limits, quality gates whose evaluators are bound, and autonomy and policy rules without a condition. When a run does not apply something as written, it prints a warning that starts with `aos: warning:` and names the rule. Three gaps are not reported yet: an answer is not checked against its declared type, a capability's `effects` is not compared with the tools its agent calls, and a trait's rule is not mentioned when another rule for the same action replaces it, unless it is [a `deny` or `require approval` rule about tools](#give-agents-tools).

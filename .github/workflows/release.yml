@@ -824,6 +824,10 @@ jobs:
           - **Server container image:** \`${IMAGE}:${VERSION}\` (digest \`${DIGEST}\`)
           - **Single-machine Compose file:** \`compose.yaml\` attached below
 
+          ## Before you upgrade
+
+          Some changes can stop an application that ran before, such as a rule about tools that would not protect. Read [the list of changes and what to do](https://github.com/${REPO}/blob/${TAG}/docs/operations/upgrade-and-rollback.md#changes-that-can-stop-an-application).
+
           ## How to verify
 
           ### 1. Verify SHA-256 checksums

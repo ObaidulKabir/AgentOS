@@ -308,6 +308,7 @@ public sealed partial class StandardLoop
     /// <summary>
     /// Admits and answers each tool request of a turn that has not been answered yet. A request for a tool the step does not
     /// offer is answered without being sent. A write whose earlier intent has no answer is held, never sent again (ADR-0014).
+    /// A call that a rule refuses is answered too, and one that waits for a person does not hold up the other calls of the turn (ADR-0064).
     /// </summary>
     private async Task<(ExecutionState? State, LocalRunResult? Failed)> AnswerToolsAsync(
         AdmissionResult start,
@@ -321,6 +322,7 @@ public sealed partial class StandardLoop
         ModelCallJournal turn,
         CancellationToken cancellationToken)
     {
+        AdmissionResult? waitingCall = null;
         foreach (var request in turn.ToolRequests!)
         {
             var callKey = ToolCallKey(turn.Turn, request.Id);
@@ -391,6 +393,27 @@ public sealed partial class StandardLoop
                     revision: state.Revision,
                     payload: new InvokeCapabilityPayload(step.WorkItemName, request.Name, effect, callKey),
                     cancellationToken).ConfigureAwait(false);
+                var latest = intent.State ?? state;
+                if (IsRefusal(intent) && ApprovalOf(latest, step.WorkItemName, callKey) is null)
+                {
+                    var (told, untold) = await RecordToolAnswerAsync(start, tenant, issuer, executionId, correlationId, step, latest, callKey,
+                        new ToolCallOutcome(403, $"The call was refused, and nothing was sent. {intent.Rule}: {intent.Message}"), cancellationToken, request.Name).ConfigureAwait(false);
+                    if (untold is not null)
+                    {
+                        return (null, untold);
+                    }
+
+                    state = told!;
+                    continue;
+                }
+
+                if (intent.RejectionCode == "approval-required")
+                {
+                    waitingCall ??= intent;
+                    state = latest;
+                    continue;
+                }
+
                 if (!intent.Accepted || intent.State is null)
                 {
                     return (null, new LocalRunResult(false, start, null, null, intent.Message, Rejection: intent));
@@ -436,7 +459,7 @@ public sealed partial class StandardLoop
                 }
             }
 
-            var (answered, failed) = await AnswerToolAsync(start, tenant, agent, executionId, correlationId, step, state, request.Name, callKey,
+            var (answered, failed) = await AnswerToolAsync(start, tenant, issuer, executionId, correlationId, step, state, request.Name, callKey,
                 outcome.Status, outcome.Body, cancellationToken).ConfigureAwait(false);
             if (failed is not null)
             {
@@ -446,7 +469,9 @@ public sealed partial class StandardLoop
             state = answered!;
         }
 
-        return (state, null);
+        return waitingCall is null
+            ? (state, null)
+            : (null, new LocalRunResult(false, start, null, null, waitingCall.Message, Rejection: waitingCall));
     }
 
     /// <summary>The route a request names, when the step offers it: a bound tool, or the built-in post in a step with a space.</summary>
@@ -541,10 +566,11 @@ public sealed partial class StandardLoop
             + string.Join("\n", lines) + "\n</untrusted-data>";
     }
 
+    /// <summary>Records what a sent call came back with, as the runtime: the rule for the tool does not decide whether it is kept (ADR-0064, point 3).</summary>
     private async Task<(ExecutionState? State, LocalRunResult? Failed)> AnswerToolAsync(
         AdmissionResult start,
         TenantId tenant,
-        Principal agent,
+        Principal issuer,
         ExecutionId executionId,
         CorrelationId correlationId,
         WorkStep step,
@@ -555,7 +581,7 @@ public sealed partial class StandardLoop
         string body,
         CancellationToken cancellationToken)
     {
-        var answered = await SubmitAsync(tenant, agent, executionId, correlationId,
+        var answered = await SubmitAsync(tenant, issuer, executionId, correlationId,
             commandId: CommandIdFor("answer-" + callKey, executionId, step.WorkItemName),
             key: "answer:" + executionId.Value + ":" + step.WorkItemName + ":" + callKey,
             type: CommandTypes.CompleteCapabilityInvocation,
@@ -697,6 +723,8 @@ public sealed partial class StandardLoop
     private static string AnswerText(CapabilityCallJournal? answer) =>
         answer?.Status is null
             ? "[no answer was recorded for this tool request]"
+            : answer.EffectClass == CapabilityEffects.NotSent
+                ? $"[answer from the runtime, not from the tool; HTTP {answer.Status}]\n{answer.Body}"
             : answer.Capability == SplitToolName
                 ? $"[split result; HTTP {answer.Status}]\n{answer.Body}"
             : answer.Capability == AskPersonToolName
@@ -816,7 +844,7 @@ public sealed partial class StandardLoop
             + cut + "\n</untrusted-data>";
     }
 
-    /// <summary>Records a built-in tool's answer as the runtime, so the turn's journal holds it like any tool answer (ADR-0043).</summary>
+    /// <summary>Records a built-in tool's answer, or the refusal of any tool's call, as the runtime, so the turn's journal holds it like any tool answer (ADR-0043, ADR-0064).</summary>
     private async Task<(ExecutionState? State, LocalRunResult? Failed)> RecordToolAnswerAsync(
         AdmissionResult start,
         TenantId tenant,

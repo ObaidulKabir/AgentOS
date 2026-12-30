@@ -77,8 +77,6 @@ public static class AutonomyActions
             return new AutonomyAction(verb, null, VerbEnforcement.Budget);
         }
 
-        // A bare `tools` covers every capability, so it installs under the key. A named capability or an effect
-        // filter narrows the key, and the kernel cannot narrow a rule yet, so it is reported rather than installed.
         // A rule for one recipient is checked under that recipient's own key, so narrowing it is exact (ADR-0042).
         if (verb == "message" && words.Length > 1)
         {
@@ -133,16 +131,20 @@ public static class AutonomyActions
                 : new AutonomyAction(verb, AdmissionActions.WriteInternal, VerbEnforcement.NotYet, "a write rule reads 'write <Workspace>'");
         }
 
+        // A rule for one tool is checked under that tool's own key, together with the rules for all tools (ADR-0064, point 1).
         if (verb == "call" && words.Length > 1)
         {
-            return new AutonomyAction(verb, CapabilityInvoke, VerbEnforcement.NotYet,
-                "the kernel checks capability.invoke for every capability, so a rule for one capability is not installed yet");
+            return words.Length == 2
+                ? new AutonomyAction(verb, AdmissionActions.InvokeTool(words[1]), VerbEnforcement.Admission)
+                : new AutonomyAction(verb, CapabilityInvoke, VerbEnforcement.NotYet, "a rule for one tool reads 'call <Capability>'");
         }
 
+        // A bare 'tools' covers every tool. An effect filter narrows it, and the kernel does not check effect classes.
         if (verb == "tools" && words.Length > 1)
         {
-            return new AutonomyAction(verb, CapabilityInvoke, VerbEnforcement.NotYet,
-                "the kernel does not check effect classes yet, so a rule with an effect filter is not installed");
+            return new AutonomyAction(verb, CapabilityInvoke, VerbEnforcement.NotYet, words is [_, "with", "effects", ..]
+                ? "the kernel does not check effect classes yet, so a rule with an effect filter is not installed"
+                : "a rule for every tool reads 'tools', and a rule for one reads 'call <Capability>'");
         }
 
         return Table.TryGetValue(verb, out var entry)

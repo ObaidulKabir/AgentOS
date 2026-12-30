@@ -62,12 +62,18 @@ public sealed record CsmCommand(string Kind, IReadOnlyList<string> Args);
 public sealed record CsmReaction(string EventType, string? WhereSource, IReadOnlyList<CsmCommand> Commands);
 public sealed record CsmPolicy(string Name, IReadOnlyList<CsmAutonomyRule> Rules);
 
+/// <param name="ReplacedTraitToolRules">
+/// The 'deny' and 'require approval' rules about tools that a trait brings and the agent does not keep, because it keeps one rule for each
+/// action. Traits have no node of their own, so without this a deployment could not see that such a rule was lost (ADR-0064, point 8).
+/// Left out when there are none.
+/// </param>
 public sealed record AgentDefinitionCsm(
     string Id, string Name, string? ExtendsAgentId, IReadOnlyList<string> Traits,
     string? RoleInstructionSource, IReadOnlyList<string> ProvidesCapabilityIds,
     IReadOnlyList<string> Uses, IReadOnlyList<CsmModelRequirement> ModelRequirements,
     IReadOnlyList<CsmAutonomyRule> Autonomy, IReadOnlyList<CsmProfile> Profiles,
-    IReadOnlyList<string> TraitIds, IReadOnlyList<CsmAutonomyRule> EffectiveAutonomy) : CsmNode(Id, "agent", Name);
+    IReadOnlyList<string> TraitIds, IReadOnlyList<CsmAutonomyRule> EffectiveAutonomy,
+    [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] IReadOnlyList<CsmAutonomyRule>? ReplacedTraitToolRules = null) : CsmNode(Id, "agent", Name);
 
 /// <param name="DependsOn">Every dependency, explicit and data-flow-inferred alike — the ordering seed.</param>
 /// <param name="SoftDependsOn">

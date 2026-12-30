@@ -6,9 +6,21 @@ An upgrade is always: **stop the server → back up PostgreSQL → run the new i
 
 The commands below use `infra/compose.yaml`. Replace the Compose commands with your orchestrator's equivalent (such as Kubernetes `Job` + `Deployment`) if you do not use Docker Compose.
 
+## Changes that can stop an application
+
+Check your AOL files for these before you upgrade. They are listed until the release after the one that brings them.
+
+| Change | What to do |
+|---|---|
+| **A rule for one tool is now enforced.** `allow call X`, `deny call X` and `require approval call X` only gave a warning before. Now `deny call X` refuses the call, and `require approval call X` makes it wait | Check that each such rule says what you want. After an approval, a tool that only reads is called, and one that writes is held for review: that part is not finished yet |
+| **A `deny` or `require approval` rule about tools that would not protect now stops the application from starting.** Before, it only gave a warning. This is a rule with `tools with effects …`, one in an agent's `profile`, or one that the agent loses to another rule for the same action | The message names the rule. Write `deny tools`, or one `deny call X` for each tool, in the agent's own `autonomy` |
+| **A refused tool call no longer fails the step.** The model is told that the call was refused and that nothing was sent, and it can go on | Nothing, unless you relied on the run failing. A denied tool is also no longer offered to the model |
+
+To see the messages without a server, run the application once with `aos run --local` and a recording.
+
 ## Before you upgrade
 
-1. Read the target release's release notes for any new environment settings or breaking changes.
+1. Read the target release's release notes, and [the changes that can stop an application](#changes-that-can-stop-an-application).
 2. Confirm you have enough free disk space for a full `pg_dump` backup of the `agentos` database.
 3. Record the currently running image tag or digest so you can roll back to the exact previous build:
    ```bash

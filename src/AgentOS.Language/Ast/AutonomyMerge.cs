@@ -43,6 +43,26 @@ public static class AutonomyMerge
             : verb;
     }
 
+    /// <summary>Whether a rule denies tools, or asks approval for them: <c>tools …</c> or <c>call X …</c>. A bare <c>call</c> is a model call.</summary>
+    public static bool LimitsTools(AutonomyRule rule)
+    {
+        ArgumentNullException.ThrowIfNull(rule);
+        return LimitsTools(rule.Verdict, rule.Action);
+    }
+
+    /// <summary>The same for a rule read from a compiled module.</summary>
+    public static bool LimitsTools(AutonomyVerdict verdict, string action)
+    {
+        if (verdict == AutonomyVerdict.Allow
+            || (verdict == AutonomyVerdict.RequireApproval && !Semantics.Checker.TryReadApprovalRule(action, out action, out _, out _)))
+        {
+            return false;
+        }
+
+        var words = action.Split(' ', StringSplitOptions.RemoveEmptyEntries);
+        return words is ["tools", ..] or ["call", _, ..];
+    }
+
     /// <summary>
     /// The depth of a <c>split depth &lt;= N</c> or <c>delegate depth &lt;= N</c> rule, or null for any other rule. Two allows of one
     /// such action merge to the smaller depth, and a larger one counts as widening (ADR-0005, ADR-0043, ADR-0051).

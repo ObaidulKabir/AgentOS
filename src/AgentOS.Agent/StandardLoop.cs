@@ -216,11 +216,14 @@ public sealed partial class StandardLoop
         else
         {
             var agent = new Principal(new PrincipalId(step.Assignee), CommandOrigin.Agent);
-            var (called, response, failed) = TakesTurns(step)
+            // A step whose journal holds tool requests stays on the turn path, even when none of its tools is offered any more: a rule may
+            // have changed since, and those requests still need an answer.
+            var takesTurns = TakesTurns(step) || state.ModelCalls.Any(call => call.WorkItemName == step.WorkItemName && call.ToolRequests is { Count: > 0 });
+            var (called, response, failed) = takesTurns
                 ? await CallTurnsAsync(start, tenant, agent, issuer, executionId, correlationId, step, state, cancellationToken).ConfigureAwait(false)
                 : await CallModelAsync(start, tenant, agent, executionId, correlationId, step, state, cancellationToken).ConfigureAwait(false);
             // A gated plain draft is judged here; one that does not pass is revised on the turn path, which reads the journal (ADR-0044).
-            if (failed is null && called is not null && response is not null && step.Gate is not null && !TakesTurns(step))
+            if (failed is null && called is not null && response is not null && step.Gate is not null && !takesTurns)
             {
                 var judged = await EvaluateGateAsync(start, tenant, executionId, correlationId, step, called, called.ModelCallOf(step.WorkItemName)!, cancellationToken).ConfigureAwait(false);
                 if (judged.Failed is not null)

@@ -1,6 +1,9 @@
+using AgentOS.Abstractions;
+using AgentOS.Kernel.Admission;
 using AgentOS.Language.Ast;
 using AgentOS.Language.Csm;
 using AgentOS.Language.Semantics;
+using AutonomyVerdict = AgentOS.Language.Ast.AutonomyVerdict;
 
 namespace AgentOS.Runtime.Services;
 
@@ -31,6 +34,92 @@ internal static class UnappliedRules
             Preferences($"profile '{profile.Name}' of agent '{agent.Name}'", profile.ModelRequirements, warnings);
         }
     }
+
+    /// <summary>
+    /// Finds the 'deny' and 'require approval' rules about tools that never reach <see cref="Deployment"/>'s own checks: those a profile holds,
+    /// and those the agent lost because it keeps one rule for each action. Each one stops the deployment, unless the rules the agent does keep,
+    /// <paramref name="installed"/>, are at least as strict (ADR-0064, point 8). It also warns about rules that may not mean what was intended.
+    /// </summary>
+    public static void OfTools(
+        CompiledModule compiled, AgentDefinitionCsm agent, IReadOnlyList<AutonomyConstraint> installed, IReadOnlySet<string> capabilities, List<string> warnings, List<string> refused)
+    {
+        var inherited = agent.ExtendsAgentId is { } id ? (compiled.FindById(id) as AgentDefinitionCsm)?.Autonomy ?? [] : [];
+        foreach (var rule in agent.Autonomy.Concat(agent.ReplacedTraitToolRules ?? []).Concat(inherited).Except(agent.EffectiveAutonomy).Where(LimitsTools))
+        {
+            if (!Covers(installed, rule))
+            {
+                var winner = agent.EffectiveAutonomy.FirstOrDefault(kept => Key(kept) == Key(rule));
+                refused.Add($"autonomy rule '{Spoken(rule)}' of agent '{agent.Name}' cannot be enforced, so it would not protect: an agent keeps one rule for '{Key(rule)}'"
+                    + (winner is null ? "" : $", and that is '{Spoken(winner)}'"));
+            }
+        }
+
+        foreach (var profile in agent.Profiles)
+        {
+            foreach (var rule in profile.Autonomy.Where(LimitsTools).Where(rule => !Covers(installed, rule)))
+            {
+                refused.Add($"rule '{Spoken(rule)}' of profile '{profile.Name}' of agent '{agent.Name}' cannot be enforced, so it would not protect: "
+                    + "switching to a profile changes only the model. Write it in the agent's own autonomy");
+            }
+        }
+
+        ToolNames($"autonomy rule {{0}} of agent '{agent.Name}'", agent.EffectiveAutonomy, capabilities, warnings);
+        var every = agent.EffectiveAutonomy.FirstOrDefault(rule => LimitsTools(rule) && Scope(rule) == "tools");
+        foreach (var rule in agent.EffectiveAutonomy.Where(rule => every is not null && rule.Verdict == nameof(AutonomyVerdict.Allow) && Words(rule) is ["call", _]))
+        {
+            warnings.Add($"autonomy rule '{Spoken(rule)}' of agent '{agent.Name}' has no effect: '{Spoken(every!)}' also applies to '{Words(rule)[1]}', and the stricter rule holds");
+        }
+    }
+
+    public static void OfToolPolicies(ApplicationVersionCsm application, IReadOnlySet<string> capabilities, List<string> warnings) =>
+        ToolNames($"policy rule {{0}} of application '{application.Name}'", application.Policies.SelectMany(policy => policy.Rules), capabilities, warnings);
+
+    /// <summary>A rule for a tool the module does not name may be a spelling mistake, or may come from a shared trait. So it is installed, and reported.</summary>
+    private static void ToolNames(string owner, IEnumerable<CsmAutonomyRule> rules, IReadOnlySet<string> capabilities, List<string> warnings)
+    {
+        foreach (var rule in rules.Where(LimitsTools))
+        {
+            // 'post' is the runtime's own tool, so no module declares it.
+            if (Scope(rule).Split(' ', StringSplitOptions.RemoveEmptyEntries) is ["call", var tool] && tool != "post" && !capabilities.Contains(tool))
+            {
+                warnings.Add($"{owner.Replace("{0}", $"'{Spoken(rule)}'", StringComparison.Ordinal)} names '{tool}', and the module declares no capability with that name: check its spelling");
+            }
+        }
+    }
+
+    /// <summary>
+    /// Whether the rules an agent keeps are at least as strict as <paramref name="rule"/> for every tool it is about: adding it would change
+    /// nothing. A rule whose words cannot be read counts as one about every tool. An action the agent may not take at all cannot get stricter.
+    /// </summary>
+    private static bool Covers(IReadOnlyList<AutonomyConstraint> installed, CsmAutonomyRule rule)
+    {
+        var verdict = Enum.Parse<Kernel.Admission.AutonomyVerdict>(rule.Verdict);
+        string? role = null;
+        TimeSpan? deadline = null;
+        var action = rule.Action;
+        if (verdict == Kernel.Admission.AutonomyVerdict.RequireApproval && !Checker.TryReadApprovalRule(rule.Action, out action, out role, out deadline))
+        {
+            return false;
+        }
+
+        var agent = installed.Count > 0 ? installed[0].Agent : new PrincipalId("agent");
+        var key = action.Split(' ', StringSplitOptions.RemoveEmptyEntries) is ["call", var tool] ? AdmissionActions.InvokeTool(tool) : AdmissionActions.CapabilityInvoke;
+        var before = new AdmissionCatalog([], [], installed);
+        // First, so its role counts where another rule of the same action names one too.
+        var after = new AdmissionCatalog([], [], [new AutonomyConstraint(agent, key, verdict, Role: role, ApprovalTimeout: deadline), .. installed]);
+        return installed.Select(kept => kept.ActionKey).Append(key).Distinct()
+            .Where(about => AdmissionActions.Governs(key, about))
+            .All(about => before.AutonomyFor(agent, about) is AutonomyDecision.Deny or AutonomyDecision.DefaultDeny
+                || (before.AutonomyFor(agent, about) == after.AutonomyFor(agent, about) && Approver(before, agent, about) == Approver(after, agent, about)));
+    }
+
+    private static (string Role, TimeSpan Timeout) Approver(AdmissionCatalog catalog, PrincipalId agent, string action)
+    {
+        var (role, timeout) = catalog.AutonomyApprovalFor(agent, action);
+        return (role ?? "approver", timeout);
+    }
+
+    private static bool LimitsTools(CsmAutonomyRule rule) => AutonomyMerge.LimitsTools(Enum.Parse<AutonomyVerdict>(rule.Verdict), rule.Action);
 
     public static void OfApplication(CompiledModule compiled, ApplicationVersionCsm application, List<string> warnings)
     {
