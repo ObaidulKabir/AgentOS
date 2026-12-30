@@ -113,6 +113,33 @@ public class TraitTests
     }
 
     [Fact]
+    public void AToolRuleOfATraitThatTheAgentDoesNotKeep_IsRecorded()
+    {
+        // The deployment has to see it, and a trait has no node of its own (ADR-0064, point 8). Without one the module is written as before.
+        static CompiledModule Compiled(string trait)
+        {
+            var (module, _) = Parse($$"""
+                module m
+                trait T { autonomy { {{trait}} } }
+                agent A with T { role "x" autonomy { allow tools require approval call Refund by role manager } }
+                """);
+            var checker = new Checker(module, new DiagnosticBag());
+            checker.Check();
+            return Lowering.Lower(module, checker.Binder);
+        }
+
+        var lost = Compiled("require approval call Refund by role lead");
+        Assert.Equal([new CsmAutonomyRule("RequireApproval", "call Refund by role lead", null)], Assert.IsType<AgentDefinitionCsm>(lost.FindById("m/agent:A")).ReplacedTraitToolRules);
+
+        foreach (var kept in new[] { "require approval call Refund by role manager", "allow call Refund", "require approval publish by role lead" })
+        {
+            var compiled = Compiled(kept);
+            Assert.Null(Assert.IsType<AgentDefinitionCsm>(compiled.FindById("m/agent:A")).ReplacedTraitToolRules);
+            Assert.DoesNotContain("ReplacedTraitToolRules", CanonicalJson.Serialize(compiled), StringComparison.OrdinalIgnoreCase);
+        }
+    }
+
+    [Fact]
     public void ProfileWideningADeniedCapability_IsAnError()
     {
         var d = Check("""

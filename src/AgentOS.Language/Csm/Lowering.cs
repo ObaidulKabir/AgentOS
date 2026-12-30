@@ -109,6 +109,8 @@ public sealed class Lowering
         var baseAgent = a.ExtendsAgent is { } baseName ? _binder.FindAgent(baseName) : null;
         var effective = AutonomyMerge.MergeMostRestrictive(
             [a.Autonomy, .. traitDecls.Select(t => t.Autonomy), baseAgent?.Autonomy ?? []]);
+        var kept = LowerRules(effective);
+        var replaced = LowerRules(traitDecls.SelectMany(t => t.Autonomy).Where(AutonomyMerge.LimitsTools).ToList()).Except(kept).ToList();
 
         return new AgentDefinitionCsm(
             Id(module, "agent", a.Name), a.Name,
@@ -120,7 +122,8 @@ public sealed class Lowering
             LowerRules(a.Autonomy),
             a.Profiles.Select(p => new CsmProfile(p.Name, LowerModel(p.Model), LowerRules(p.Autonomy))).ToList(),
             a.Traits.Select(name => Id(module, "trait", name)).ToList(),
-            LowerRules(effective));
+            kept,
+            replaced.Count > 0 ? replaced : null);
     }
 
     private ApplicationVersionCsm LowerApplication(string module, ApplicationDecl app)

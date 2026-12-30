@@ -38,6 +38,24 @@ public class ApprovalDeployHostTests
         """;
 
     [Fact]
+    public async Task HostSourceRefusesToDeployWhenARuleAboutToolsWouldNotProtect()
+    {
+        var path = Path.Combine(Path.GetTempPath(), $"aos-tool-rule-{Guid.NewGuid():n}.aol");
+        await File.WriteAllTextAsync(path, AppSource.Replace("require approval publish by role reviewer within 30m", "deny tools with effects write.*", StringComparison.Ordinal));
+        try
+        {
+            var refused = await HostedSource.OpenAsync(path, Acme, Host, [Alice]);
+
+            Assert.Null(refused.Compilation!.Deployment);
+            Assert.Contains("autonomy rule 'deny tools with effects write . *' of agent 'Writer' cannot be enforced", refused.Compilation.Error, StringComparison.Ordinal);
+        }
+        finally
+        {
+            File.Delete(path);
+        }
+    }
+
+    [Fact]
     public async Task HostSourceRefusesToDeployWhenApprovalRoleIsUnboundAndDeploysWhenBound()
     {
         var path = Path.Combine(Path.GetTempPath(), $"aos-approval-deploy-{Guid.NewGuid():n}.aol");

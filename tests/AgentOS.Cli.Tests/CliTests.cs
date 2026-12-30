@@ -339,10 +339,52 @@ public class CliTests
     }
 
     [Fact]
+    public async Task RunLocal_StopsBeforeAnythingRunsWhenARuleAboutToolsWouldNotProtect()
+    {
+        var recording = Path.Combine(Path.GetTempPath(), $"aos-cli-test-rec-{Guid.NewGuid():N}.txt");
+        File.WriteAllText(recording, "a short summary");
+        const string source = """
+            module demo.summarize
+
+            capability Summarize(text: Text) -> Text { effects none }
+
+            agent Summarizer {
+              role "You summarize the input."
+              provides Summarize
+              autonomy {
+                allow call
+                allow publish
+                allow tools
+                deny tools with effects write.*
+              }
+            }
+
+            application SummarizeOnce {
+              input text: Text
+              objective Produce achievement {
+                work summarize = Summarize(text) by Summarizer
+              }
+            }
+            """;
+        try
+        {
+            var (exitCode, stdout, stderr) = await RunWithTempFile(
+                source, "run", "--local", "--offering", "pinned-1", "--input", "hello world", "--recording", recording);
+            Assert.Equal(1, exitCode);
+            Assert.Contains("run failed — autonomy rule 'deny tools with effects write . *' of agent 'Summarizer' cannot be enforced", stderr);
+            Assert.Empty(stdout);
+        }
+        finally
+        {
+            if (File.Exists(recording)) File.Delete(recording);
+        }
+    }
+
+    [Fact]
     public async Task RunLocal_AQualifiedAllowDoesNotBecomeABroadAllow()
     {
-        // 'allow call WebSearch' allows less than 'allow call'. The kernel cannot check the
-        // qualifier yet, so the rule must not be installed as 'allow call' (ADR-0005: never widen).
+        // 'allow call WebSearch' allows one tool. It must not allow the model call that a bare
+        // 'allow call' does (ADR-0005: never widen).
         var recording = Path.Combine(Path.GetTempPath(), $"aos-cli-test-rec-{Guid.NewGuid():N}.txt");
         File.WriteAllText(recording, "a short summary");
         const string source = """

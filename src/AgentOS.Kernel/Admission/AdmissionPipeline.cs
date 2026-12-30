@@ -158,6 +158,14 @@ public sealed class AdmissionPipeline
 
         trace.Add(new StageTrace(AdmissionStage.StateValidity, "state-allows", StageOutcome.Passed));
 
+        // One command or one tool is checked under its own action, together with the rules for all of them (ADR-0058, ADR-0064).
+        var checkedAction = command.Payload switch
+        {
+            RunCommandPayload named => AdmissionActions.RunCommand(named.CommandName),
+            InvokeCapabilityPayload named => AdmissionActions.InvokeTool(named.Capability),
+            _ => action,
+        };
+
         // A declared command is checked whoever sends it: it always runs as the agent of its open step (ADR-0058, decision 5).
         if (command.Issuer.Origin == CommandOrigin.Agent || command.Payload is RunCommandPayload)
         {
@@ -171,7 +179,7 @@ public sealed class AdmissionPipeline
                         $"Command '{runCmd.CommandName}' is not declared by this application.", trace, appendToExecution: true, cancellationToken).ConfigureAwait(false);
                 }
 
-                var runDecision = _catalog.AutonomyForCommand(command.Issuer.Id, runCmd.CommandName);
+                var runDecision = _catalog.AutonomyFor(command.Issuer.Id, checkedAction);
                 if (runDecision is not (AutonomyDecision.Allow or AutonomyDecision.RequireApproval))
                 {
                     var (rule, message) = runDecision switch
@@ -191,7 +199,7 @@ public sealed class AdmissionPipeline
 
                 if (runDecision == AutonomyDecision.RequireApproval)
                 {
-                    var (role, timeout) = _catalog.AutonomyApprovalForCommand(command.Issuer.Id, runCmd.CommandName);
+                    var (role, timeout) = _catalog.AutonomyApprovalFor(command.Issuer.Id, checkedAction);
                     if (IsApprovalSatisfied(visible, satisfiedApproval, AdmissionStage.Autonomy, role ?? "approver", command))
                     {
                         trace.Add(new StageTrace(AdmissionStage.Autonomy, "approval-satisfied", StageOutcome.Passed));
@@ -214,19 +222,18 @@ public sealed class AdmissionPipeline
             }
             else
             {
-            // A message is checked against its recipient (ADR-0042); every other command against its action.
-            var autonomyAction = command.Payload is PostInteractionPayload posted ? AdmissionActions.MessageTo(posted.Recipient) : action;
+            // A message is checked against its recipient (ADR-0042).
+            var autonomyAction = command.Payload is PostInteractionPayload posted ? AdmissionActions.MessageTo(posted.Recipient) : checkedAction;
             var decision = _catalog.AutonomyFor(command.Issuer.Id, autonomyAction);
             if (decision == AutonomyDecision.RequireApproval)
             {
-                var role = _catalog.AutonomyApprovalRoleFor(command.Issuer.Id, autonomyAction);
+                var (role, timeout) = _catalog.AutonomyApprovalFor(command.Issuer.Id, autonomyAction);
                 if (IsApprovalSatisfied(visible, satisfiedApproval, AdmissionStage.Autonomy, role ?? "approver", command))
                 {
                     trace.Add(new StageTrace(AdmissionStage.Autonomy, "approval-satisfied", StageOutcome.Passed));
                 }
                 else if (visible is not null)
                 {
-                    var timeout = _catalog.AutonomyApprovalTimeoutFor(command.Issuer.Id, autonomyAction, role);
                     return await ParkForApprovalAsync(epoch, command, visible, AdmissionStage.Autonomy, "require-approval", role ?? "approver", timeout, trace, cancellationToken).ConfigureAwait(false);
                 }
                 else
@@ -296,9 +303,7 @@ public sealed class AdmissionPipeline
             trace.Add(new StageTrace(AdmissionStage.Autonomy, "not-agent-origin", StageOutcome.Passed));
         }
 
-        var policy = command.Payload is RunCommandPayload runPolicy
-            ? _catalog.PolicyForCommand(runPolicy.CommandName)
-            : _catalog.PolicyFor(action);
+        var policy = _catalog.PolicyFor(checkedAction);
         if (policy == PolicyDecision.Deny)
         {
             return await RejectAsync(epoch, command, AdmissionStage.Policy, "policy-deny", "policy", "Policy denies this action.", trace, appendToExecution: true, cancellationToken).ConfigureAwait(false);
@@ -306,9 +311,7 @@ public sealed class AdmissionPipeline
 
         if (policy == PolicyDecision.RequireApproval)
         {
-            var (role, timeout) = command.Payload is RunCommandPayload approvedRun
-                ? _catalog.PolicyApprovalForCommand(approvedRun.CommandName)
-                : (_catalog.PolicyApprovalRoleFor(action), _catalog.PolicyApprovalTimeoutFor(action, _catalog.PolicyApprovalRoleFor(action)));
+            var (role, timeout) = _catalog.PolicyApprovalFor(checkedAction);
             if (IsApprovalSatisfied(visible, satisfiedApproval, AdmissionStage.Policy, role ?? "approver", command))
             {
                 trace.Add(new StageTrace(AdmissionStage.Policy, "approval-satisfied", StageOutcome.Passed));
@@ -754,7 +757,8 @@ public sealed class AdmissionPipeline
                     status = answer.Status,
                 })),
                 command.ExpectedRevision ?? throw new InvalidOperationException("State stage requires a revision."),
-                new CapabilityCallJournal(answer.WorkItemName, answer.Tool, "none", answer.CallKey, answer.Status, answer.Body)),
+                new CapabilityCallJournal(answer.WorkItemName, answer.Tool, BuiltInTools.AnswersByRecord(answer.Tool) ? "none" : CapabilityEffects.NotSent,
+                    answer.CallKey, answer.Status, answer.Body)),
             SetTimerPayload timer => new SetTimerCommit(
                 command.Tenant,
                 command.ExecutionId,
@@ -1632,8 +1636,9 @@ public sealed class AdmissionPipeline
     }
 
     /// <summary>
-    /// State rules for a recorded tool answer (ADR-0043 decision 9): only a built-in tool whose effect is an admitted command, for an
-    /// open step, and once per call.
+    /// State rules for a recorded tool answer (ADR-0043 decision 9): a built-in tool whose effect is an admitted command, for an open step,
+    /// and once per call. For any other tool, only an error for a call that was never admitted, so no one can invent an answer for a call
+    /// that was not made, or replace one a person is still deciding or has approved (ADR-0064, point 7).
     /// </summary>
     private static bool TryCheckToolAnswer(CommandEnvelope command, ExecutionState? visible, RecordToolAnswerPayload answer, out CheckProblem problem)
     {
@@ -1645,8 +1650,18 @@ public sealed class AdmissionPipeline
 
         if (!BuiltInTools.AnswersByRecord(answer.Tool))
         {
-            problem = new CheckProblem("tool-not-recorded", "Only built-in tools whose effect is an admitted command have their answers recorded this way.");
-            return false;
+            if (answer.Status < 400)
+            {
+                problem = new CheckProblem("tool-not-recorded", "Without an admitted call, only the refusal of a tool is recorded, never a result.");
+                return false;
+            }
+
+            if ((visible!.Approvals ?? []).Any(approval => approval.Status is ApprovalStatus.Pending or ApprovalStatus.Approved
+                && approval.Command.Payload is InvokeCapabilityPayload parked && parked.WorkItemName == answer.WorkItemName && parked.IdempotencyKey == answer.CallKey))
+            {
+                problem = new CheckProblem("tool-approval-open", "This tool call waits for a person's decision, or was approved.");
+                return false;
+            }
         }
 
         if (!visible!.Steps.Any(step => step.WorkItemName == answer.WorkItemName && step.Outcome is null))
@@ -3272,7 +3287,8 @@ public sealed class AdmissionPipeline
         CommandTypes.SwitchAgentProfile => AdmissionActions.SwitchProfile,
         CommandTypes.Allocate => AdmissionActions.Allocate,
         CommandTypes.InvokeCapability => AdmissionActions.CapabilityInvoke,
-        CommandTypes.CompleteCapabilityInvocation => AdmissionActions.CapabilityInvoke,
+        // The rule for a tool decides whether a call is made, never whether the answer that came back is kept (ADR-0064, point 3).
+        CommandTypes.CompleteCapabilityInvocation => AdmissionActions.RecordStep,
         CommandTypes.DefineSpace => AdmissionActions.DefineSpace,
         CommandTypes.PostInteraction => AdmissionActions.Message,
         CommandTypes.RecordQualityVerdict => AdmissionActions.QualityVerdict,

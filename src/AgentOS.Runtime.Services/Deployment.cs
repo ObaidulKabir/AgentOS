@@ -147,6 +147,9 @@ public sealed record Deployment(
         }
 
         var warnings = new List<string>();
+        // A 'deny' or 'require approval' about tools that would not protect stops the deployment (ADR-0064, point 8).
+        var refused = new List<string>();
+        var capabilities = compiled.Nodes.OfType<CapabilityCsm>().Select(capability => capability.Name).ToHashSet(StringComparer.Ordinal);
         var approvalRules = new List<(string Rule, string Role)>();
         var autonomy = new List<AutonomyConstraint>();
         foreach (var name in plan.Select(item => item.Assignee).Distinct())
@@ -166,9 +169,10 @@ public sealed record Deployment(
                 UnappliedRules.OfAgent(compiled, definition, warnings);
             }
 
+            capabilities.UnionWith(definition?.Uses ?? []);
             foreach (var rule in definition?.EffectiveAutonomy ?? [])
             {
-                if (TryGovernedRule(rule.Verdict, rule.Action, rule.WhereSource, quoted => $"autonomy rule {quoted} of agent '{name}'", isPolicy: false, warnings,
+                if (TryGovernedRule(rule.Verdict, rule.Action, rule.WhereSource, quoted => $"autonomy rule {quoted} of agent '{name}'", isPolicy: false, warnings, refused,
                     out var verdict, out var key, out var bound, out var role, out var askTimeout, out var approvalTimeout))
                 {
                     autonomy.Add(new AutonomyConstraint(agent, key, verdict, bound, role, askTimeout, approvalTimeout));
@@ -178,6 +182,11 @@ public sealed record Deployment(
                         approvalRules.Add((spoken, role ?? "approver"));
                     }
                 }
+            }
+
+            if (definition is not null)
+            {
+                UnappliedRules.OfTools(compiled, definition, autonomy.Where(rule => rule.Agent == agent).ToArray(), capabilities, warnings, refused);
             }
         }
 
@@ -193,7 +202,7 @@ public sealed record Deployment(
         var policies = new List<PolicyConstraint>();
         foreach (var rule in application.Policies.SelectMany(policy => policy.Rules))
         {
-            if (TryGovernedRule(rule.Verdict, rule.Action, rule.WhereSource, quoted => $"policy rule {quoted} of application '{application.Name}'", isPolicy: true, warnings,
+            if (TryGovernedRule(rule.Verdict, rule.Action, rule.WhereSource, quoted => $"policy rule {quoted} of application '{application.Name}'", isPolicy: true, warnings, refused,
                 out var verdict, out var key, out _, out var role, out _, out var approvalTimeout))
             {
                 policies.Add(new PolicyConstraint(key, verdict, role, approvalTimeout));
@@ -205,17 +214,19 @@ public sealed record Deployment(
             }
         }
 
+        UnappliedRules.OfToolPolicies(application, capabilities, warnings);
+
         // ADR-0056 decision 7 (AC-6): a 'require approval' rule whose role is bound to no one fails deployment, naming both the rule and the role.
         if (rolesBoundHere is not null)
         {
-            var unbound = approvalRules
+            refused.AddRange(approvalRules
                 .Where(entry => !rolesBoundHere.Contains(entry.Role))
-                .Select(entry => $"{entry.Rule} names role '{entry.Role}', which is bound to no one in this deployment")
-                .ToArray();
-            if (unbound.Length > 0)
-            {
-                throw new DeploymentRefusedException(string.Join("; ", unbound));
-            }
+                .Select(entry => $"{entry.Rule} names role '{entry.Role}', which is bound to no one in this deployment"));
+        }
+
+        if (refused.Count > 0)
+        {
+            throw new DeploymentRefusedException(string.Join("; ", refused));
         }
 
         var modelCalls = new List<ModelCallBudgetRule>();
@@ -405,7 +416,7 @@ public sealed record Deployment(
             item.ArgumentSources,
             reserve,
             profileOfferings?.Where(entry => entry.Key.Agent == item.Assignee)
-                .ToDictionary(entry => entry.Key.Profile, entry => entry.Value, StringComparer.Ordinal), item.AgentUses, Gates.GetValueOrDefault(item.WorkItemName),
+                .ToDictionary(entry => entry.Key.Profile, entry => entry.Value, StringComparer.Ordinal), item.AgentUses?.Where(tool => Catalog.MayCall(new PrincipalId(item.Assignee), tool)).ToArray(), Gates.GetValueOrDefault(item.WorkItemName),
             Catalog.SplitDepthFor(new PrincipalId(item.Assignee)) > 0,
             chains,
             OutputLimitsOf(offerings),
@@ -512,10 +523,11 @@ public sealed record Deployment(
     /// <summary>
     /// Installs a rule only when admission enforces its action (ADR-0037). A rule that is accepted
     /// but not enforced is reported in <paramref name="warnings"/>, so its author is never led to
-    /// think it is checked. <paramref name="describe"/> names the quoted rule and its owner.
+    /// think it is checked. A 'deny' or 'require approval' about tools goes to <paramref name="refused"/> instead, and stops the deployment.
+    /// <paramref name="describe"/> names the quoted rule and its owner.
     /// </summary>
     private static bool TryGovernedRule(
-        string verdictName, string action, string? where, Func<string, string> describe, bool isPolicy, List<string> warnings, out AutonomyVerdict verdict, out string key, out int? bound,
+        string verdictName, string action, string? where, Func<string, string> describe, bool isPolicy, List<string> warnings, List<string> refused, out AutonomyVerdict verdict, out string key, out int? bound,
         out string? role, out TimeSpan? askTimeout, out TimeSpan? approvalTimeout)
     {
         key = "";
@@ -537,6 +549,9 @@ public sealed record Deployment(
         {
             case VerbEnforcement.Budget:
                 warnings.Add($"{rule} is a spend limit for one agent, which is not enforced yet: only the application's money budget is");
+                return false;
+            case VerbEnforcement.NotYet when verdict != AutonomyVerdict.Allow && resolved.Key == AdmissionActions.CapabilityInvoke:
+                refused.Add($"{rule} cannot be enforced, so it would not protect: {resolved.Limit}");
                 return false;
             case VerbEnforcement.NotYet:
                 warnings.Add($"{rule} is not enforced yet: {resolved.Limit ?? $"no admitted command is checked as '{resolved.Key}'"}");
@@ -564,7 +579,7 @@ public sealed record Deployment(
 
         // A qualified allow is narrower than its bare key, so installing it as the key would widen it (ADR-0005).
         var qualified = where is not null || action.Split(' ', StringSplitOptions.RemoveEmptyEntries).Length > 1;
-        // A recipient-keyed allow is exact unless it also names a condition, which the key cannot express. A bounded allow
+        // An allow for one recipient, tool or command is exact unless it also names a condition, which the key cannot express. A bounded allow
         // carries its narrowing in the bound, so it installs with it.
         if (verdict == AutonomyVerdict.Allow && qualified
             && (where is not null || (resolved.Bound is null && resolved.Role is null && !resolved.Key!.Contains(':', StringComparison.Ordinal))))
@@ -579,7 +594,8 @@ public sealed record Deployment(
         if (verdict != AutonomyVerdict.Allow && qualified
             && (where is not null || !resolved.Key!.Contains(':', StringComparison.Ordinal)))
         {
-            warnings.Add($"{rule} applies to every '{resolved.Verb}': {Unread(resolved.Verb, where)}");
+            var whole = resolved.Verb == "call" && resolved.Key != AdmissionActions.ModelCall ? action : resolved.Verb;
+            warnings.Add($"{rule} applies to every '{whole}': {Unread(resolved.Verb, where)}");
         }
         else if (!isPolicy && verdict == AutonomyVerdict.Allow && resolved.Key == AdmissionActions.Delegate)
         {

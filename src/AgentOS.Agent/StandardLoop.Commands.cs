@@ -82,8 +82,7 @@ public sealed partial class StandardLoop
                 approval = ApprovalOf(state, step.WorkItemName, callKey);
                 if (!asked.Accepted && approval is null)
                 {
-                    // Only a refusal of the command itself is an answer to the model; anything else is the runtime's own trouble.
-                    return asked.DecidingStage is AdmissionStage.Autonomy or AdmissionStage.Policy or AdmissionStage.Permission or AdmissionStage.Envelope
+                    return IsRefusal(asked)
                         ? await Refuse(403, $"{asked.Rule}: {asked.Message}", state).ConfigureAwait(false)
                         : (null, new LocalRunResult(false, start, null, null, asked.Message, state, asked));
                 }
@@ -200,9 +199,18 @@ public sealed partial class StandardLoop
             && TryCommandArguments(request.ArgumentsJson, out var name, out _)
             && _pipeline.WorkspaceOf(name) == workspace));
 
-    /// <summary>The newest approval asked for this tool call's command; an approval can lead to a second one, at the policy stage.</summary>
+    /// <summary>The newest approval asked for this tool call; an approval can lead to a second one, at the policy stage.</summary>
     private static ApprovalRequest? ApprovalOf(ExecutionState state, string workItem, string callKey) =>
-        (state.Approvals ?? []).LastOrDefault(approval => approval.Command.Payload is RunCommandPayload asked && asked.WorkItemName == workItem && asked.CallKey == callKey);
+        (state.Approvals ?? []).LastOrDefault(approval => approval.Command.Payload switch
+        {
+            RunCommandPayload asked => asked.WorkItemName == workItem && asked.CallKey == callKey,
+            InvokeCapabilityPayload asked => asked.WorkItemName == workItem && asked.IdempotencyKey == callKey,
+            _ => false,
+        });
+
+    /// <summary>Only a refusal of the call itself is an answer to the model; anything else is the runtime's own trouble.</summary>
+    private static bool IsRefusal(AdmissionResult result) =>
+        !result.Accepted && result.DecidingStage is AdmissionStage.Autonomy or AdmissionStage.Policy or AdmissionStage.Permission or AdmissionStage.Envelope;
 
     private static bool TryCommandArguments(string json, out string name, out IReadOnlyDictionary<string, string> values)
     {

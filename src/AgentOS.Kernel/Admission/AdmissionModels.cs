@@ -157,7 +157,10 @@ public static class BuiltInTools
     /// <summary>Marks a journaled command as started, in a row of its own beside the command's (ADR-0058, decision 5).</summary>
     public static string StartedKey(string callKey) => callKey + ":started";
 
-    /// <summary>A command that was refused has its refusal recorded this way; the result of one that was admitted never is.</summary>
+    /// <summary>
+    /// A command that was refused has its refusal recorded this way; the result of one that was admitted never is. For any other tool, only
+    /// the refusal of a call that was never admitted is recorded this way (ADR-0064, point 7).
+    /// </summary>
     public static bool AnswersByRecord(string tool) => tool is Split or AskPerson or RunCommand;
 }
 
@@ -262,12 +265,29 @@ public static class AdmissionActions
 
     /// <summary>The autonomy action for messaging one recipient. Autonomy is checked per recipient (ADR-0042).</summary>
     public static string MessageTo(string recipient) => Message + ":" + recipient;
+    /// <summary>The autonomy/policy action for calling one tool (ADR-0064, point 1).</summary>
+    public static string InvokeTool(string toolName) => CapabilityInvoke + ":" + toolName;
     /// <summary>The autonomy/policy action for running one declared command (ADR-0058, decision 5).</summary>
     public static string RunCommand(string commandName) => CommandRun + ":" + commandName;
     /// <summary>The autonomy/policy action for reading one declared workspace (ADR-0058, decision 5).</summary>
     public static string ReadWorkspace(string workspaceName) => ReadInternal + ":" + workspaceName;
     /// <summary>The autonomy/policy action for writing one declared workspace (ADR-0058, decision 5).</summary>
     public static string WriteWorkspace(string workspaceName) => WriteInternal + ":" + workspaceName;
+
+    /// <summary>
+    /// The action for every tool or every command, when <paramref name="actionKey"/> names one of them; otherwise null. A rule for all of
+    /// them also applies to each one (ADR-0058, ADR-0064). A message has no such action: only a rule for its recipient is checked.
+    /// </summary>
+    public static string? WholeOf(string actionKey)
+    {
+        ArgumentNullException.ThrowIfNull(actionKey);
+        return actionKey.StartsWith(CapabilityInvoke + ":", StringComparison.Ordinal) ? CapabilityInvoke
+            : actionKey.StartsWith(CommandRun + ":", StringComparison.Ordinal) ? CommandRun
+            : null;
+    }
+
+    /// <summary>Whether a rule installed under <paramref name="ruleKey"/> applies to <paramref name="actionKey"/>.</summary>
+    public static bool Governs(string ruleKey, string actionKey) => ruleKey == actionKey || ruleKey == WholeOf(actionKey);
 }
 
 /// <summary>The effect classes a capability may declare (AOL §4.3; ADR-0039).</summary>
@@ -275,6 +295,12 @@ public static class CapabilityEffects
 {
     public static readonly IReadOnlyList<string> All =
         ["none", "read.internal", "read.external", "write.internal", "write.external"];
+
+    /// <summary>
+    /// Marks a tool request that the runtime answered because the call was refused, so nothing was sent (ADR-0064, point 7). No capability
+    /// may declare it and no call is admitted with it, so a tool's own answer can never pass for the runtime's.
+    /// </summary>
+    public const string NotSent = "not-sent";
 }
 
 public enum AutonomyDecision
@@ -414,7 +440,8 @@ public sealed class AdmissionCatalog
     /// Whether <paramref name="delegatee"/> would hold authority over the work that <paramref name="delegator"/> lacks (ADR-0051, rule 3;
     /// ADR-0005). Each grant of the delegatee in force now must be covered by a grant of the delegator. Each action the delegatee is
     /// allowed must be allowed to the delegator, and the delegatee's depth for it must not exceed the delegator's. A delegatee with an
-    /// allow and no depth, where the delegator has one, counts as wider.
+    /// allow and no depth, where the delegator has one, counts as wider. A delegatee allowed every tool or command is also compared for each one
+    /// that a rule of either agent names, because the delegator may be denied that one.
     /// </summary>
     public bool WidensAuthority(TenantId tenant, PrincipalId delegator, PrincipalId delegatee, DateTimeOffset now)
     {
@@ -429,9 +456,14 @@ public sealed class AdmissionCatalog
             return true;
         }
 
+        var named = _autonomy
+            .Where(rule => (rule.Agent == delegatee || rule.Agent == delegator)
+                && AdmissionActions.WholeOf(rule.ActionKey) is not null && AutonomyFor(delegatee, rule.ActionKey) == AutonomyDecision.Allow)
+            .Select(rule => rule.ActionKey);
         return _autonomy
             .Where(rule => rule.Agent == delegatee && rule.Verdict == AutonomyVerdict.Allow)
             .Select(rule => rule.ActionKey)
+            .Concat(named)
             .Distinct()
             .Any(key => AutonomyFor(delegator, key) != AutonomyDecision.Allow
                 || (SmallestLimit(delegator, key) is { } bound && (SmallestLimit(delegatee, key) is not { } delegateeBound || delegateeBound > bound)));
@@ -471,10 +503,13 @@ public sealed class AdmissionCatalog
         _grants.Concat(_access?.GrantsOf(tenant, principal) ?? [])
             .Any(grant => grant.Tenant == tenant && grant.Principal == principal && grant.Action == action && grant.Permits(resources, now));
 
-    /// <summary>Deny wins. An agent with no matching allow is denied.</summary>
+    /// <summary>
+    /// Deny wins, then require-approval, then allow. An agent with no matching allow is denied. For one tool or one command, the rules for
+    /// all of them count too, so the strictest holds (ADR-0005, ADR-0058, ADR-0064).
+    /// </summary>
     public AutonomyDecision AutonomyFor(PrincipalId agent, string actionKey)
     {
-        var rules = _autonomy.Where(rule => rule.Agent == agent && rule.ActionKey == actionKey).ToArray();
+        var rules = _autonomy.Where(rule => rule.Agent == agent && AdmissionActions.Governs(rule.ActionKey, actionKey)).ToArray();
         if (rules.Any(rule => rule.Verdict == AutonomyVerdict.Deny))
         {
             return AutonomyDecision.Deny;
@@ -490,34 +525,27 @@ public sealed class AdmissionCatalog
             return AutonomyDecision.Allow;
         }
 
-        return AutonomyDecision.DefaultDeny;
-    }
-
-    /// <summary>
-    /// Evaluates autonomy for a declared command by combining rules for <c>command.run:&lt;commandName&gt;</c>
-    /// and bare <c>command.run</c>. Most restrictive wins: deny, then require-approval, then allow, else default-deny (ADR-0058).
-    /// </summary>
-    public AutonomyDecision AutonomyForCommand(PrincipalId agent, string commandName)
-    {
-        var specific = AdmissionActions.RunCommand(commandName);
-        var rules = _autonomy.Where(rule => rule.Agent == agent && (rule.ActionKey == specific || rule.ActionKey == AdmissionActions.CommandRun)).ToArray();
-        if (rules.Any(rule => rule.Verdict == AutonomyVerdict.Deny))
-            return AutonomyDecision.Deny;
-        if (rules.Any(rule => rule.Verdict == AutonomyVerdict.RequireApproval))
-            return AutonomyDecision.RequireApproval;
-        if (rules.Any(rule => rule.Verdict == AutonomyVerdict.Allow))
-            return AutonomyDecision.Allow;
         return AutonomyDecision.DefaultDeny;
     }
 
     /// <summary>True when an agent may ask for a command: its autonomy allows it, perhaps after an approval, and no policy denies it.</summary>
     public bool MayRun(PrincipalId agent, string commandName) =>
-        AutonomyForCommand(agent, commandName) is AutonomyDecision.Allow or AutonomyDecision.RequireApproval && PolicyForCommand(commandName) != PolicyDecision.Deny;
+        MayAskFor(agent, AdmissionActions.RunCommand(commandName));
 
-    /// <summary>Deny wins over require-approval, which wins over allow. No rule allows the action.</summary>
+    /// <summary>The same for a tool: one that is denied, or that no rule allows, is not offered to the model (ADR-0064, point 1).</summary>
+    public bool MayCall(PrincipalId agent, string toolName) =>
+        MayAskFor(agent, AdmissionActions.InvokeTool(toolName));
+
+    private bool MayAskFor(PrincipalId agent, string actionKey) =>
+        AutonomyFor(agent, actionKey) is AutonomyDecision.Allow or AutonomyDecision.RequireApproval && PolicyFor(actionKey) != PolicyDecision.Deny;
+
+    /// <summary>
+    /// Deny wins over require-approval, which wins over allow. No rule allows the action. For one tool or one command, the rules for all of
+    /// them count too.
+    /// </summary>
     public PolicyDecision PolicyFor(string actionKey)
     {
-        var rules = _policies.Where(rule => rule.ActionKey == actionKey).ToArray();
+        var rules = _policies.Where(rule => AdmissionActions.Governs(rule.ActionKey, actionKey)).ToArray();
         if (rules.Any(rule => rule.Verdict == AutonomyVerdict.Deny))
         {
             return PolicyDecision.Deny;
@@ -528,18 +556,6 @@ public sealed class AdmissionCatalog
             return PolicyDecision.RequireApproval;
         }
 
-        return PolicyDecision.Allow;
-    }
-
-    /// <summary>Evaluates application policy for a declared command across <c>command.run:&lt;commandName&gt;</c> and bare <c>command.run</c>.</summary>
-    public PolicyDecision PolicyForCommand(string commandName)
-    {
-        var specific = AdmissionActions.RunCommand(commandName);
-        var rules = _policies.Where(rule => rule.ActionKey == specific || rule.ActionKey == AdmissionActions.CommandRun).ToArray();
-        if (rules.Any(rule => rule.Verdict == AutonomyVerdict.Deny))
-            return PolicyDecision.Deny;
-        if (rules.Any(rule => rule.Verdict == AutonomyVerdict.RequireApproval))
-            return PolicyDecision.RequireApproval;
         return PolicyDecision.Allow;
     }
 
@@ -560,23 +576,38 @@ public sealed class AdmissionCatalog
             .Select(rule => rule.ApprovalTimeout ?? ApprovalTimeout).DefaultIfEmpty(ApprovalTimeout).Min();
 
     /// <summary>
-    /// Who approves a declared command, and by when. Rules for that command and for every command both count: the
-    /// command's own rule names the role first, and the shortest deadline of the rules that role answers wins (ADR-0056, ADR-0058).
+    /// Who approves an agent's action, and by when. For one tool or one command, the rules for all of them count too: its own rule names the
+    /// role first, and the shortest deadline of the rules that role answers wins (ADR-0056, ADR-0058, ADR-0064).
     /// </summary>
-    public (string? Role, TimeSpan Timeout) AutonomyApprovalForCommand(PrincipalId agent, string commandName) =>
-        ApprovalForCommand(commandName, _autonomy.Where(rule => rule.Agent == agent && rule.Verdict == AutonomyVerdict.RequireApproval)
+    public (string? Role, TimeSpan Timeout) AutonomyApprovalFor(PrincipalId agent, string actionKey)
+    {
+        if (AdmissionActions.WholeOf(actionKey) is null)
+        {
+            var role = AutonomyApprovalRoleFor(agent, actionKey);
+            return (role, AutonomyApprovalTimeoutFor(agent, actionKey, role));
+        }
+
+        return ApprovalForOne(actionKey, _autonomy.Where(rule => rule.Agent == agent && rule.Verdict == AutonomyVerdict.RequireApproval)
             .Select(rule => (rule.ActionKey, rule.Role, rule.ApprovalTimeout)));
+    }
 
     /// <summary>The same for the application's policy rules.</summary>
-    public (string? Role, TimeSpan Timeout) PolicyApprovalForCommand(string commandName) =>
-        ApprovalForCommand(commandName, _policies.Where(rule => rule.Verdict == AutonomyVerdict.RequireApproval)
-            .Select(rule => (rule.ActionKey, rule.Role, rule.ApprovalTimeout)));
-
-    private (string? Role, TimeSpan Timeout) ApprovalForCommand(string commandName, IEnumerable<(string ActionKey, string? Role, TimeSpan? Timeout)> rules)
+    public (string? Role, TimeSpan Timeout) PolicyApprovalFor(string actionKey)
     {
-        var specific = AdmissionActions.RunCommand(commandName);
-        var matching = rules.Where(rule => rule.ActionKey == specific || rule.ActionKey == AdmissionActions.CommandRun)
-            .OrderBy(rule => rule.ActionKey == specific ? 0 : 1).ToArray();
+        if (AdmissionActions.WholeOf(actionKey) is null)
+        {
+            var role = PolicyApprovalRoleFor(actionKey);
+            return (role, PolicyApprovalTimeoutFor(actionKey, role));
+        }
+
+        return ApprovalForOne(actionKey, _policies.Where(rule => rule.Verdict == AutonomyVerdict.RequireApproval)
+            .Select(rule => (rule.ActionKey, rule.Role, rule.ApprovalTimeout)));
+    }
+
+    private (string? Role, TimeSpan Timeout) ApprovalForOne(string actionKey, IEnumerable<(string ActionKey, string? Role, TimeSpan? Timeout)> rules)
+    {
+        var matching = rules.Where(rule => AdmissionActions.Governs(rule.ActionKey, actionKey))
+            .OrderBy(rule => rule.ActionKey == actionKey ? 0 : 1).ToArray();
         var role = matching.Select(rule => rule.Role).FirstOrDefault(name => !string.IsNullOrWhiteSpace(name));
         var timeout = matching.Where(rule => string.IsNullOrWhiteSpace(rule.Role) || rule.Role == role)
             .Select(rule => rule.Timeout ?? ApprovalTimeout).DefaultIfEmpty(ApprovalTimeout).Min();

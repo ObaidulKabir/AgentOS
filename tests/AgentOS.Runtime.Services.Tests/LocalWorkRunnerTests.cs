@@ -638,9 +638,7 @@ public class LocalWorkRunnerTests
 
         Assert.True(result.Completed, result.Failure);
         Assert.Single(gateway.Requests);
-        Assert.Contains(
-            "autonomy rule 'deny call WebSearch' of agent 'Summarizer' is not enforced yet: the kernel checks capability.invoke for every capability, so a rule for one capability is not installed yet",
-            deployment.Warnings);
+        Assert.Equal(AutonomyDecision.Deny, deployment.Catalog.AutonomyFor(new PrincipalId("Summarizer"), AdmissionActions.InvokeTool("WebSearch")));
     }
 
     [Fact]
@@ -711,7 +709,8 @@ public class LocalWorkRunnerTests
 
     [Theory]
     [InlineData("call", AdmissionActions.ModelCall, VerbEnforcement.Admission)]
-    [InlineData("call WebSearch", AutonomyActions.CapabilityInvoke, VerbEnforcement.NotYet)]
+    [InlineData("call WebSearch", "capability.invoke:WebSearch", VerbEnforcement.Admission)]
+    [InlineData("call WebSearch Email", AutonomyActions.CapabilityInvoke, VerbEnforcement.NotYet)]
     [InlineData("tools with effects read.*", AutonomyActions.CapabilityInvoke, VerbEnforcement.NotYet)]
     [InlineData("tools", AutonomyActions.CapabilityInvoke, VerbEnforcement.Admission)]
     [InlineData("publish", AdmissionActions.PublishArtifact, VerbEnforcement.Admission)]

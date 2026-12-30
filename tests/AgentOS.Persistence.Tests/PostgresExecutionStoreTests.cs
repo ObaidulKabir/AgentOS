@@ -874,6 +874,7 @@ public class PostgresExecutionStoreTests : IAsyncLifetime
             [
                 new Grant(Acme, Operator.Id, AdmissionActions.StartExecution),
                 new Grant(Acme, Operator.Id, AdmissionActions.CapabilityInvoke),
+                new Grant(Acme, Operator.Id, AdmissionActions.RecordStep),
             ]);
         using (var store = new PostgresExecutionStore(ConnectionString))
         {
