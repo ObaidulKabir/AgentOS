@@ -167,7 +167,7 @@ public sealed class InMemoryExecutionStore : IExecutionStore, ITimerStore, IExte
 
                     var created = new ExecutionState(
                         create.ExecutionId, create.Tenant, create.ApplicationName, ExecutionPhase.Running, Revision: 1, Artifacts: [], ModelCalls: [], Steps: [], create.Input,
-                        Package: create.Package);
+                        Package: create.Package, Outcome: create.Outcome);
                     AppendExecution(created, create.Event, sequence: 1);
                     _executions[created.Id] = created;
                     _startKeys[created.Id] = create.Idempotency.Key;
@@ -559,6 +559,25 @@ public sealed class InMemoryExecutionStore : IExecutionStore, ITimerStore, IExte
                     _executions[gatedState.Id] = gatedState;
                     _idempotency[idemKey] = gateCommit.Idempotency;
                     return new CommitOutcome(CommitOutcomeKind.Committed, gateCommit.Idempotency, gatedState);
+
+                case RecordOutcomeVerdictCommit outcomeCommit:
+                    if (!_executions.TryGetValue(outcomeCommit.ExecutionId, out var judgedOutcome)
+                        || judgedOutcome.Tenant != outcomeCommit.Tenant
+                        || judgedOutcome.Revision != outcomeCommit.ExpectedRevision
+                        || judgedOutcome.Phase != ExecutionPhase.Running)
+                    {
+                        return new CommitOutcome(CommitOutcomeKind.Conflict, null, null);
+                    }
+
+                    var outcomeState = judgedOutcome with
+                    {
+                        OutcomeVerdicts = (judgedOutcome.OutcomeVerdicts ?? []).Append(outcomeCommit.Verdict).ToArray(),
+                        Revision = judgedOutcome.Revision + 1,
+                    };
+                    AppendExecution(outcomeState, outcomeCommit.Event, outcomeState.Revision);
+                    _executions[outcomeState.Id] = outcomeState;
+                    _idempotency[idemKey] = outcomeCommit.Idempotency;
+                    return new CommitOutcome(CommitOutcomeKind.Committed, outcomeCommit.Idempotency, outcomeState);
 
                 case RecordQualityVerdictCommit verdictCommit:
                     if (!_executions.TryGetValue(verdictCommit.ExecutionId, out var judged)

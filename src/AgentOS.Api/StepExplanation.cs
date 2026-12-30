@@ -104,6 +104,7 @@ public static partial class StepExplainer
         [EventTypes.SpaceInteractionPosted] = CommandTypes.PostInteraction,
         [EventTypes.QualityVerdictRecorded] = CommandTypes.RecordQualityVerdict,
         [EventTypes.GateDecided] = CommandTypes.RecordGateVerdict,
+        [EventTypes.OutcomeDecided] = CommandTypes.RecordOutcomeVerdict,
         [EventTypes.ArtifactIntegrityFailed] = CommandTypes.RecordArtifactIntegrityFailure,
         [EventTypes.WorkItemSplit] = CommandTypes.ProposeSplit,
         [EventTypes.DelegationProposed] = CommandTypes.Delegate,

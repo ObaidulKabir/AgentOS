@@ -9,11 +9,10 @@ using AgentOS.Runtime.Services;
 
 namespace AgentOS.Persistence.Tests;
 
+[Collection(PostgresCollection.Name)]
 public class PostgresExecutionStoreTests : IAsyncLifetime
 {
-    private static readonly string ConnectionString =
-        Environment.GetEnvironmentVariable("AGENTOS_POSTGRES")
-        ?? "Host=127.0.0.1;Port=55432;Username=postgres;Password=agentos;Database=agentos_spike";
+    private static readonly string ConnectionString = PostgresCollection.ConnectionString;
 
     private static readonly TenantId Acme = new("acme");
     private static readonly TenantId Other = new("other");

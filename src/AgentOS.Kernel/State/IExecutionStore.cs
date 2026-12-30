@@ -122,7 +122,8 @@ public sealed record CreateExecutionCommit(
     PendingEvent Event,
     string ApplicationName,
     string Input,
-    PackageRef? Package = null) : CommitRequest(Tenant, ExecutionId, Idempotency, Event);
+    PackageRef? Package = null,
+    OutcomeDeclaration? Outcome = null) : CommitRequest(Tenant, ExecutionId, Idempotency, Event);
 
 public sealed record BeginModelCallCommit(
     TenantId Tenant,
@@ -299,6 +300,15 @@ public sealed record RecordGateVerdictCommit(
     PendingEvent Event,
     long ExpectedRevision,
     GateVerdict Verdict) : CommitRequest(Tenant, ExecutionId, Idempotency, Event);
+
+/// <summary>Records the outcome contract's verdict on one version of the outcome (ADR-0063).</summary>
+public sealed record RecordOutcomeVerdictCommit(
+    TenantId Tenant,
+    ExecutionId ExecutionId,
+    IdempotencyRecord Idempotency,
+    PendingEvent Event,
+    long ExpectedRevision,
+    OutcomeVerdict Verdict) : CommitRequest(Tenant, ExecutionId, Idempotency, Event);
 
 public sealed record RecordQualityVerdictCommit(
     TenantId Tenant,

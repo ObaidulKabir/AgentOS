@@ -86,6 +86,9 @@ public sealed record GateVerdict(string WorkItemName, int Draft, string Contract
     public bool Passed => Outcome == QualityOutcomes.Passed;
 }
 
+/// <summary>The outcome contract's verdict on one version of the outcome's artifact, with the mandatory criteria that did not pass (ADR-0063).</summary>
+public sealed record OutcomeVerdict(ArtifactReference Artifact, string Contract, string Outcome, IReadOnlyList<string> NotPassed);
+
 /// <summary>
 /// One step of a work item. <see cref="Outcome"/> is null while the step is open.
 /// A replacement instance continues this step instead of starting another (ADR-0014).
@@ -268,8 +271,31 @@ public sealed record ExecutionState(
     PackageRef? Package = null,
     IReadOnlyList<ExternalDelegation>? ExternalDelegations = null,
     IReadOnlyList<Question>? Questions = null,
-    IReadOnlyList<ApprovalRequest>? Approvals = null)
+    IReadOnlyList<ApprovalRequest>? Approvals = null,
+    OutcomeDeclaration? Outcome = null,
+    IReadOnlyList<OutcomeVerdict>? OutcomeVerdicts = null)
 {
+    /// <summary>The current version of the outcome's artifact, or null when no outcome was recorded or nothing is published for it.</summary>
+    public PublishedArtifact? OutcomeArtifact => Outcome is null ? null : LatestArtifact(Outcome.WorkItemName);
+
+    /// <summary>The latest verdict on the current version of the outcome. A verdict on an older version does not count (ADR-0063, point 5).</summary>
+    public OutcomeVerdict? CurrentOutcomeVerdict =>
+        OutcomeArtifact is { } artifact
+            ? OutcomeVerdicts?.LastOrDefault(verdict => verdict.Artifact.Version == artifact.Version && verdict.Artifact.ContentHash == artifact.ContentHash)
+            : null;
+
+    /// <summary>
+    /// How the outcome stands (ADR-0063, point 4). An execution that recorded no outcome contract, such as one started before outcomes
+    /// were recorded, is NotEvaluated.
+    /// </summary>
+    public OutcomeAcceptance Acceptance => CurrentOutcomeVerdict?.Outcome switch
+    {
+        QualityOutcomes.Passed => OutcomeAcceptance.Accepted,
+        QualityOutcomes.Failed => OutcomeAcceptance.Rejected,
+        QualityOutcomes.Inconclusive => OutcomeAcceptance.Inconclusive,
+        _ => OutcomeAcceptance.NotEvaluated,
+    };
+
     /// <summary>The approval request with this id, or null (ADR-0056).</summary>
     public ApprovalRequest? ApprovalNamed(string id) => (Approvals ?? []).FirstOrDefault(approval => approval.Id == id);
 

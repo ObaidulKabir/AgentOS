@@ -41,6 +41,7 @@ public static class CommandTypes
     public const string PostInteraction = "PostInteraction";
     public const string RecordQualityVerdict = "RecordQualityVerdict";
     public const string RecordGateVerdict = "RecordGateVerdict";
+    public const string RecordOutcomeVerdict = "RecordOutcomeVerdict";
     public const string RecordArtifactIntegrityFailure = "RecordArtifactIntegrityFailure";
     public const string ProposeSplit = "ProposeSplit";
     public const string Delegate = "Delegate";
@@ -82,6 +83,7 @@ public static class EventTypes
     public const string SpaceInteractionPosted = "Space.InteractionPosted";
     public const string QualityVerdictRecorded = "Quality.VerdictRecorded";
     public const string GateDecided = "Quality.GateDecided";
+    public const string OutcomeDecided = "Quality.OutcomeDecided";
     public const string ArtifactIntegrityFailed = "Artifact.IntegrityFailed";
     public const string WorkItemSplit = "WorkItem.Split";
     public const string DelegationProposed = "Delegation.Proposed";
@@ -107,8 +109,16 @@ public abstract record CommandPayload;
 /// Opens an execution of a named application. The application body is not interpreted here.
 /// <see cref="Input"/> is stored with the execution, so every later run uses the same one.
 /// <see cref="Package"/> names the checked package the host runs it from, or is null when the host compiled source (ADR-0045).
+/// <see cref="Outcome"/> is the outcome the execution must produce, or null when the host names none (ADR-0063).
 /// </summary>
-public sealed record StartExecutionPayload(string ApplicationName, string Input = "", PackageRef? Package = null) : CommandPayload;
+public sealed record StartExecutionPayload(
+    string ApplicationName, string Input = "", PackageRef? Package = null, OutcomeDeclaration? Outcome = null) : CommandPayload;
+
+/// <summary>
+/// The outcome of an execution's objective (ADR-0063, point 5): its name, the work item whose artifact it is, and the contract that
+/// artifact must pass, or null. It is recorded when the execution starts and never changes, so a later deployment cannot drop the check.
+/// </summary>
+public sealed record OutcomeDeclaration(string Name, string WorkItemName, string? Contract = null);
 
 /// <summary>
 /// The package an execution runs from (ADR-0045): its identity, the SHA-256 of its lock written <c>sha256:</c> and 64
@@ -204,6 +214,30 @@ public sealed record RecordQualityVerdictPayload(
 
 /// <summary>A gate's verdict on one draft (ADR-0044): its contract's outcome, and the mandatory criteria that did not pass.</summary>
 public sealed record RecordGateVerdictPayload(string WorkItemName, int Draft, string Contract, string Outcome, IReadOnlyList<string> NotPassed) : CommandPayload;
+
+/// <summary>
+/// The verdict of the outcome's contract on one version of the outcome's artifact (ADR-0063, point 6): <see cref="Outcome"/> is one of
+/// <see cref="QualityOutcomes"/>, and <see cref="NotPassed"/> names the mandatory criteria that did not pass. The quality engine records it.
+/// A Passed or Failed verdict is final for its version. An Inconclusive one may be followed by another.
+/// </summary>
+public sealed record RecordOutcomeVerdictPayload(
+    ArtifactReference Artifact, string Contract, string Outcome, IReadOnlyList<string> NotPassed) : CommandPayload;
+
+/// <summary>How the outcome of an execution stands (ADR-0063, point 4). It is separate from how the execution ended.</summary>
+public enum OutcomeAcceptance
+{
+    /// <summary>There is no outcome contract, or the current version of the outcome has not been judged.</summary>
+    NotEvaluated,
+
+    /// <summary>Every mandatory criterion passed on the current version.</summary>
+    Accepted,
+
+    /// <summary>A mandatory criterion failed on the current version.</summary>
+    Rejected,
+
+    /// <summary>The current version could not be judged.</summary>
+    Inconclusive,
+}
 
 /// <summary>
 /// Records that a read found a stored version whose content no longer hashes to its reference (ADR-0041). The kernel
@@ -321,7 +355,10 @@ public sealed record BeginStepPayload(
 /// <summary>Closes an open step after its artifact has been published.</summary>
 public sealed record CompleteStepPayload(string WorkItemName) : CommandPayload;
 
-/// <summary>Ends a running execution whose work is done. Admission refuses it while a step or model call is open.</summary>
+/// <summary>
+/// Ends a running execution whose work is done. Admission refuses it while a step or model call is open, while the execution's outcome
+/// has not been published, and until the outcome's contract has passed on its current version (ADR-0063, point 5).
+/// </summary>
 public sealed record CompleteExecutionPayload : CommandPayload;
 
 /// <summary>
