@@ -2,7 +2,7 @@
 
 | Field | Value |
 |---|---|
-| Status | Accepted (2026-12-31), with the answers under "Questions decided". Nothing is built yet |
+| Status | Accepted (2026-12-31), with the answers under "Questions decided". The first of the three build items is built: see "Built so far". No run uses it yet |
 | Date | 2026-12-31 |
 | Affects | AOL §4.6 (work arguments), §5.1 (schemas out), §5.3 (refinements), §5.6 (conformance checks); Runtime §8.4 (reasoning loop), §9.2 (inference gateway); Domain Model §7.4 (artifacts) |
 | Builds on | [ADR-0012](0012-aol-nominal-type-system.md) (nominal types), [ADR-0014](0014-durable-steps-journal-and-reconciliation.md) (journal and resume), [ADR-0032](0032-remediation-feedback-as-untrusted-data.md) (feedback is data), [ADR-0035](0035-expression-language-cel.md) (expressions), [ADR-0044](0044-running-a-contracts-criteria.md) (gates and revisions), [ADR-0048](0048-transport-fallback-chain.md) (fallback) |
@@ -211,6 +211,27 @@ The samples ship without calibrated judges. An application that has its own is a
 | 3 | The provider's structured output, for both gateways | Medium |
 
 After item 2 every criterion is met. Item 3 only saves second tries.
+
+## Built so far
+
+Build item 1, in `AgentOS.Language.Results`: `ResultType` gives the schema, the check and the readable text of a declared type. No run calls it, so nothing changes for an application.
+
+Details that the points above leave open, as built:
+
+| Subject | As built |
+|---|---|
+| What a rule can name | Its own value, as `value` or by the field's name, and the members of the module's enums. No other field |
+| Units in a rule | Units of time are compared with each other, and units of size too, so `wait <= 1 hour` accepts `30 min`. Different currencies are not compared: the rule is then not met. A rule about `Tokens` or `Percentage` needs the unit, as in `size <= 1000 tokens` |
+| The cost of a rule | At most two million steps. A rule that needs more counts as not met |
+| Numbers | Every number of up to 28 digits is held exactly, with at most 28 decimals. One that cannot be held exactly is refused, never rounded. `5.0` is a whole number and is written `5` |
+| `Money` | The currency is three capital letters |
+| `Url` | `http` and `https` only |
+| `Map` | Written with its keys sorted, because their order means nothing |
+| Text | The character with the code zero is refused, because PostgreSQL cannot store it |
+| Messages | Positions count from 0. At most ten undeclared fields are named, each once and without its position: `lines[].note` |
+| A default that does not fit its own type | No result type can be made, and the reason names the field |
+
+For build item 2: `ResultType.TryCreate` already gives a reason for a repeated field name, a `Ref`, a `Map` whose keys are not text, a type that is only another name for itself, and a default that does not fit. `aos check` can report these. It still has to look at the names and units inside a `where` rule.
 
 ## Not included
 

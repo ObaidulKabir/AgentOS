@@ -26,7 +26,13 @@ public static class Evaluator
 {
     private static readonly HashSet<string> MacroNames = ["all", "exists", "exists_one", "filter", "map"];
 
-    public static object? Evaluate(Expr expr, EvalContext context) => expr switch
+    public static object? Evaluate(Expr expr, EvalContext context)
+    {
+        context.CountSteps(1, expr.Span);
+        return Work(expr, context);
+    }
+
+    private static object? Work(Expr expr, EvalContext context) => expr switch
     {
         IntLiteralExpr e => e.Value,
         DecimalLiteralExpr e => e.Value,
@@ -86,6 +92,7 @@ public static class Evaluator
             return EvalIn(left, e.Right, context, e.Span);
 
         var right = Evaluate(e.Right, context);
+        context.CountSteps(Length(left) + Length(right), e.Span);
 
         return e.Operator switch
         {
@@ -114,6 +121,7 @@ public static class Evaluator
         }
 
         var right = Evaluate(rightExpr, context);
+        context.CountSteps(Length(right), span);
         return right switch
         {
             List<object?> list => list.Any(item => ValuesEqual(item, left)),
@@ -252,11 +260,16 @@ public static class Evaluator
             var target = Evaluate(member.Target, context);
             var args = new List<object?> { target };
             args.AddRange(e.Arguments.Select(a => Evaluate(a, context)));
+            context.CountSteps(Functions.Steps(member.Member, args), e.Span);
             return Functions.Invoke(member.Member, args, e.Span);
         }
 
         if (e.Callee is IdentifierExpr id)
-            return Functions.Invoke(id.Name, e.Arguments.Select(a => Evaluate(a, context)).ToList(), e.Span);
+        {
+            var args = e.Arguments.Select(a => Evaluate(a, context)).ToList();
+            context.CountSteps(Functions.Steps(id.Name, args), e.Span);
+            return Functions.Invoke(id.Name, args, e.Span);
+        }
 
         throw new EvaluationException("Only a plain function name or a member call can be invoked", e.Span);
     }
@@ -320,6 +333,14 @@ public static class Evaluator
                 throw new EvaluationException($"Unknown macro '{macro}'", span);
         }
     }
+
+    /// <summary>How many steps it takes to read a value once. A step reads one item, or a piece of text.</summary>
+    internal static long Length(object? v) => v switch
+    {
+        List<object?> list => list.Count,
+        string s => s.Length / 64,
+        _ => 0,
+    };
 
     private static string Stringify(object? v, Syntax.TextSpan span) => v switch
     {

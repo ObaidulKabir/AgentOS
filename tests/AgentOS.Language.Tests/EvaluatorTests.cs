@@ -190,4 +190,22 @@ public class EvaluatorTests
         var result = Eval("[1, 2].all(x, [10, 20].exists(y, y == x * 10))");
         Assert.Equal(true, result);
     }
+
+    [Theory]
+    [InlineData("distinct([1, 1.0, 2, 1.5, 1.50])", 3L)]
+    [InlineData("distinct(['a', 'A', 'a'])", 2L)]
+    [InlineData("distinct([1 USD, 1.0 USD, 1 EUR])", 2L)]
+    [InlineData("distinct([1, '1', true, true, null, null, [1], [1.0]])", 5L)]
+    [InlineData("distinct([])", 0L)]
+    public void Distinct_KeepsTheFirstOfEqualValues(string source, long left) => Assert.Equal(left, Eval($"size({source})"));
+
+    [Fact]
+    public void Steps_LimitAnEvaluation_OnlyWhenTheyAreGiven()
+    {
+        const string Source = "[1, 2, 3].all(a, [1, 2, 3].all(b, a + b > 0))";
+
+        Assert.Equal(true, Eval(Source));
+        Assert.Equal(true, Eval(Source, new EvalContext(new Dictionary<string, object?>(), steps: new EvalSteps(1_000))));
+        Assert.Throws<EvaluationException>(() => Eval(Source, new EvalContext(new Dictionary<string, object?>(), steps: new EvalSteps(20))));
+    }
 }
