@@ -188,7 +188,8 @@ ruleWords       = { ? any token except "where", "allow", "deny", "require" and "
 
 **Rule blocks.** `autonomy` blocks and `policy` declarations hold rules. A rule is a verdict (`allow`, `deny` or `require approval`), then the words of the action it governs, then an optional `where` condition. The parser keeps the action's words as text, and the checker reads them:
 
-- The first word is the action, such as `call`, `publish`, `spend` or `delegate`. `call X` is the separate action of calling capability `X`.
+- The first word is the action, such as `call`, `publish`, `spend` or `delegate`. `call X` is the separate action of calling the tool `X`, and `tools` is every tool. Both rules apply to a call of `X`, and the stricter one holds.
+- `tools with effects …` reads, but an effect filter is not checked. An `allow` with one allows nothing, and a `deny` or `require approval` with one stops the deployment.
 - `ask by role R` lets the agent ask a person holding role `R`. It may end with a deadline, `within 30m`.
 - `run C` lets the agent run the declared command `C`. `read W` and `write W` are for the files of the workspace `W`; they are not enforced yet, because agents have no file tools yet. The name must be declared in the module.
 - `require approval A` may name who approves, `by role R`, and a deadline, `within 2 h`.

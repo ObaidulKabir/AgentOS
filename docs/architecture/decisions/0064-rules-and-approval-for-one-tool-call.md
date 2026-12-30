@@ -2,7 +2,7 @@
 
 | Field | Value |
 |---|---|
-| Status | Accepted (2026-12-30), with the answers under "Questions decided". Nothing here is built. The three build items stay on hold until the owner accepts their risk and lifts the hold |
+| Status | Accepted (2026-12-30), with the answers under "Questions decided". The first of the three build items is built: see "Built so far". The other two stay on hold until the owner accepts their risk and lifts the hold |
 | Date | 2026-12-30 |
 | Affects | AOL §4.2 (`call <Capability>` in autonomy and policy); Runtime §9.3 (Tool Gateway), §10.3; Domain Model §11.4 (approval), §13 (commands and events) |
 | Amends | [ADR-0039](0039-tool-gateway-and-capability-invocation.md): what an admitted call carries, when it is marked as sent, who records its answer, and the key a tool receives. [ADR-0056](0056-approvals-and-questions-to-people.md): what an approver sees of a tool call, and how a waiting step wakes up |
@@ -215,6 +215,17 @@ Rules about other actions, such as `read` and `write`, keep their warnings.
 | AOS-W-SERVER-TOOLS | None of these points. It needs both, so that a server never offers a tool whose rule is not enforced |
 
 After the first item alone, an approved write is still held for review. That is safe.
+
+## Built so far
+
+AOS-W-TOOL-RULES-ENFORCED built its points with these details:
+
+- **The other calls of a turn.** They are sent while one waits (point 4). AC-1 needs it, so it came with the first item.
+- **The mark of a refusal.** The journal row of a call that the runtime refused has the effect `not-sent`. No tool can declare that effect and no call is admitted with it, so a tool's own 403 can never pass for the runtime's.
+- **Rules from a trait.** A compiled module did not show a trait's rule that the agent does not keep. It now lists those about tools, so that a deployment can refuse them. The list is left out when it is empty, so other modules compile to the same text. A package that was built before has no list, and such a rule is not found in it until it is built again.
+- **At least as strict** means that adding the rule to the agent's own would change nothing: the same verdict, the same approver and the same deadline for every tool it is about.
+- **Delegation.** "May not have more than its delegator" (ADR-0051, rule 3) is now compared tool by tool. An agent that may call every tool is wider than one that is denied X.
+- **Commands** use the same code for "one, and all of them". Their rules did not change.
 
 ## How each criterion is met
 
