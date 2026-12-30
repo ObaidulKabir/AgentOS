@@ -16,8 +16,11 @@ public sealed record GateDefinition(
     int InconclusiveRetries,
     OfferingCatalog? Judges = null);
 
-/// <summary>A contract parameter bound to the work item whose artifact it reads, from <c>accept Contract(x.output)</c>.</summary>
-public sealed record GateArgument(string Parameter, string WorkItemName);
+/// <summary>A contract parameter bound to an artifact or to the execution's original input.</summary>
+public sealed record GateArgument(string Parameter, string? WorkItemName)
+{
+    public bool ReadsExecutionInput { get; init; }
+}
 
 /// <summary>
 /// One criterion in the form <c>Evaluator(args) op threshold</c> (ADR-0044 decision 3). <see cref="Evaluation"/> is null when it

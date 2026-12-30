@@ -36,11 +36,9 @@ Two things needed for repair already exist. Each step and model call records the
 
    ```aol
    objective Answer achievement {
-     work gather  = Gather(question) by Researcher
-     work compose = Compose(question, gather.output) by Writer
-       accept Sourced(gather.output)
-     outcome report = compose.output
-       accept AnswersTheQuestion(question)
+     work gather = Gather(question) by Researcher
+     work compose = Compose(question, gather.output) by Writer accept Sourced(gather.output)
+     outcome report = compose.output accept AnswersTheQuestion(question)
    }
    ```
 

@@ -339,7 +339,7 @@ budgetLimit     = Identifier ( "<=" | ">=" ) expression ;
 spaceDecl       = "space" Identifier Identifier "{" { "members" Identifier { "," Identifier } } "}" ;
 objectiveDecl   = "objective" Identifier objectiveKind "{" { workDecl | outcomeDecl } "}" ;
 objectiveKind   = "achievement" | "maintenance" | "optimization" | "reactive" ;
-outcomeDecl     = "outcome" Identifier "=" expression ;
+outcomeDecl     = "outcome" Identifier "=" expression [ "accept" expression ] ;
 workDecl        = "work" Identifier "=" Identifier "(" argumentList ")" "by" Identifier { workClause } ;
 workClause      = "after" Identifier [ "soft" ] | "accept" expression ;
 policyDecl      = "policy" Identifier ruleBlock ;
@@ -362,6 +362,10 @@ command         = "switch" Identifier "to" "profile" Identifier
 - Naming an earlier item's result, as in `gather.output`, makes the item depend on it.
 - `after gather` adds the dependency explicitly. `after gather soft` is accepted and stored as an ordinary `after`.
 - `accept` names the contract that gates the item's output.
+
+**Outcomes.** An objective can declare one `outcome`. Its expression must be a direct `<work>.output` reference to a work item in that objective. An optional `accept Contract(args)` uses the same calling convention as a work gate. The contract's subject type must match the capability's return type. Deployment warns that outcome contracts are not checked yet, and separately warns when one omits the original application input.
+
+Contract arguments may refer to a work item's `.output` in the same objective or to the application's sole input without a default. Work gates already have their own draft as `subject`, so they can only take other work items' outputs as arguments. Those references also add dependencies. A work gate that takes the application input receives the original stored input.
 
 **Reactions.** A reaction's event pattern starts with an event family the runtime knows: `Application`, `Deployment`, `Execution`, `Objective`, `WorkItem`, `WorkAssigned`, `Agent`, `AgentInstance`, `Space`, `Member`, `Interaction`, `Delegation`, `Artifact`, `Memory`, `Context`, `Budget`, `Allocation`, `QualityGate`, `Evaluation`, `Approval`, `Permission`, `CommandRejected`, `Resource`, `Timer`, `Remediation` or `Audit`. `Budget.*` matches every event in the family. In the `where` guard, `event` is the event that occurred.
 
@@ -1409,6 +1413,26 @@ command Test in Repo {
 }
 ```
 
+#### AOL2030
+
+An objective declares more than one outcome.
+
+- **Severity:** error, from the parser.
+- **Message:** `Objective '{name}' can declare only one outcome`
+- **Cause:** A second outcome would replace the first.
+- **Fix:** Keep one outcome in the objective.
+
+```aol error AOL2030
+module ref.errors
+
+application Briefing {
+  objective Produce achievement {
+    outcome first = compose.output
+    outcome second = compose.output
+  }
+}
+```
+
 #### AOL2099
 
 Extra words after a reaction's guard.
@@ -1424,7 +1448,7 @@ This example is the text of a guard, not a module:
 event.scope == execution done
 ```
 
-### Checking what declarations mean: AOL3001 to AOL3046
+### Checking what declarations mean: AOL3001 to AOL3048
 
 #### AOL3001
 
@@ -2531,6 +2555,50 @@ command Test in Repo {
 
 agent Coder {
   autonomy { deny run Tset }
+}
+```
+
+#### AOL3047
+
+An outcome is not a direct reference to the output of a work item in the same objective.
+
+- **Severity:** error, from the checker.
+- **Message:** `Outcome '{name}' must name a work item's output in objective '{objective}', such as compose.output`
+- **Cause:** The outcome cannot be a literal, a computed expression or an output from another objective.
+- **Fix:** Use `<work>.output` for an item declared in this objective.
+
+```aol error AOL3047
+module ref.errors
+
+application Briefing {
+  objective Produce achievement {
+    outcome brief = "No work produced this"
+  }
+}
+```
+
+#### AOL3048
+
+A contract argument does not name a value the runtime can supply.
+
+- **Severity:** error, from the checker.
+- **Message:** `{owner}: a contract argument must name {which} work item's output in this objective or the application's only input without a default`
+- **Cause:** Acceptance contracts cannot take literals, computed expressions, unavailable outputs or defaulted inputs.
+- **Fix:** Pass a direct work output or the application's sole input without a default. For the work gate's own draft, use `subject` in the contract.
+
+```aol error AOL3048
+module ref.errors
+
+capability Compose(question: Text) -> Text { effects none }
+contract Answers(question: Text) for Text { require contains(subject, question) }
+
+application Briefing {
+  input question: Text
+  input backup: Text = "Default goal"
+  objective Produce achievement {
+    work compose = Compose(question) by any
+    outcome brief = compose.output accept Answers(backup)
+  }
 }
 ```
 

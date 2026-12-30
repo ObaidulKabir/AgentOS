@@ -162,8 +162,8 @@ public sealed partial class StandardLoop
     }
 
     /// <summary>
-    /// The texts of the criterion's arguments other than <c>subject</c>, in order, and the versions they come from: the version the
-    /// step read (ADR-0041), or the latest one when the step did not read that work item.
+    /// The texts of the criterion's arguments other than <c>subject</c>, in order. Artifacts use the version the step read
+    /// (ADR-0041), or the latest one when the step did not read that work item. Application input comes from execution state.
     /// </summary>
     private static bool TryInputs(
         WorkStep step,
@@ -178,7 +178,14 @@ public sealed partial class StandardLoop
         missing = null;
         foreach (var name in criterion.Arguments.Where(name => name != "subject"))
         {
-            var item = step.Gate!.Arguments.FirstOrDefault(argument => argument.Parameter == name)?.WorkItemName ?? name;
+            var argument = step.Gate!.Arguments.FirstOrDefault(argument => argument.Parameter == name);
+            if (argument?.ReadsExecutionInput == true)
+            {
+                texts.Add((name, state.Input));
+                continue;
+            }
+
+            var item = argument?.WorkItemName ?? name;
             var read = (step.Inputs ?? []).FirstOrDefault(reference => reference.WorkItemName == item);
             var artifact = read is null
                 ? state.LatestArtifact(item)

@@ -198,7 +198,7 @@ public class DeclarationParserTests
         Assert.NotNull(compose.AcceptContract);
 
         Assert.NotNull(objective.Outcome);
-        Assert.Equal("brief", objective.Outcome!.Value.Name);
+        Assert.Equal("brief", objective.Outcome!.Name);
     }
 
     [Fact]

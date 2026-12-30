@@ -1280,17 +1280,27 @@ public sealed class Parser
         Expect(SyntaxKind.OpenBrace, "to start the objective body");
 
         var workItems = new List<WorkDecl>();
-        (string, Expr)? outcome = null;
+        OutcomeDecl? outcome = null;
         while (!Is(SyntaxKind.CloseBrace) && !Is(SyntaxKind.EndOfFile))
         {
             if (Is(SyntaxKind.WorkKeyword))
                 workItems.Add(ParseWorkDecl());
             else if (Is(SyntaxKind.OutcomeKeyword))
             {
+                var outcomeStart = Current.Span.Start;
+                if (outcome is not null)
+                    _diagnostics.ReportError("AOL2030", $"Objective '{name}' can declare only one outcome", Current.Span);
                 Advance();
                 string outName = Expect(SyntaxKind.Identifier, "as outcome name").Text;
                 Expect(SyntaxKind.Equals, "after outcome name");
-                outcome = (outName, ParseExpression());
+                var value = ParseExpression();
+                Expr? accept = null;
+                if (Is(SyntaxKind.AcceptKeyword))
+                {
+                    Advance();
+                    accept = ParseExpression();
+                }
+                outcome = new OutcomeDecl(outName, value, accept, SpanTo(outcomeStart));
             }
             else
             {

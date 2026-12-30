@@ -702,6 +702,18 @@ application MarketBrief {
 
 `subject` inside a contract is the artifact being judged. The contract's own parameters, such as `findings`, are named in the contract header and passed at `accept`.
 
+### Declaring an outcome contract
+
+An objective's `outcome` names a work item’s `.output` in that objective. You can attach a separate contract whose `for` type matches the capability’s return type:
+
+```aol fragment
+outcome report = compose.output accept AnswersTheQuestion(question)
+```
+
+In either a work or an outcome contract, each argument can name a work output in the objective or the sole application input without a default. Work gates run before publication: reference their draft as `subject` inside the contract, and use another item's `.output` for an argument. An artifact argument makes the gated work wait for that item. If the work gate takes `question`, the judge reads the original input saved at execution start.
+
+An outcome contract is optional. Deployment warns when one omits the application input, because it cannot compare its result with the original goal. It also warns that outcome contracts are not checked yet. A work gate and an outcome contract are separate; passing a work gate does not judge the outcome.
+
 ## The application
 
 An application collects the inputs a run receives, optional outputs and config, one budget, collaboration spaces, objectives, policies, and reactions.

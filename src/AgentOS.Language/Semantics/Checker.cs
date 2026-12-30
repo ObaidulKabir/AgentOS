@@ -294,7 +294,11 @@ public sealed class Checker
                             foreach (var arg in w.Arguments) yield return arg;
                             if (w.AcceptContract is { } acc) yield return acc;
                         }
-                        if (objective.Outcome is { } outcome) yield return outcome.Value;
+                        if (objective.Outcome is { } outcome)
+                        {
+                            yield return outcome.Value;
+                            if (outcome.AcceptContract is { } accept) yield return accept;
+                        }
                     }
                     foreach (var r in app.Reactions) if (r.Where is { } rw) yield return rw;
                     foreach (var p in app.Policies) foreach (var e in AutonomyExpressions(p.Rules)) yield return e;
@@ -395,31 +399,50 @@ public sealed class Checker
     /// AOL §5.6: a contract <c>for T</c> can only gate work whose capability returns <c>T</c>;
     /// the accept expression must be a call to a declared contract with the right argument count.
     /// </summary>
-    private void CheckAccept(WorkDecl work)
+    private void CheckAccept(Expr accept, string owner, WorkDecl? producer, string? input, IReadOnlyDictionary<string, WorkDecl> workByName,
+        bool isWorkGate)
     {
-        if (work.AcceptContract is not CallExpr { Callee: IdentifierExpr callee } call)
+        if (accept is not CallExpr { Callee: IdentifierExpr callee } call)
         {
-            _diagnostics.ReportError("AOL3010", $"Work item '{work.Name}': 'accept' needs a contract call such as accept MyContract(args)", work.Span);
+            _diagnostics.ReportError("AOL3010", $"{owner}: 'accept' needs a contract call such as accept MyContract(args)", accept.Span);
             return;
+        }
+
+        foreach (var argument in call.Arguments)
+        {
+            if (ContractReferences.IsExecutionInput(argument, input)) continue;
+            if (ContractReferences.WorkOutput(argument) is { } work && workByName.ContainsKey(work) && (!isWorkGate || work != producer!.Name))
+                continue;
+            _diagnostics.ReportError("AOL3048",
+                $"{owner}: a contract argument must name {(isWorkGate ? "another" : "a")} work item's output in this objective or the application's only input without a default",
+                argument.Span);
         }
 
         var contract = Binder.FindContract(callee.Name);
         if (contract is null)
         {
-            if (!Binder.IsKnownOrImported(callee.Name))
-                _diagnostics.ReportError("AOL3010", $"Work item '{work.Name}' accepts '{callee.Name}', which is not a contract declared in this module", work.Span);
+            if (!isWorkGate || !Binder.IsKnownOrImported(callee.Name))
+                _diagnostics.ReportError("AOL3010", $"{owner} accepts '{callee.Name}', which is not a contract declared in this module", accept.Span);
             return;
         }
 
         if (call.Arguments.Count != contract.Parameters.Count)
             _diagnostics.ReportError("AOL3012",
-                $"Contract '{contract.Name}' takes {contract.Parameters.Count} argument(s), found {call.Arguments.Count}", work.Span);
+                $"Contract '{contract.Name}' takes {contract.Parameters.Count} argument(s), found {call.Arguments.Count}", accept.Span);
 
-        var capability = Binder.FindCapability(work.CapabilityName);
-        if (capability is not null && capability.ReturnType.Name != contract.SubjectType.Name)
+        var capability = producer is null ? null : Binder.FindCapability(producer.CapabilityName);
+        if (capability is not null && !SameType(capability.ReturnType, contract.SubjectType))
+        {
+            var subjectOwner = char.ToLowerInvariant(owner[0]) + owner[1..];
             _diagnostics.ReportError("AOL3011",
-                $"Contract '{contract.Name}' is for '{contract.SubjectType.Name}', but work item '{work.Name}' produces '{capability.ReturnType.Name}'", work.Span);
+                $"Contract '{contract.Name}' is for '{Formatting.ModulePrinter.PrintTypeRef(contract.SubjectType)}', but {subjectOwner} produces '{Formatting.ModulePrinter.PrintTypeRef(capability.ReturnType)}'",
+                accept.Span);
+        }
     }
+
+    private static bool SameType(TypeRef left, TypeRef right) =>
+        left.Name == right.Name && left.IsOptional == right.IsOptional && left.TypeArguments.Count == right.TypeArguments.Count
+        && left.TypeArguments.Zip(right.TypeArguments, SameType).All(matches => matches);
 
     private void CheckAgent(AgentDecl agent)
     {
@@ -616,8 +639,9 @@ public sealed class Checker
         foreach (var r in app.Requires)
             if (r.Type is not null) Binder.Resolve(r.Type);
 
+        var input = ContractReferences.ExecutionInput(app.Inputs.Where(i => i.DefaultValue is null).Select(i => i.Name));
         foreach (var objective in app.Objectives)
-            CheckObjective(objective);
+            CheckObjective(objective, input);
         foreach (var reaction in app.Reactions)
             CheckReaction(app, reaction);
     }
@@ -684,7 +708,7 @@ public sealed class Checker
         }
     }
 
-    private void CheckObjective(ObjectiveDecl objective)
+    private void CheckObjective(ObjectiveDecl objective, string? input)
     {
         var workByName = objective.WorkItems.ToDictionary(w => w.Name);
 
@@ -699,13 +723,25 @@ public sealed class Checker
                     $"Work item '{work.Name}' is assigned to '{work.Assignee}', which is not a declared agent " +
                     "(it may be a role name, which is not resolved yet)", work.Span);
 
-            if (work.AcceptContract is not null) CheckAccept(work);
+            if (work.AcceptContract is { } accept)
+                CheckAccept(accept, $"Work item '{work.Name}'", work, input, workByName, isWorkGate: true);
 
             foreach (var afterDep in work.AfterDependencies)
                 if (!workByName.ContainsKey(afterDep.Name))
                     _diagnostics.ReportError("AOL3009",
                         $"Work item '{work.Name}' declares 'after {afterDep.Name}', but '{afterDep.Name}' is not a work item in objective '{objective.Name}'",
                         work.Span);
+        }
+
+        if (objective.Outcome is { } outcome)
+        {
+            var producer = ContractReferences.WorkOutput(outcome.Value) is { } name ? workByName.GetValueOrDefault(name) : null;
+            if (producer is null)
+                _diagnostics.ReportError("AOL3047",
+                    $"Outcome '{outcome.Name}' must name a work item's output in objective '{objective.Name}', such as compose.output",
+                    outcome.Value.Span);
+            if (outcome.AcceptContract is { } accept)
+                CheckAccept(accept, $"Outcome '{outcome.Name}'", producer, input, workByName, isWorkGate: false);
         }
 
         CheckDependencyGraphIsAcyclic(objective, workByName);
@@ -726,6 +762,7 @@ public sealed class Checker
                 foreach (var referenced in ExprWalker.CollectIdentifierNames(arg))
                     if (referenced != work.Name && workByName.ContainsKey(referenced))
                         deps.Add(referenced);
+            deps.UnionWith(ContractReferences.WorkGateDependencies(work).Where(workByName.ContainsKey));
             edges[work.Name] = deps.ToList();
         }
 

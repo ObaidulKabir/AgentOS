@@ -836,6 +836,7 @@ objectiveDecl   = "objective" Name objectiveKind "{" { objectiveMember } "}" ;
 objectiveKind   = "achievement" | "maintenance" | "optimization" | "reactive" ;
 objectiveMember = workDecl | outcomeDecl | objectiveDecl | planDecl | triggerDecl
                 | deadlineDecl | budgetSection ;
+outcomeDecl     = "outcome" name "=" name "." "output" [ "accept" call ] ;
 workDecl        = "work" name "=" call "by" assignee { workClause } ;
 workClause      = "after" name [ "soft" ] | "accept" call | "competing" Int "select" "best" "by" call ;
 
