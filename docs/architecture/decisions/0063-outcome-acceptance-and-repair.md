@@ -2,7 +2,7 @@
 
 | Field | Value |
 |---|---|
-| Status | Accepted (2026-12-30), with the answers under "Questions decided". Points 16 to 23 are a direction, not a decision to build. Nothing is built yet |
+| Status | Accepted (2026-12-30), with the answers under "Questions decided". Points 16 to 23 are a direction, not a decision to build. The kernel's part is built; see Built |
 | Date | 2026-12-30 |
 | Affects | AOL §4.5 (`objective`), §4.6 (`accept`) and the grammar; Domain Model §5.1 (objective satisfaction), §5.2 (work item origin `remediation`), §10.3 (gates), §12.1 (execution completion), §13 (commands and events); Runtime §6.1 (planner), §6.3 (quality engine) |
 | Builds on | [ADR-0006](0006-quality-dominance-and-independent-gates.md) (a mandatory gate guards objective satisfaction and completion), [ADR-0024](0024-lineage-based-invalidation.md) (policy decides the response to a replaced input), [ADR-0027](0027-optimize-expected-cost-of-accepted-outcome.md) (lowest expected cost among acceptable options), [ADR-0031](0031-evaluation-order-verdicts-and-calibration.md) (verdicts and calibration), [ADR-0032](0032-remediation-feedback-as-untrusted-data.md) (feedback is untrusted data), [ADR-0041](0041-artifact-references-and-versions.md) (versions and what each step read), [ADR-0044](0044-running-a-contracts-criteria.md) (the quality engine) |
@@ -171,6 +171,17 @@ A scripted verdict says nothing about this. It is measured with `aos calibrate`:
 | Parts of an application work, and together they let a user reach another user's data | No. Someone has to run the application. No evaluator can run code yet (ADR-0044) |
 
 The first three are built first. They cover the goal, the scope and the combination of results.
+
+## Built
+
+- **Kernel (points 5 and 6, and the recorded part of point 4).**
+  - `StartExecution` may name the outcome: its name, its work item and its contract. They are stored with the execution and never change.
+  - `RecordOutcomeVerdict` records a verdict on one published version of the outcome, by its number and hash. It needs the action `quality.verdict`, and it is refused for every issuer that is not the runtime, whatever that issuer is granted (`outcome-verdict-not-runtime`). A `Passed` or `Failed` verdict is final for its version. An `Inconclusive` one may be followed by another.
+  - `CompleteExecution` is refused with `outcome-missing` when a named outcome has published nothing, with or without a contract, and with `outcome-not-accepted` unless the latest verdict on the latest version is `Passed`.
+  - The event that ends an execution names its acceptance, also when the execution fails, is cancelled or passes its deadline. An execution can be accepted and still end as `Failed` or `Cancelled`, for example when it is cancelled after its verdict. `Rejected` never appears with `Completed`.
+  - Migration `0033_outcomes.sql` stores the outcome and its verdicts. An execution started before it has no outcome and shows `NotEvaluated`.
+
+Not built: no run names its outcome to the kernel yet, so every execution still shows `NotEvaluated`. Judging the outcome, the report and the repair are the next slices.
 
 ## Questions decided
 

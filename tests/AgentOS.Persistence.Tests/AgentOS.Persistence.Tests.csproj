@@ -19,6 +19,10 @@
   </ItemGroup>
 
   <ItemGroup>
+    <Compile Include="..\OutcomeGuardScenarios.cs" Link="OutcomeGuardScenarios.cs" />
+  </ItemGroup>
+
+  <ItemGroup>
     <ProjectReference Include="..\..\src\AgentOS.Persistence\AgentOS.Persistence.csproj" />
     <ProjectReference Include="..\..\src\AgentOS.Runtime.Services\AgentOS.Runtime.Services.csproj" />
     <ProjectReference Include="..\..\src\AgentOS.Gateways\AgentOS.Gateways.csproj" />

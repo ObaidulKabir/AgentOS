@@ -513,12 +513,13 @@ public sealed class AdmissionPipeline
                 EventFor(command, EventTypes.ExecutionStarted, StartedEvent(start)),
                 start.ApplicationName,
                 start.Input,
-                start.Package),
+                start.Package,
+                start.Outcome),
             CancelExecutionPayload cancel => new ApplyTransitionCommit(
                 command.Tenant,
                 command.ExecutionId,
                 record,
-                EventFor(command, EventTypes.ExecutionCancelled, JsonSerializer.Serialize(new { reason = cancel.Reason })),
+                EventFor(command, EventTypes.ExecutionCancelled, EndedEvent(visible!, cancel.Reason)),
                 ExecutionPhase.Cancelled,
                 command.ExpectedRevision ?? throw new InvalidOperationException("State stage requires a revision.")),
             BeginModelCallPayload begin => new BeginModelCallCommit(
@@ -616,6 +617,22 @@ public sealed class AdmissionPipeline
                 })),
                 command.ExpectedRevision ?? throw new InvalidOperationException("State stage requires a revision."),
                 new GateVerdict(gate.WorkItemName, gate.Draft, gate.Contract, gate.Outcome, gate.NotPassed)),
+            RecordOutcomeVerdictPayload decided => new RecordOutcomeVerdictCommit(
+                command.Tenant,
+                command.ExecutionId,
+                record,
+                EventFor(command, EventTypes.OutcomeDecided, JsonSerializer.Serialize(new
+                {
+                    outcomeName = visible!.Outcome!.Name,
+                    workItemName = decided.Artifact.WorkItemName,
+                    version = decided.Artifact.Version,
+                    contentHash = decided.Artifact.ContentHash,
+                    contract = decided.Contract,
+                    outcome = decided.Outcome,
+                    notPassed = decided.NotPassed,
+                })),
+                command.ExpectedRevision ?? throw new InvalidOperationException("State stage requires a revision."),
+                new OutcomeVerdict(decided.Artifact, decided.Contract, decided.Outcome, decided.NotPassed)),
             DelegatePayload delegation => new DelegateCommit(
                 command.Tenant,
                 command.ExecutionId,
@@ -820,7 +837,7 @@ public sealed class AdmissionPipeline
                 command.Tenant,
                 command.ExecutionId,
                 record,
-                EventFor(command, EventTypes.ExecutionCompleted, "{}"),
+                EventFor(command, EventTypes.ExecutionCompleted, EndedEvent(visible!, reason: null)),
                 ExecutionPhase.Completed,
                 command.ExpectedRevision ?? throw new InvalidOperationException("State stage requires a revision.")),
             AllocatePayload allocate => new AllocationCommit(
@@ -861,7 +878,7 @@ public sealed class AdmissionPipeline
                 command.Tenant,
                 command.ExecutionId,
                 record,
-                EventFor(command, EventTypes.ExecutionFailed, JsonSerializer.Serialize(new { reason = fail.Reason })),
+                EventFor(command, EventTypes.ExecutionFailed, EndedEvent(visible!, fail.Reason)),
                 ExecutionPhase.Failed,
                 command.ExpectedRevision ?? throw new InvalidOperationException("State stage requires a revision.")),
             _ => throw new InvalidOperationException("Envelope stage should have rejected this payload."),
@@ -897,7 +914,7 @@ public sealed class AdmissionPipeline
             timer.Name,
             TimerStatus.Fired,
             timer.Purpose == TimerPurposes.Deadline
-                ? new ExecutionEnding(ExecutionPhase.Failed, EventFor(command, EventTypes.ExecutionFailed, JsonSerializer.Serialize(new { reason = DeadlineReason(timer) })))
+                ? new ExecutionEnding(ExecutionPhase.Failed, EventFor(command, EventTypes.ExecutionFailed, EndedEvent(state, DeadlineReason(timer))))
                 : null,
             question is null ? null : new CapabilityCallJournal(question.WorkItemName, BuiltInTools.AskPerson, "none", question.CallKey, 408, "no answer"),
             expiry);
@@ -1052,7 +1069,11 @@ public sealed class AdmissionPipeline
                     return false;
                 }
 
-                return CheckText(start.ApplicationName, "application-name", "Application name", MaxNameLength, out problem);
+                return CheckText(start.ApplicationName, "application-name", "Application name", MaxNameLength, out problem)
+                    && (start.Outcome is not { } outcome
+                        || (CheckText(outcome.Name, "outcome-name", "Outcome name", MaxNameLength, out problem)
+                            && CheckText(outcome.WorkItemName, "outcome-work-item", "The outcome's work item name", MaxNameLength, out problem)
+                            && (outcome.Contract is null || CheckText(outcome.Contract, "outcome-contract", "The outcome's contract", MaxNameLength, out problem))));
             case CommandTypes.CancelExecution when command.Payload is CancelExecutionPayload cancel:
                 return CheckText(cancel.Reason, "reason", "Cancel reason", MaxReasonLength, out problem);
             case CommandTypes.BeginModelCall when command.Payload is BeginModelCallPayload begin:
@@ -1270,6 +1291,27 @@ public sealed class AdmissionPipeline
 
                 return CheckText(gate.WorkItemName, "work-item-name", "Work item name", MaxNameLength, out problem)
                     && CheckText(gate.Contract, "contract", "Contract", MaxNameLength, out problem);
+            case CommandTypes.RecordOutcomeVerdict when command.Payload is RecordOutcomeVerdictPayload decided:
+                if (decided.Artifact is null || decided.Artifact.Version < 1 || string.IsNullOrWhiteSpace(decided.Artifact.ContentHash))
+                {
+                    problem = new CheckProblem("artifact-reference", "A verdict on an outcome names an artifact version, counted from 1, and its hash.");
+                    return false;
+                }
+
+                if (!QualityOutcomes.IsKnown(decided.Outcome))
+                {
+                    problem = new CheckProblem("outcome", "An outcome is Passed, Failed or Inconclusive.");
+                    return false;
+                }
+
+                if (decided.NotPassed is null || (decided.Outcome == QualityOutcomes.Passed && decided.NotPassed.Count > 0))
+                {
+                    problem = new CheckProblem("not-passed", "A verdict lists the mandatory criteria that did not pass, and a Passed verdict has none.");
+                    return false;
+                }
+
+                return CheckText(decided.Artifact.WorkItemName, "work-item-name", "Work item name", MaxNameLength, out problem)
+                    && CheckText(decided.Contract, "contract", "Contract", MaxNameLength, out problem);
             case CommandTypes.DefineSpace when command.Payload is DefineSpacePayload define:
                 if (define.Pattern != "directed")
                 {
@@ -1404,6 +1446,7 @@ public sealed class AdmissionPipeline
             case CommandTypes.SwitchAgentProfile:
             case CommandTypes.RecordQualityVerdict:
             case CommandTypes.RecordGateVerdict:
+            case CommandTypes.RecordOutcomeVerdict:
             case CommandTypes.DefineSpace:
             case CommandTypes.PostInteraction:
             case CommandTypes.InvokeCapability:
@@ -2261,6 +2304,14 @@ public sealed class AdmissionPipeline
             case CompleteExecutionPayload when visible.ModelCalls.Any(c => c.Content is null && !IsAbandonedFallbackTurn(visible, c)):
                 problem = new CheckProblem("model-call-open", "An execution completes only after every model call has a response.");
                 return false;
+            case CompleteExecutionPayload when visible is { Outcome: { } expected, OutcomeArtifact: null }:
+                problem = new CheckProblem("outcome-missing", $"The outcome '{expected.Name}' is the artifact of work item '{expected.WorkItemName}', which has published none.");
+                return false;
+            case CompleteExecutionPayload when visible is { Outcome: { Contract: { } required } judged, Acceptance: not OutcomeAcceptance.Accepted }:
+                problem = new CheckProblem(
+                    "outcome-not-accepted",
+                    $"The outcome '{judged.Name}' has not passed its contract '{required}' in version {visible.OutcomeArtifact!.Version}: it is {visible.Acceptance} (ADR-0063).");
+                return false;
             case FailExecutionPayload when visible is null:
                 problem = new CheckProblem("execution-missing", "Execution does not exist.");
                 return false;
@@ -2358,6 +2409,58 @@ public sealed class AdmissionPipeline
         if (visible.GateVerdictOf(verdict.WorkItemName, verdict.Draft) is not null)
         {
             problem = new CheckProblem("verdict-exists", "This draft already has a gate verdict.");
+            return false;
+        }
+
+        return true;
+    }
+
+    /// <summary>
+    /// State rules for a verdict on the outcome (ADR-0063, points 5 and 6). It is about the contract recorded when the execution
+    /// started and a published version of the outcome's artifact. Only the runtime records it, so no grant lets an agent or a person
+    /// accept an outcome. A Passed or Failed verdict is final for its version, so an outcome is not judged again until it passes.
+    /// </summary>
+    private static bool TryCheckOutcomeVerdict(CommandEnvelope command, ExecutionState? visible, RecordOutcomeVerdictPayload verdict, out CheckProblem problem)
+    {
+        if (command.Issuer!.Origin != CommandOrigin.System)
+        {
+            problem = new CheckProblem("outcome-verdict-not-runtime", "Only the runtime's quality engine records a verdict on an outcome.");
+            return false;
+        }
+
+        if (!TryCheckRunning(command, visible, out problem))
+        {
+            return false;
+        }
+
+        if (visible!.Outcome is not { Contract: { } contract } outcome)
+        {
+            problem = new CheckProblem("outcome-contract-missing", "This execution started without an outcome contract.");
+            return false;
+        }
+
+        if (verdict.Contract != contract || verdict.Artifact.WorkItemName != outcome.WorkItemName)
+        {
+            problem = new CheckProblem("outcome-mismatch", $"The outcome is the artifact of work item '{outcome.WorkItemName}', judged by contract '{contract}'.");
+            return false;
+        }
+
+        var stored = visible.Artifacts.FirstOrDefault(artifact => artifact.WorkItemName == outcome.WorkItemName && artifact.Version == verdict.Artifact.Version);
+        if (stored is null)
+        {
+            problem = new CheckProblem("artifact-missing", "The named version is not published.");
+            return false;
+        }
+
+        if (stored.ContentHash != verdict.Artifact.ContentHash)
+        {
+            problem = new CheckProblem("reference-mismatch", "The hash is not the hash the version carries.");
+            return false;
+        }
+
+        if ((visible.OutcomeVerdicts ?? []).Any(earlier => earlier.Artifact.Version == stored.Version && earlier.Outcome != QualityOutcomes.Inconclusive))
+        {
+            problem = new CheckProblem("verdict-exists", "This version of the outcome already has a verdict.");
             return false;
         }
 
@@ -2604,6 +2707,11 @@ public sealed class AdmissionPipeline
         if (command.Payload is RecordGateVerdictPayload gateVerdict)
         {
             return TryCheckGateVerdict(command, visible, gateVerdict, out problem);
+        }
+
+        if (command.Payload is RecordOutcomeVerdictPayload outcomeVerdict)
+        {
+            return TryCheckOutcomeVerdict(command, visible, outcomeVerdict, out problem);
         }
 
         if (command.Payload is DefineSpacePayload or PostInteractionPayload)
@@ -2860,16 +2968,53 @@ public sealed class AdmissionPipeline
                 ExternalDelegationStatus.Requested));
     }
 
-    /// <summary>The started event: the application, its input and, when the host runs a checked package, that package (ADR-0045).</summary>
-    private static string StartedEvent(StartExecutionPayload start) =>
-        start.Package is { } package
-            ? JsonSerializer.Serialize(new
+    /// <summary>
+    /// The started event: the application, its input and, when there are any, the checked package the host runs (ADR-0045) and the
+    /// outcome the execution must produce (ADR-0063).
+    /// </summary>
+    private static string StartedEvent(StartExecutionPayload start)
+    {
+        var started = new Dictionary<string, object?> { ["applicationName"] = start.ApplicationName, ["input"] = start.Input };
+        if (start.Package is { } package)
+        {
+            started["package"] = new { identity = package.Identity, version = package.Version };
+        }
+
+        if (start.Outcome is { } outcome)
+        {
+            started["outcome"] = new { name = outcome.Name, workItemName = outcome.WorkItemName, contract = outcome.Contract };
+        }
+
+        return JsonSerializer.Serialize(started);
+    }
+
+    /// <summary>
+    /// The event that ends an execution: why, when it did not complete, and how its outcome stands (ADR-0063, point 4). The artifact is
+    /// the version that is the outcome, or null when nothing was published for it.
+    /// </summary>
+    private static string EndedEvent(ExecutionState state, string? reason)
+    {
+        var ended = new Dictionary<string, object?>();
+        if (reason is not null)
+        {
+            ended["reason"] = reason;
+        }
+
+        ended["acceptance"] = state.Acceptance.ToString();
+        if (state.Outcome is { } outcome)
+        {
+            ended["outcome"] = new
             {
-                applicationName = start.ApplicationName,
-                input = start.Input,
-                package = new { identity = package.Identity, version = package.Version },
-            })
-            : JsonSerializer.Serialize(new { applicationName = start.ApplicationName, input = start.Input });
+                name = outcome.Name,
+                workItemName = outcome.WorkItemName,
+                contract = outcome.Contract,
+                artifact = state.OutcomeArtifact is { } artifact ? new { version = artifact.Version, contentHash = artifact.ContentHash } : null,
+                notPassed = state.CurrentOutcomeVerdict?.NotPassed ?? [],
+            };
+        }
+
+        return JsonSerializer.Serialize(ended);
+    }
 
     /// <summary>
     /// The step's start. It says when the step reads the application's input beside its pinned versions, so a resumed run knows
@@ -3074,6 +3219,7 @@ public sealed class AdmissionPipeline
         CommandTypes.PostInteraction => AdmissionActions.Message,
         CommandTypes.RecordQualityVerdict => AdmissionActions.QualityVerdict,
         CommandTypes.RecordGateVerdict => AdmissionActions.QualityVerdict,
+        CommandTypes.RecordOutcomeVerdict => AdmissionActions.QualityVerdict,
         CommandTypes.RecordArtifactIntegrityFailure => AdmissionActions.FailExecution,
         CommandTypes.ProposeSplit => AdmissionActions.WorkSplit,
         CommandTypes.Delegate => AdmissionActions.Delegate,
