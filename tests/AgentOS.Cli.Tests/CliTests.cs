@@ -524,6 +524,7 @@ public class CliTests
         Assert.Contains("work gather by Researcher", stdout);
         Assert.Contains("work compose by Writer", stdout);
         Assert.Equal(2, stdout.Split("cited findings").Length - 1);
+        Assert.EndsWith(string.Join(Environment.NewLine, "acceptance NotEvaluated", "outcome brief is compose version 1", ""), stdout, StringComparison.Ordinal);
         Assert.Contains("event 1 Execution.Started", stdout);
         // With no model price every reservation counts as spend, so the 80% warning is reached after the gate's judge.
         Assert.Contains("Budget.ThresholdReached", stdout);

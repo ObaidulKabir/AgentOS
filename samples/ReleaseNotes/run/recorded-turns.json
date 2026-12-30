@@ -1,0 +1,10 @@
+{
+  "workItems": {
+    "select": [
+      { "content": "[c1] CSV exports keep the column order that is chosen in the table.\n[c2] Signing in no longer fails when the e-mail address contains capital letters.\n[c4] The report page loads in half the time for large teams." }
+    ],
+    "write": [
+      { "content": "# What is new\nYour CSV exports now keep the column order you chose [c1].\nYou can sign in with capital letters in your e-mail address [c2].\nThe report page opens in half the time for large teams [c4]." }
+    ]
+  }
+}

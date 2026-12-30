@@ -34,6 +34,7 @@ public class TranslatorTests
         // run/translate.ps1 finds the translation between these lines.
         Assert.Contains(
             string.Join(Environment.NewLine, "work translate by Translator", "offering translator", Bangla, "event 1 Execution.Started"), stdout);
+        Assert.EndsWith(string.Join(Environment.NewLine, "acceptance NotEvaluated", "outcome translation is translate version 1", ""), stdout, StringComparison.Ordinal);
         var state = (await store.FindExecutionAsync(new ExecutionId("bangla")))!;
         Assert.True(state.GateVerdictOf("translate", 1)!.Passed);
         Assert.All(state.VerdictsOf("translate", 1), verdict => Assert.True(verdict.Passed, verdict.Criterion));

@@ -1,0 +1,96 @@
+/// Two agents turn a list of changes into release notes. An editor selects the changes that customers will notice, and a
+/// writer writes the notes from that selection. The writer's own contract compares the notes with the selection. The outcome's
+/// contract compares them with the original list, so a change that the editor invented is found although every step passed.
+/// Both contracts use built-in checks only, so the sample runs without a model judge and without a calibration record.
+module demo.release.notes
+
+type Change {
+  id: Text where size(id) >= 1
+  statement: Text where size(statement) >= 1
+}
+
+artifact SelectedChanges {
+  changes: List<Change> where size(changes) in 1..20
+}
+
+artifact Notes {
+  body: Text
+}
+
+capability SelectChanges(changes: Text) -> SelectedChanges {
+  effects none
+}
+
+capability WriteNotes(selection: SelectedChanges) -> Notes {
+  effects none
+}
+
+agent Editor {
+  role """
+    You are given a list of changes to a product. Each one has an id, such as [c1].
+    Select the changes that customers will notice, one on each line, and copy each id exactly.
+    Never add a change that is not in the list.
+    """
+  provides SelectChanges
+
+  autonomy {
+    allow call
+    allow publish
+  }
+}
+
+agent Writer {
+  role """
+    You write short release notes for customers from the selected changes only.
+    Write one plain sentence for each change and end it with the id of that change, such as [c1].
+    """
+  provides WriteNotes
+
+  autonomy {
+    allow call
+    allow publish
+  }
+}
+
+evaluator CitesSelection(subject: Notes, selection: SelectedChanges) -> Score
+  implemented by dotnet "Demo.Release.CitationEvaluator"
+  effects none
+
+evaluator CitesOriginal(subject: Notes, changes: Text) -> Score
+  implemented by dotnet "Demo.Release.CitationEvaluator"
+  effects none
+
+evaluator Brevity(subject: Notes) -> Score
+  implemented by dotnet "Demo.Release.BrevityEvaluator"
+  effects none
+
+/// The writer's own contract: every sentence cites a change from the selection.
+contract FollowsTheSelection(selection: SelectedChanges) for Notes {
+  require CitesSelection(subject, selection) >= 1.0
+
+  remediate {
+    revise max 1
+    fail
+  }
+}
+
+/// The outcome's contract: every sentence cites a change from the original list, and the notes are short.
+contract MatchesTheChanges(changes: Text) for Notes {
+  require CitesOriginal(subject, changes) >= 1.0
+  require Brevity(subject) >= 1.0
+}
+
+application ReleaseNotes {
+  input changes: Text
+
+  budget {
+    modelCalls <= 4
+  }
+
+  objective PublishNotes achievement {
+    work select = SelectChanges(changes) by Editor
+    work write = WriteNotes(select.output) by Writer
+      accept FollowsTheSelection(select.output)
+    outcome notes = write.output accept MatchesTheChanges(changes)
+  }
+}

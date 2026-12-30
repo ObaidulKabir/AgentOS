@@ -2,7 +2,7 @@
 
 | Field | Value |
 |---|---|
-| Status | Accepted (2026-12-30), with the answers under "Questions decided". Points 16 to 23 are a direction, not a decision to build. Points 1 to 7, 9 and 14 are built; see Built |
+| Status | Accepted (2026-12-30), with the answers under "Questions decided". Points 16 to 23 are a direction, not a decision to build. Points 1 to 9 and 14 are built; see Built |
 | Date | 2026-12-30 |
 | Affects | AOL §4.5 (`objective`), §4.6 (`accept`) and the grammar; Domain Model §5.1 (objective satisfaction), §5.2 (work item origin `remediation`), §10.3 (gates), §12.1 (execution completion), §13 (commands and events); Runtime §6.1 (planner), §6.3 (quality engine) |
 | Builds on | [ADR-0006](0006-quality-dominance-and-independent-gates.md) (a mandatory gate guards objective satisfaction and completion), [ADR-0024](0024-lineage-based-invalidation.md) (policy decides the response to a replaced input), [ADR-0027](0027-optimize-expected-cost-of-accepted-outcome.md) (lowest expected cost among acceptable options), [ADR-0031](0031-evaluation-order-verdicts-and-calibration.md) (verdicts and calibration), [ADR-0032](0032-remediation-feedback-as-untrusted-data.md) (feedback is untrusted data), [ADR-0041](0041-artifact-references-and-versions.md) (versions and what each step read), [ADR-0044](0044-running-a-contracts-criteria.md) (the quality engine) |
@@ -189,7 +189,14 @@ The first three are built first. They cover the goal, the scope and the combinat
   - Each judge call takes an equal share of a money limit, like the calls of a work gate.
 - **Packages built before outcomes were checked (points 1 and 2).** The compiler refuses an outcome that is not a work item's output, and a contract argument the runtime cannot supply. A package that already contains one of these, and has no outcome contract, still deploys. Deployment reports it. Such an outcome is not recorded, and a criterion that reads such an argument is `Inconclusive`.
 
-Not built: the report of point 8 in the API and the CLI, and the repair of points 10 to 15. Until then a rejected outcome ends the execution.
+- **Reading it (points 4, 8 and 9).**
+  - The API's answer about an execution gained `acceptance`, null while it runs, and `outcome`. Both are added fields, so an older client still reads the answer.
+  - `GET /v1/executions/{id}/outcome` returns the report, also for an execution that has no outcome contract. The .NET client and `aos run --local` show the same, built by the same code from what the execution recorded.
+  - A rejected outcome has the cause `Unknown`. The report names no work item to blame and proposes no repair.
+  - The report shows a judge's rationale, which the explanation of a step withholds. A caller needs the same grant as for the events, which already hold it. The report names the judge's offering, so a reader can tell a model's words from the runtime's.
+  - The versions that fed the outcome are those its steps pinned when they began, followed back through the work. A message read in a space, or a tool's answer, is not a version and is not listed.
+
+Not built: the repair of points 10 to 15. Until then a rejected outcome ends the execution.
 
 ## Questions decided
 

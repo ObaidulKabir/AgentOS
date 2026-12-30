@@ -1,4 +1,5 @@
 using System.Net;
+using System.Text.Json;
 using AgentOS.Abstractions;
 using AgentOS.Api;
 
@@ -122,6 +123,84 @@ public class AgentOsClientTests
         Assert.Equal("Execution.Failed", outcome.EndEvent!.Type);
     }
 
+    // ADR-0063, points 4, 8 and 9. The recording always answers "a short summary", which is 15 characters.
+
+    [Theory]
+    [InlineData(20, "Completed", "Accepted", "Passed", null)]
+    [InlineData(10, "Failed", "Rejected", "Failed", "Unknown")]
+    public async Task AnEndedExecutionSaysHowItsOutcomeStands(int limit, string phase, string acceptance, string result, string? cause)
+    {
+        await using var host = await TestHost.Start(JudgedApp, $$"""{ "evaluators": { "Short": { "builtin": "max-length", "chars": {{limit}} } } }""");
+        var client = host.Client();
+
+        var started = await client.StartAsync(new StartRequest("SummarizeOnce", "x"), _soon);
+        var outcome = await client.AwaitAsync(started.Execution.Id, cancellationToken: _soon);
+        var report = await client.GetOutcomeAsync(started.Execution.Id, _soon);
+
+        Assert.Equal((phase, acceptance), (outcome.Execution.Phase, outcome.Execution.Acceptance));
+        Assert.Equal(acceptance, outcome.EndEvent!.Payload.GetProperty("acceptance").GetString());
+        var artifact = (await host.Store.FindExecutionAsync(new ExecutionId(started.Execution.Id)))!.LatestArtifact("summarize")!;
+        Assert.Equal(new DeclaredOutcome("summary", "summarize", "FitsThePage", new OutcomeArtifact("summarize", 1, artifact.ContentHash)), outcome.Execution.Outcome);
+
+        Assert.Equal((outcome.Execution.Id, outcome.Execution.Revision, phase, acceptance), (report.ExecutionId, report.Revision, report.Phase, report.Acceptance));
+        Assert.Equal(outcome.Execution.Outcome, report.Outcome);
+        var criterion = Assert.Single(report.Criteria);
+        Assert.Equal(("Short", result, true, ">=", 1m, null), (criterion.Criterion, criterion.Outcome, criterion.Mandatory, criterion.Operator, criterion.Threshold, criterion.Judge));
+        Assert.NotEmpty(criterion.Evidence);
+        Assert.Equal(result == "Failed" ? ["Short"] : [], report.NotPassed);
+        Assert.Empty(report.FedBy);
+        Assert.Equal(cause, report.Cause);
+    }
+
+    [Fact]
+    public async Task AnOlderClientReadsTheNewAnswerAndThisClientReadsAnOlderOne()
+    {
+        await using var host = await TestHost.Start(JudgedApp, """{ "evaluators": { "Short": { "builtin": "max-length", "chars": 20 } } }""");
+        string body = "";
+        var started = await host.Client().StartAsync(new StartRequest("SummarizeOnce", "x"), _soon);
+        await host.Client().AwaitAsync(started.Execution.Id, cancellationToken: _soon);
+        using (var recorder = new RecordingHandler(text => body = text))
+        {
+            await host.Client(handler: recorder).GetExecutionAsync(started.Execution.Id, _soon);
+        }
+
+        Assert.Contains("\"acceptance\":\"Accepted\"", body, StringComparison.Ordinal);
+        var web = new JsonSerializerOptions(JsonSerializerDefaults.Web);
+        var known = JsonSerializer.Deserialize<OlderExecution>(body, web)!;
+        Assert.Equal((started.Execution.Id, "acme", "SummarizeOnce", "Completed", "x"), (known.Id, known.Tenant, known.ApplicationName, known.Phase, known.Input));
+
+        var older = JsonSerializer.Serialize(new OlderExecution("exec-1", "acme", "SummarizeOnce", "Completed", 7, "x"), web);
+        using var http = Stubbed(_ => new HttpResponseMessage(HttpStatusCode.OK) { Content = new StringContent(older, System.Text.Encoding.UTF8, "application/json") });
+        var read = await new AgentOsClient(http, null).GetExecutionAsync("exec-1", _soon);
+        Assert.Equal(new Execution("exec-1", "acme", "SummarizeOnce", "Completed", 7, "x"), read);
+        Assert.Equal((null, null), (read.Acceptance, read.Outcome));
+    }
+
+    /// <summary>The answer about an execution as clients knew it before outcomes were judged.</summary>
+    private sealed record OlderExecution(string Id, string Tenant, string ApplicationName, string Phase, long Revision, string Input);
+
+    private sealed class RecordingHandler(Action<string> read) : DelegatingHandler(new HttpClientHandler())
+    {
+        protected override async Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, CancellationToken cancellationToken)
+        {
+            var response = await base.SendAsync(request, cancellationToken);
+            await response.Content.LoadIntoBufferAsync(cancellationToken);
+            read(await response.Content.ReadAsStringAsync(cancellationToken));
+            return response;
+        }
+    }
+
+    private static string JudgedApp => TestHost.SummarizeApp
+        .Replace("application ", """
+            evaluator Short(subject: Text) -> Score
+              implemented by dotnet "Demo.Short"
+              effects none
+
+            contract FitsThePage() for Text { require Short(subject) >= 1.0 }
+
+            """ + "\napplication ", StringComparison.Ordinal)
+        .Replace("by Summarizer", "by Summarizer\n    outcome summary = summarize.output accept FitsThePage()", StringComparison.Ordinal);
+
     [Fact]
     public async Task AwaitingFromTheEndEventReturnsAtOnce()
     {
@@ -244,6 +323,8 @@ public class AgentOsClientTests
 
         var forbidden = await Assert.ThrowsAsync<ForbiddenException>(() => starter.AwaitAsync("exec-1", cancellationToken: _soon));
         var missing = await Assert.ThrowsAsync<NotFoundException>(() => host.Client().AwaitAsync("exec-9", cancellationToken: _soon));
+        Assert.Equal("Permission", (await Assert.ThrowsAsync<ForbiddenException>(() => starter.GetOutcomeAsync("exec-1", _soon))).DecidingStage);
+        Assert.Equal("Lookup", (await Assert.ThrowsAsync<NotFoundException>(() => host.Client().GetOutcomeAsync("exec-9", _soon))).DecidingStage);
 
         Assert.Equal("Permission", forbidden.DecidingStage);
         Assert.Equal("Lookup", missing.DecidingStage);

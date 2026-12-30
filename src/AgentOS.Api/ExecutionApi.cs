@@ -150,6 +150,8 @@ public static partial class ExecutionApi
         app.MapGet("/v1/executions/{id}/explanation", (string id, string? workItem, HttpRequest request, CancellationToken cancellation) =>
             ExplainStepAsync(id, workItem, request, access, pipeline, store, cancellation));
         var roleCheck = holdsRole ?? (access.Registry is { } registry ? registry.HoldsRole : (_, _, _, _) => false);
+        app.MapGet("/v1/executions/{id}/outcome", (string id, HttpRequest request, CancellationToken cancellation) =>
+            ReadOutcomeAsync(id, request, access, pipeline, store, cancellation));
         app.MapGet("/v1/executions/{id}/questions", (string id, string? state, HttpRequest request, CancellationToken cancellation) =>
             ListQuestionsAsync(id, state, request, access, pipeline, store, roleCheck, cancellation));
         app.MapPost("/v1/executions/{id}/questions/{questionId}/answer", (string id, string questionId, HttpRequest request, CancellationToken cancellation) =>
@@ -273,6 +275,24 @@ public static partial class ExecutionApi
 
         var (state, refusal) = await ReadableAsync(id, caller, pipeline, store, cancellation).ConfigureAwait(false);
         return refusal ?? Results.Json(ToExecution(state!), Json);
+    }
+
+    /// <summary>
+    /// How the execution's outcome stands and what that rests on (ADR-0063, points 4, 8 and 9). It shows a judge's rationale, which the
+    /// explanation of a step withholds, and needs the same grant as the events that hold it. An execution without an outcome has a
+    /// report too, so every ended execution answers the same question.
+    /// </summary>
+    private static async Task<IResult> ReadOutcomeAsync(
+        string id, HttpRequest request, ApiAccess access, AdmissionPipeline pipeline, IExecutionStore store, CancellationToken cancellation)
+    {
+        var check = await access.CheckAsync(request.HttpContext, cancellation).ConfigureAwait(false);
+        if (check.Caller is not { } caller)
+        {
+            return Refuse(request.HttpContext, check);
+        }
+
+        var (state, refusal) = await ReadableAsync(id, caller, pipeline, store, cancellation).ConfigureAwait(false);
+        return refusal ?? Results.Json(OutcomeReport.Of(state!), Json);
     }
 
     private static async Task<IResult> ReadEventsAsync(
@@ -684,7 +704,9 @@ public static partial class ExecutionApi
         state.Phase.ToString(),
         state.Revision,
         state.Input,
-        state.Package is { } package ? new PackageResponse(package.Identity, package.Version) : null);
+        state.Package is { } package ? new PackageResponse(package.Identity, package.Version) : null,
+        OutcomeReport.AcceptanceOf(state),
+        OutcomeReport.OutcomeOf(state));
 
     private static string Describe(PackageRef? package) =>
         package is null ? "compiled source, not a package" : $"package {package.Identity} (version {package.Version})";
@@ -750,7 +772,11 @@ public sealed record AdmissionResponse(
     IReadOnlyList<StageResponse> Trace);
 
 /// <param name="Package">The checked package the execution runs from, or null when its host compiled source (ADR-0045).</param>
-public sealed record ExecutionResponse(string Id, string Tenant, string ApplicationName, string Phase, long Revision, string Input, PackageResponse? Package = null);
+/// <param name="Acceptance">How the outcome of an ended execution stands (ADR-0063, point 4), or null while it runs.</param>
+/// <param name="Outcome">The outcome and the version that is it, or null when the execution recorded none.</param>
+public sealed record ExecutionResponse(
+    string Id, string Tenant, string ApplicationName, string Phase, long Revision, string Input, PackageResponse? Package = null,
+    string? Acceptance = null, DeclaredOutcome? Outcome = null);
 
 /// <summary>A package's identity, the SHA-256 of its lock, and its version (ADR-0045).</summary>
 public sealed record PackageResponse(string Identity, string Version);

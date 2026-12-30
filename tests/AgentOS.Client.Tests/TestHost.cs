@@ -63,7 +63,7 @@ internal sealed class TestHost : IAsyncDisposable
     public Uri Url { get; }
 
     /// <summary>With <paramref name="source"/>, the host runs that application; without, it only records starts.</summary>
-    public static async Task<TestHost> Start(string? source = null)
+    public static async Task<TestHost> Start(string? source = null, string? quality = null)
     {
         var issuer = await TestIssuer.Start();
         var registry = await AccessRegistry.OpenAsync(new InMemoryAccessStore());
@@ -93,7 +93,8 @@ internal sealed class TestHost : IAsyncDisposable
         var catalog = new AdmissionCatalog([Operator.Id], [new Grant(Acme, Operator.Id, AdmissionActions.CancelExecution)]);
         if (source is not null)
         {
-            var compilation = Deployment.Compile(source, Acme, new Principal(new PrincipalId("aos-host"), CommandOrigin.System), []);
+            var compilation = Deployment.Compile(source, Acme, new Principal(new PrincipalId("aos-host"), CommandOrigin.System), [],
+                quality is null ? null : QualitySetup.Parse(quality, _ => ""));
             var deployment = compilation.Deployment ?? throw new InvalidOperationException(compilation.Error);
             hosted = new HostedApplication(
                 deployment, new RecordedInferenceGateway(new Dictionary<string, string> { ["pinned-1"] = "a short summary" }), "pinned-1");

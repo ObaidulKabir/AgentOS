@@ -77,6 +77,8 @@ public class SupplierRiskReviewTests
         Assert.Equal("Execution.Completed", events[^1].Type);
         Assert.Single(events, happened => happened.Type == "Quality.GateDecided");
         Assert.All(events, happened => Assert.Contains($"event {happened.Sequence} {happened.Type}", stdout));
+        // Its outcome has no contract, so passing the gate does not count as accepting the outcome (ADR-0063, point 4).
+        Assert.EndsWith(string.Join(Environment.NewLine, "acceptance NotEvaluated", "outcome review is rate version 1", ""), stdout, StringComparison.Ordinal);
     }
 
     [Fact]

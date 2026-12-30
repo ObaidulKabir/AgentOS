@@ -85,6 +85,20 @@ public sealed class AgentOsClient
     }
 
     /// <summary>
+    /// Reads how an execution's outcome stands: its acceptance, the version that is the outcome, every criterion's result with its
+    /// evidence, and the versions that fed it (ADR-0063). An execution without an outcome contract has a report too.
+    /// </summary>
+    /// <exception cref="AgentOsApiException">The execution was not found, or may not be read.</exception>
+    public async Task<OutcomeReport> GetOutcomeAsync(string executionId, CancellationToken cancellationToken = default)
+    {
+        var uri = ExecutionUri(executionId) + "/outcome";
+        using var response = await SendAsync(
+            () => new HttpRequestMessage(HttpMethod.Get, uri), HttpCompletionOption.ResponseContentRead, cancellationToken).ConfigureAwait(false);
+        await ThrowIfRefusedAsync(response, cancellationToken).ConfigureAwait(false);
+        return await ReadAsync<OutcomeReport>(response, cancellationToken).ConfigureAwait(false);
+    }
+
+    /// <summary>
     /// Lists an execution's questions visible to the caller (ADR-0056, decisions 13 and 14). Only questions whose role
     /// the caller holds are returned; questions for other roles are omitted by the server.
     /// </summary>

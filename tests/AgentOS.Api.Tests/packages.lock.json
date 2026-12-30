@@ -163,6 +163,12 @@
           "AgentOS.Resources": "[1.0.0, )"
         }
       },
+      "agentos.agent.sandbox": {
+        "type": "Project",
+        "dependencies": {
+          "AgentOS.Gateways": "[1.0.0, )"
+        }
+      },
       "agentos.api": {
         "type": "Project",
         "dependencies": {
@@ -174,6 +180,23 @@
           "Microsoft.IdentityModel.JsonWebTokens": "[8.25.0, )",
           "Microsoft.IdentityModel.Protocols.OpenIdConnect": "[8.25.0, )"
         }
+      },
+      "agentos.cli": {
+        "type": "Project",
+        "dependencies": {
+          "AgentOS.Agent.Sandbox": "[1.0.0, )",
+          "AgentOS.Client": "[1.0.0, )",
+          "AgentOS.Compiler": "[1.0.0, )",
+          "AgentOS.Gateways": "[1.0.0, )",
+          "AgentOS.Kernel": "[1.0.0, )",
+          "AgentOS.Language": "[1.0.0, )",
+          "AgentOS.Persistence": "[1.0.0, )",
+          "AgentOS.Runtime.Services": "[1.0.0, )",
+          "ModelContextProtocol": "[2.4.1, )"
+        }
+      },
+      "agentos.client": {
+        "type": "Project"
       },
       "agentos.compiler": {
         "type": "Project",
