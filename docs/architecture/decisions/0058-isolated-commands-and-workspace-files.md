@@ -2,7 +2,7 @@
 
 | Field | Value |
 |---|---|
-| Status | Proposed (2026-12-24). The owner chose the container backend behind one sandbox port, the network off by default, and copy in and diff out for the workspace, on 2026-12-24. The owner accepted the [security review](../reviews/0058-sandbox-security-review.md) on 2026-12-24 (decisions 12 to 16). High risk: the owner's risk approval is needed before each slice is built. Slice 1 (declarations and admission) is built, and nothing runs a command yet |
+| Status | Proposed (2026-12-24). The owner chose the container backend behind one sandbox port, the network off by default, and copy in and diff out for the workspace, on 2026-12-24. The owner accepted the [security review](../reviews/0058-sandbox-security-review.md) on 2026-12-24 (decisions 12 to 16). High risk: the owner's risk approval is needed before each slice is built. Slices 1 (declarations and admission) and 2 (the sandbox port and the container backend) are built. Slice 2 is for one person's own machine: see [As built](#as-built) |
 | Date | 2026-12-24 |
 | Affects | Runtime §8.6 (isolation tiers, RT-10, amended here), §9.3 (Tool Gateway); AOL autonomy (a new `run` verb and workspace declarations); Domain Model §10 (gate evidence) |
 | Builds on | [ADR-0013](0013-typed-instructions-and-untrusted-data.md) (tool results are untrusted data), [ADR-0014](0014-durable-steps-journal-and-reconciliation.md) (journal before acting), [ADR-0015](0015-capability-mediated-aee-and-gateways.md) (no credentials or direct network in agent code), [ADR-0037](0037-autonomy-action-vocabulary-mapping.md) (action keys), [ADR-0039](0039-tool-gateway-and-capability-invocation.md) (tool calls are admitted), [ADR-0044](0044-running-a-contracts-criteria.md) (gate criteria), [ADR-0050](0050-durable-timers.md) (time limits), [ADR-0056](0056-approvals-and-questions-to-people.md) (approval parking), [ADR-0057](0057-streamed-model-output.md) (live output) |
@@ -163,6 +163,36 @@ The isolation table puts "run this generated code" under T2 (micro-VM). This ADR
 - AOL gains workspace and command declarations, a `run` verb and three action keys. The compiler gains checks for them, for example a command whose workspace is not declared, or a free shell, which gets a warning.
 - The journal gains command intents, results and file writes. Recorded output is bounded by decision 8, so the journal's growth is bounded.
 - Each command starts a container, which takes about a second. A container kept warm for each workspace is a later optimization behind the same port.
+
+## As built
+
+### Slice 2: the sandbox port and the container backend
+
+`ICommandSandbox` has one backend, `ContainerSandbox`, which uses Docker. Only `aos run --local --sandbox <file>` starts it; the API and server hosts offer no commands. The owner accepted the risk of this slice on 2026-12-30 for one person's development machine, with sample projects, no customer data and no network.
+
+**What the decisions left open:**
+
+- **The journal has three marks, not two (decision 5).** The admitted request, a mark that the command started, and its result. Without the middle one, a run that resumes could not tell a command that never started, which is safe to start, from one that was cut off, which must not run again.
+- **How the disk limit is enforced (decision 16).** The workspace is an ext4 file system in a file of exactly the declared size. At start the backend makes a 16 MB one and writes past its end, and refuses to run anything if that works.
+- **A helper container with one extra right.** Attaching that file as a disk needs the right to manage loop devices (`SYS_ADMIN`, `MKNOD`, and access to loop devices). The runtime gives it to a short-lived container of its own, which has no network, runs a fixed script and opens no file of the workspace. The containers that run commands, and the one that fills the workspace, never have it.
+- **How a folder is listed.** Git reads the `.gitignore` files, but against an empty repository of the runtime's own, because the folder's own git configuration can name a program for git to start. Links in a folder are left out.
+- **A workspace that goes missing** after a command used it is refused. A fresh copy in its place would hide that earlier changes are gone.
+
+**What differs from the decisions for now:**
+
+- **Podman (decision 1)** is not supported yet.
+- **Server mode (decisions 12 and 14)** checks for gVisor and for a container tool without root, and its isolation is tested under gVisor in CI. But a container tool without root cannot attach the fixed-size disk, so a real server is refused at start until slice 6 brings the separate sandbox host. It fails closed.
+- **The review window (decision 15)** is not built. The workspace is deleted when the execution ends, because nothing can read it before slice 4. The workspace of an execution that was cut off stays until it is resumed and ends, or for 30 days.
+- **The time and CPU charge (decision 11)** is not built. The disk and time limits hold.
+
+**Timings (decision 12).** Measured on 2026-12-29 by the `Sandbox timing` workflow ([run 52632222669](https://github.com/ObaidulKabir/AgentOS/actions/runs/52632222669)): `dotnet build` and `dotnet test` of `tests/AgentOS.Language.Tests` on a GitHub runner, without network. It is one run, so the numbers are approximate.
+
+| Container | Copy in | Build | Test | Build again |
+|---|---|---|---|---|
+| Normal (runc) | 11.1 s | 4.2 s | 2.9 s | 4.1 s |
+| gVisor (runsc) | 16.4 s | 7.5 s | 5.8 s | 7.6 s |
+
+gVisor takes about twice as long for a build or a test, which here is about 3 seconds more for each.
 
 ## Security review
 

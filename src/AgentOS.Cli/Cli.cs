@@ -776,9 +776,10 @@ public static class Cli
             wallTime: deployment.WallTime).ConfigureAwait(false);
 
         var state = result.State;
-        if (sandbox is not null && (await store.FindExecutionAsync(executionId, cancellationToken).ConfigureAwait(false))?.Phase.IsTerminal() == true)
+        if (sandbox is not null
+            && (store is InMemoryExecutionStore || await store.FindExecutionAsync(executionId, cancellationToken).ConfigureAwait(false) is not { } kept || kept.Phase.IsTerminal()))
         {
-            // Nothing can read a workspace after its execution until patches are built, so none is left behind.
+            // Nothing can read a workspace after its execution until patches are built, and an execution that is not stored cannot be resumed.
             await CloseSandboxAsync(sandbox, scope, stderr, cancellationToken).ConfigureAwait(false);
         }
 

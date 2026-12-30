@@ -17,6 +17,7 @@ public sealed class ContainerSandbox : ICommandSandbox
 {
     private const int MaxProcesses = 512;
     private const long MaxTemporaryBytes = 512L * 1024 * 1024;
+    private static readonly TimeSpan LongestKept = TimeSpan.FromDays(30);
     private const long MinDiskBytes = 16L * 1024 * 1024;
 
     private static readonly TimeSpan Short = TimeSpan.FromSeconds(60);
@@ -57,8 +58,8 @@ public sealed class ContainerSandbox : ICommandSandbox
         ArgumentNullException.ThrowIfNull(say);
         var sandbox = new ContainerSandbox(tool, settings, applicationFolder, say, copy);
         await sandbox.CheckEngineAsync(allowRootEngine, cancellationToken).ConfigureAwait(false);
-        await sandbox.RemoveOverdueAsync(cancellationToken).ConfigureAwait(false);
         await sandbox.EnsureImageAsync(WorkspaceDisk.HelperImage, cancellationToken).ConfigureAwait(false);
+        await sandbox.RemoveOverdueAsync(cancellationToken).ConfigureAwait(false);
         await sandbox.ProveDiskLimitAsync(cancellationToken).ConfigureAwait(false);
         if (settings.Mode == SandboxMode.Personal)
         {
@@ -156,12 +157,11 @@ public sealed class ContainerSandbox : ICommandSandbox
     internal IReadOnlyList<string> CreateArguments(string container, SandboxScope scope, string callKey, SandboxCommand command, string image, string device)
     {
         var temporary = Math.Min(MaxTemporaryBytes, command.MemoryBytes / 2);
-        var deadline = DateTimeOffset.UtcNow + command.Timeout + TimeSpan.FromMinutes(5);
         List<string> arguments =
         [
             "create", "--name", container,
             "--label", "aos.sandbox=run", "--label", "aos.execution=" + ExecutionId(scope), "--label", "aos.call=" + CallId(scope, callKey),
-            "--label", "aos.deadline=" + deadline.ToUnixTimeSeconds().ToString(CultureInfo.InvariantCulture),
+            "--label", Deadline(command.Timeout + TimeSpan.FromMinutes(5)),
             .. Closed(command.MemoryBytes, command.Cpus),
             "--init", "--no-healthcheck",
             "--tmpfs", $"/tmp:rw,nosuid,nodev,mode=1777,size={temporary.ToString(CultureInfo.InvariantCulture)}",
@@ -259,7 +259,7 @@ public sealed class ContainerSandbox : ICommandSandbox
     {
         for (var attempt = 0; attempt < 3; attempt++)
         {
-            if ((await ToolAsync(["kill", "--signal", "KILL", container], Short, CancellationToken.None).ConfigureAwait(false)).Ok)
+            if ((await AskAboutStartedAsync(["kill", "--signal", "KILL", container]).ConfigureAwait(false)).Ok)
             {
                 return true;
             }
@@ -273,11 +273,24 @@ public sealed class ContainerSandbox : ICommandSandbox
         throw new SandboxOutcomeUnknownException("A command passed its time limit, and the container tool could not stop it.");
     }
 
+    /// <summary>Asks about a command that may have started. When there is no answer, nobody may conclude that nothing ran.</summary>
+    private async Task<HostResult> AskAboutStartedAsync(IReadOnlyList<string> arguments)
+    {
+        try
+        {
+            return await ToolAsync(arguments, Short, CancellationToken.None).ConfigureAwait(false);
+        }
+        catch (SandboxException ex)
+        {
+            throw new SandboxOutcomeUnknownException("A command was started, and the container tool does not answer: " + ex.Message, ex);
+        }
+    }
+
     private sealed record ContainerState(bool Running, bool Started, int ExitCode, bool OutOfMemory, string Error);
 
     private async Task<ContainerState?> StateAsync(string container)
     {
-        var asked = await ToolAsync(["container", "inspect", "--format", "{{json .State}}", container], Short, CancellationToken.None).ConfigureAwait(false);
+        var asked = await AskAboutStartedAsync(["container", "inspect", "--format", "{{json .State}}", container]).ConfigureAwait(false);
         if (!asked.Ok)
         {
             return null;
@@ -372,7 +385,7 @@ public sealed class ContainerSandbox : ICommandSandbox
             string said;
             try
             {
-                await CreateDiskAsync(name, [], MinDiskBytes, 64, cancellationToken).ConfigureAwait(false);
+                await CreateDiskAsync(name, ["--label", Deadline(TimeSpan.FromHours(1))], MinDiskBytes, 64, cancellationToken).ConfigureAwait(false);
                 var disk = await AttachAsync(name, cancellationToken).ConfigureAwait(false) ?? throw new SandboxException("the disk was not found after it was made");
                 var twice = (MinDiskBytes * 2 / (1024 * 1024)).ToString(CultureInfo.InvariantCulture);
                 var tried = await MustAsync(
@@ -455,10 +468,11 @@ public sealed class ContainerSandbox : ICommandSandbox
         var made = false;
         try
         {
-            await CreateDiskAsync(name, ["--label", "aos.execution=" + ExecutionId(scope)], workspace.DiskBytes, workspace.MaxFiles, cancellationToken).ConfigureAwait(false);
+            await CreateDiskAsync(name, ["--label", "aos.execution=" + ExecutionId(scope), "--label", Deadline(LongestKept)], workspace.DiskBytes, workspace.MaxFiles, cancellationToken).ConfigureAwait(false);
             var disk = await AttachAsync(name, cancellationToken).ConfigureAwait(false) ?? throw new SandboxException("The workspace's disk was not found after it was made.");
             CopyReport? report = null;
             SandboxException? refused = null;
+            Exception? broken = null;
             var filled = await ToolAsync(
                 ["run", "--rm", "--interactive", .. Closed(512L * 1024 * 1024, 1), "--mount", WorkspaceMount(disk.Device), "--entrypoint", "sh", WorkspaceDisk.HelperImage, "-c", Script(WorkspaceDisk.Fill)],
                 CopyTime, cancellationToken,
@@ -472,6 +486,11 @@ public sealed class ContainerSandbox : ICommandSandbox
                     {
                         refused = ex;
                     }
+                    catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+                    {
+                        // A file that cannot be read, or a disk that is full: then the other side says why.
+                        broken = ex;
+                    }
                 }).ConfigureAwait(false);
             if (refused is not null)
             {
@@ -480,7 +499,7 @@ public sealed class ContainerSandbox : ICommandSandbox
 
             if (!filled.Ok || report is null)
             {
-                throw new SandboxException($"Workspace '{workspace.Name}' could not be copied into its disk of {workspace.DiskBytes / (1024 * 1024)} MB: {filled.Why}");
+                throw new SandboxException($"Workspace '{workspace.Name}' could not be copied into its disk of {workspace.DiskBytes / (1024 * 1024)} MB: {(filled.Ok ? broken?.Message : filled.Why)}");
             }
 
             await HelperAsync(name, "touch /disk/ready", [], loop: false, "The workspace could not be marked as ready", cancellationToken).ConfigureAwait(false);
@@ -569,19 +588,37 @@ public sealed class ContainerSandbox : ICommandSandbox
         return MustAsync(run, problem, cancellationToken);
     }
 
-    /// <summary>Removes containers whose host died and whose time is long over.</summary>
+    private static string Deadline(TimeSpan fromNow) =>
+        "aos.deadline=" + (DateTimeOffset.UtcNow + fromNow).ToUnixTimeSeconds().ToString(CultureInfo.InvariantCulture);
+
+    /// <summary>
+    /// Removes what a host that died left behind and nobody can want any more: a container past its time, and a workspace of an execution
+    /// that nobody resumed in the longest time a deployment may keep one (decision 15).
+    /// </summary>
     private async Task RemoveOverdueAsync(CancellationToken cancellationToken)
     {
         var listed = await MustAsync(
             ["ps", "--all", "--no-trunc", "--filter", "label=aos.sandbox=run", "--format", "{{.ID}} {{.Label \"aos.deadline\"}}"], "Old containers could not be listed", cancellationToken).ConfigureAwait(false);
-        var now = DateTimeOffset.UtcNow.ToUnixTimeSeconds();
-        foreach (var line in Lines(listed.Output))
+        foreach (var id in Overdue(listed.Output))
         {
-            if (line.Split(' ') is [var id, var deadline] && long.TryParse(deadline, NumberStyles.None, CultureInfo.InvariantCulture, out var due) && due < now)
-            {
-                await RemoveContainerAsync(id).ConfigureAwait(false);
-            }
+            await RemoveContainerAsync(id).ConfigureAwait(false);
         }
+
+        listed = await MustAsync(
+            ["volume", "ls", "--filter", "label=aos.sandbox=workspace", "--format", "{{.Name}} {{.Label \"aos.deadline\"}}"], "Old workspaces could not be listed", cancellationToken).ConfigureAwait(false);
+        foreach (var name in Overdue(listed.Output))
+        {
+            await DiscardAsync(name).ConfigureAwait(false);
+        }
+    }
+
+    private static IEnumerable<string> Overdue(string listed)
+    {
+        var now = DateTimeOffset.UtcNow.ToUnixTimeSeconds();
+        return Lines(listed)
+            .Select(line => line.Split(' '))
+            .Where(parts => parts.Length == 2 && long.TryParse(parts[1], NumberStyles.None, CultureInfo.InvariantCulture, out var due) && due < now)
+            .Select(parts => parts[0]);
     }
 
     private async Task RemoveContainersAsync(IReadOnlyList<string> filters, CancellationToken cancellationToken)

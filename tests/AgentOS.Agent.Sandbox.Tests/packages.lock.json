@@ -185,16 +185,59 @@
           "xunit.extensibility.core": "[2.9.3]"
         }
       },
+      "agentos.abstractions": {
+        "type": "Project"
+      },
+      "agentos.agent": {
+        "type": "Project",
+        "dependencies": {
+          "AgentOS.Abstractions": "[1.0.0, )",
+          "AgentOS.Gateways": "[1.0.0, )",
+          "AgentOS.Kernel": "[1.0.0, )",
+          "AgentOS.Resources": "[1.0.0, )"
+        }
+      },
       "agentos.agent.sandbox": {
         "type": "Project",
         "dependencies": {
           "AgentOS.Gateways": "[1.0.0, )"
         }
       },
+      "agentos.eventfabric": {
+        "type": "Project",
+        "dependencies": {
+          "AgentOS.Abstractions": "[1.0.0, )",
+          "AgentOS.Kernel": "[1.0.0, )",
+          "AgentOS.Language": "[1.0.0, )"
+        }
+      },
       "agentos.gateways": {
         "type": "Project",
         "dependencies": {
           "ModelContextProtocol": "[2.4.1, )"
+        }
+      },
+      "agentos.kernel": {
+        "type": "Project",
+        "dependencies": {
+          "AgentOS.Abstractions": "[1.0.0, )"
+        }
+      },
+      "agentos.language": {
+        "type": "Project"
+      },
+      "agentos.resources": {
+        "type": "Project"
+      },
+      "agentos.runtime.services": {
+        "type": "Project",
+        "dependencies": {
+          "AgentOS.Agent": "[1.0.0, )",
+          "AgentOS.EventFabric": "[1.0.0, )",
+          "AgentOS.Gateways": "[1.0.0, )",
+          "AgentOS.Kernel": "[1.0.0, )",
+          "AgentOS.Language": "[1.0.0, )",
+          "AgentOS.Resources": "[1.0.0, )"
         }
       },
       "ModelContextProtocol": {

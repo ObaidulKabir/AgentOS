@@ -502,6 +502,35 @@ dotnet run --project src/AgentOS.Cli -- run --local samples/MarketBrief/MarketBr
 
 A tool answer longer than 4,000 characters is cut. Set `maxAnswerChars` on a tool to change that, up to 100,000. Every later turn of the step sends the answer to the model again, so a higher limit costs more.
 
+### Let agents run commands
+
+An application can declare [commands](aol-reference.md#workspaces-and-commands), such as a build or a test run. `--sandbox` names a file that says how they may run on this machine:
+
+```json
+{
+  "mode": "personal",
+  "images": ["mcr.microsoft.com/dotnet/sdk@sha256:cf3f65c82e25016f002204a1940137934f5a368b4fa7084b6b744b08a4832eff"],
+  "folders": ["../shop"],
+  "keep": [".env.example"]
+}
+```
+
+| Setting | What it says |
+|---|---|
+| `mode` | `personal` (the default) is for your own machine and code you trust. It needs Docker Desktop, or Docker without root. `server` also needs gVisor, and refuses to start without it. |
+| `images` | The images commands may run in, each pinned by its digest. A workspace that names another image is refused. |
+| `folders` | Folders a workspace may be copied from. The folder of the `.aol` file, and those below it, are always allowed. |
+| `keep` | Files to copy although their name says they may hold a secret. |
+
+What happens when it runs:
+
+- **Your folder is not touched.** The commands work on a copy, made when the execution starts. The copy is deleted when the execution ends, and there is no way yet to get the changes out of it.
+- **Secrets are left out.** The copy leaves out what `.gitignore` ignores, and files such as `.env*`, `*.pem`, `*.key`, `id_*`, `.npmrc` and a `nuget.config` with a password. The run lists what it left out because of its name.
+- **There is no network.** A command cannot download packages, so they must already be in the workspace.
+- **A cut-off command is not run again.** If the run stops while a command is working, the next run records it as interrupted and tells the agent.
+
+The first run downloads the images. Do not use `personal` on a server or for other people's code: a normal container isolates less than gVisor.
+
 ## Data
 
 Built-in scalars are `Bool`, `Int`, `Decimal`, `Text`, `Id`, `Url`, `Timestamp`, `Date`, `Duration`, `Money`, `Tokens`, `Percentage`, `Score`, and `Bytes`. Built-in generics are `List`, `Set`, `Map`, and `Ref`. A trailing `?` marks an optional type, as in `Text?`.
