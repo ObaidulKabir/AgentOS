@@ -2,7 +2,7 @@
 
 | Field | Value |
 |---|---|
-| Status | Accepted (2026-12-30), with the answers under "Questions decided". Points 16 to 23 are a direction, not a decision to build. Points 1 to 9 and 14 are built; see Built |
+| Status | Accepted (2026-12-30), with the answers under "Questions decided". Points 16 to 23 are a direction, not a decision to build. Points 1 to 9 and 14 are built, and the kernel's side of points 10 to 13 and 15; see Built |
 | Date | 2026-12-30 |
 | Affects | AOL §4.5 (`objective`), §4.6 (`accept`) and the grammar; Domain Model §5.1 (objective satisfaction), §5.2 (work item origin `remediation`), §10.3 (gates), §12.1 (execution completion), §13 (commands and events); Runtime §6.1 (planner), §6.3 (quality engine) |
 | Builds on | [ADR-0006](0006-quality-dominance-and-independent-gates.md) (a mandatory gate guards objective satisfaction and completion), [ADR-0024](0024-lineage-based-invalidation.md) (policy decides the response to a replaced input), [ADR-0027](0027-optimize-expected-cost-of-accepted-outcome.md) (lowest expected cost among acceptable options), [ADR-0031](0031-evaluation-order-verdicts-and-calibration.md) (verdicts and calibration), [ADR-0032](0032-remediation-feedback-as-untrusted-data.md) (feedback is untrusted data), [ADR-0041](0041-artifact-references-and-versions.md) (versions and what each step read), [ADR-0044](0044-running-a-contracts-criteria.md) (the quality engine) |
@@ -196,7 +196,17 @@ The first three are built first. They cover the goal, the scope and the combinat
   - The report shows a judge's rationale, which the explanation of a step withholds. A caller needs the same grant as for the events, which already hold it. The report names the judge's offering, so a reader can tell a model's words from the runtime's.
   - The versions that fed the outcome are those its steps pinned when they began, followed back through the work. A message read in a space, or a tool's answer, is not a version and is not listed.
 
-Not built: the repair of points 10 to 15. Until then a rejected outcome ends the execution.
+- **Repair, the kernel's side (points 10 to 13 and 15).**
+  - The execution records the `revise max N` of its outcome's contract when it starts: 1 when it gives no number, and 0 without `revise`. A later deployment does not change it.
+  - `ProposeRepair` names the rejected version, by its number and hash, and the criteria that failed on it. It also names the kind `revise`, the work item to revise, and the least the repair needs from the budget. It needs the action `work.repair`, which only the host is granted, and it is refused for an agent or a person whatever they are granted (`repair-not-runtime`).
+  - The kernel admits it for the latest verdict on the current version (`verdict-not-current`), when that verdict is `Failed` (`verdict-not-failed`), for every criterion that failed and no other (`repair-criteria`), and while a round is left (`repair-limit`). All other work and any earlier repair must have finished (`work-unfinished`).
+  - What the repair needs is checked against each limit on calls, money and tokens, and refused as a call would be. Nothing is reserved, and each call of the repair is checked again when it is made. A need that is left out for a limited resource is refused.
+  - An admitted repair adds one work item, for example `compose~repair-1`. The kernel names it and takes its agent from the target's finished step. Its step cannot begin under another agent (`repair-agent`), so the same rules and grants apply to it.
+  - The repair publishes the next version of its target's artifact, once. After a verdict that did not pass, nothing else publishes a version of the outcome (`repair-required`), so no new version gets round the limit or replaces a result that could not be judged.
+  - The event `WorkItem.Repair` has the origin `remediation`, the round, the limit, the version and criteria it answers, and the work items that read the replaced version.
+  - Migration `0035_outcome_repairs.sql` stores the limit and the repairs. An execution started before it allows none.
+
+Not built: carrying the repair out in a run (points 11, 13 and 15). No run asks for a repair yet, so a rejected outcome still ends the execution, and deployment reports that `revise` is not run.
 
 ## Questions decided
 

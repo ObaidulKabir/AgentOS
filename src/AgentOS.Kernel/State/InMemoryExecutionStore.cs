@@ -525,6 +525,25 @@ public sealed class InMemoryExecutionStore : IExecutionStore, ITimerStore, IExte
                     _idempotency[idemKey] = splitCommit.Idempotency;
                     return new CommitOutcome(CommitOutcomeKind.Committed, splitCommit.Idempotency, splitState);
 
+                case ProposeRepairCommit repairCommit:
+                    if (!_executions.TryGetValue(repairCommit.ExecutionId, out var repairing)
+                        || repairing.Tenant != repairCommit.Tenant
+                        || repairing.Revision != repairCommit.ExpectedRevision
+                        || repairing.Phase != ExecutionPhase.Running)
+                    {
+                        return new CommitOutcome(CommitOutcomeKind.Conflict, null, null);
+                    }
+
+                    var repairState = repairing with
+                    {
+                        Repairs = (repairing.Repairs ?? []).Append(repairCommit.Repair).ToArray(),
+                        Revision = repairing.Revision + 1,
+                    };
+                    AppendExecution(repairState, repairCommit.Event, repairState.Revision);
+                    _executions[repairState.Id] = repairState;
+                    _idempotency[idemKey] = repairCommit.Idempotency;
+                    return new CommitOutcome(CommitOutcomeKind.Committed, repairCommit.Idempotency, repairState);
+
                 case RecordArtifactIntegrityFailureCommit integrityCommit:
                     if (!_executions.TryGetValue(integrityCommit.ExecutionId, out var failingState)
                         || failingState.Tenant != integrityCommit.Tenant
@@ -752,7 +771,7 @@ public sealed class InMemoryExecutionStore : IExecutionStore, ITimerStore, IExte
                         || closing.Phase != ExecutionPhase.Running
                         || openStep is null
                         || openStep.Outcome is not null
-                        || closing.Artifacts.All(a => a.WorkItemName != completeStep.WorkItemName))
+                        || !closing.HasPublished(completeStep.WorkItemName))
                     {
                         return new CommitOutcome(CommitOutcomeKind.Conflict, null, null);
                     }

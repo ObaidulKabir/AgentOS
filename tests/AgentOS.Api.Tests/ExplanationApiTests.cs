@@ -170,6 +170,22 @@ public class ExplanationApiTests
         Assert.Equal(HttpStatusCode.OK, await api.StatusAsync("compose"));
     }
 
+    [Fact]
+    public void ARepairIsExplainedByTheCommandThatAddedIt()
+    {
+        var execution = new ExecutionId("exec-1");
+        var state = new ExecutionState(execution, Acme, "Research", ExecutionPhase.Running, 1, [], [], [], "the question");
+        var added = new EventEnvelope(
+            new EventId("event-1"), EventTypes.WorkItemRepair, 1, new SubjectRef(SubjectKinds.Execution, execution.Value), Acme, execution, 1,
+            DateTimeOffset.UnixEpoch, new Principal(new PrincipalId("aos-local"), CommandOrigin.System), new CorrelationId("corr-1"), "cmd-1",
+            """{"workItemName":"compose~repair-1","target":"compose"}""");
+
+        var command = Assert.Single(StepExplainer.Explain(state, [added], [], "compose~repair-1")!.Commands);
+
+        Assert.Equal((CommandTypes.ProposeRepair, "aos-local", true), (command.Command, command.Issuer, command.Admitted));
+        Assert.Null(StepExplainer.Explain(state, [added], [], "compose"));
+    }
+
     private static Dictionary<string, IEnumerable<TurnResponse>> Scripts(params string[] drafts) => new(StringComparer.Ordinal)
     {
         ["gather"] = [new TurnResponse("", Findings, [])],

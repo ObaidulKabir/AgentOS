@@ -157,7 +157,9 @@ public static partial class QualityGates
                 warnings.Add($"{where} has no 'require' criterion, so it accepts every result");
             if (!values.Any(value => ContractReferences.IsExecutionInput(value, input)))
                 warnings.Add($"{where} does not take the application's input and cannot compare the result with it");
-            outcome = new OutcomeCheck(new OutcomeDeclaration(outcomeName, work.Name, contract.Name), check);
+            var revise = contract.Remediation.FirstOrDefault(step => step.Kind == "revise");
+            var maxRepairs = revise is null ? 0 : Math.Max(0, revise.MaxAttempts ?? 1);
+            outcome = new OutcomeCheck(new OutcomeDeclaration(outcomeName, work.Name, contract.Name, maxRepairs), check);
         }
 
         return outcome;

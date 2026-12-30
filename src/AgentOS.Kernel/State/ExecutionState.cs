@@ -112,6 +112,22 @@ public sealed record SplitWorkItem(string WorkItemName, string Parent, int Depth
 }
 
 /// <summary>
+/// The work item one admitted repair added (ADR-0063, points 10 to 13). It answers the Failed verdict on the version
+/// <see cref="Answers"/>, for all the criteria that failed on it, and publishes the next version of <see cref="Target"/>'s artifact.
+/// It runs under <see cref="Agent"/>, the agent that finished the target. <see cref="Round"/> counts the execution's repairs from 1.
+/// </summary>
+public sealed record RepairWorkItem(
+    string WorkItemName, string Target, string Kind, int Round, string Agent, ArtifactReference Answers, IReadOnlyList<string> Criteria)
+{
+    /// <summary>The origin of the work item (Domain Model §5.2).</summary>
+    public const string Origin = "remediation";
+
+    /// <summary>A repair's own name. The language allows no '~' in a name, so it is never the name of a declared work item.</summary>
+    public static string NameOf(string target, int round) =>
+        target + "~repair-" + round.ToString(System.Globalization.CultureInfo.InvariantCulture);
+}
+
+/// <summary>
 /// A timer stored with its execution (ADR-0014 rule 6, ADR-0050). <see cref="Purpose"/> is one of <see cref="TimerPurposes"/>.
 /// A timer of an execution that has ended stays as it was and never fires.
 /// </summary>
@@ -277,7 +293,8 @@ public sealed record ExecutionState(
     IReadOnlyList<Question>? Questions = null,
     IReadOnlyList<ApprovalRequest>? Approvals = null,
     OutcomeDeclaration? Outcome = null,
-    IReadOnlyList<OutcomeVerdict>? OutcomeVerdicts = null)
+    IReadOnlyList<OutcomeVerdict>? OutcomeVerdicts = null,
+    IReadOnlyList<RepairWorkItem>? Repairs = null)
 {
     /// <summary>The current version of the outcome's artifact, or null when no outcome was recorded or nothing is published for it.</summary>
     public PublishedArtifact? OutcomeArtifact => Outcome is null ? null : LatestArtifact(Outcome.WorkItemName);
@@ -299,6 +316,19 @@ public sealed record ExecutionState(
         QualityOutcomes.Inconclusive => OutcomeAcceptance.Inconclusive,
         _ => OutcomeAcceptance.NotEvaluated,
     };
+
+    /// <summary>The repair this work item was added for, or null when it is not a repair (ADR-0063).</summary>
+    public RepairWorkItem? RepairNamed(string workItemName) => Repairs?.FirstOrDefault(repair => repair.WorkItemName == workItemName);
+
+    /// <summary>The admitted repair that has not finished, or null. There is never more than one.</summary>
+    public RepairWorkItem? OpenRepair =>
+        Repairs?.FirstOrDefault(repair => !Steps.Any(step => step.WorkItemName == repair.WorkItemName && step.Outcome is not null));
+
+    /// <summary>Whether a work item has published what it must: a repair the version after the one it answers, any other item an artifact of its own.</summary>
+    public bool HasPublished(string workItemName) =>
+        RepairNamed(workItemName) is { } repair
+            ? Artifacts.Any(artifact => artifact.WorkItemName == repair.Target && artifact.Version > repair.Answers.Version)
+            : Artifacts.Any(artifact => artifact.WorkItemName == workItemName);
 
     /// <summary>The approval request with this id, or null (ADR-0056).</summary>
     public ApprovalRequest? ApprovalNamed(string id) => (Approvals ?? []).FirstOrDefault(approval => approval.Id == id);

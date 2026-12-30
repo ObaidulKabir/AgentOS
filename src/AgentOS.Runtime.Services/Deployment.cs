@@ -132,6 +132,7 @@ public sealed record Deployment(
             new(tenant, host.Id, AdmissionActions.RecordStep),
             new(tenant, host.Id, AdmissionActions.CompleteExecution),
             new(tenant, host.Id, AdmissionActions.FailExecution),
+            new(tenant, host.Id, AdmissionActions.WorkRepair),
             new(tenant, QualityEngine.Id, AdmissionActions.QualityVerdict),
             new(tenant, QualityEngine.Id, AdmissionActions.ModelCall),
         };

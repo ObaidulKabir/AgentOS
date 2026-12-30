@@ -409,6 +409,20 @@ public abstract class OutcomeJudgeScenarios
     }
 
     [Fact]
+    public async Task AnApplicationThatNowAllowsRepairsStillJudgesAnExecutionThatRecordedNone()
+    {
+        await StopBeforeTheOutcomeIsJudged();
+        Assert.Equal(0, (await Reopen().FindExecutionAsync(Execution))!.Outcome!.MaxRepairs);
+        var allows = Source.Replace("advise Short(subject) >= 1.0", "advise Short(subject) >= 1.0 remediate { revise max 2 fail }", StringComparison.Ordinal);
+        Assert.NotEqual(Source, allows);
+        Assert.Equal(2, Deploy(allows).OutcomeWith()!.Declaration.MaxRepairs);
+
+        var state = await Run(new Script(Passing()), completes: true, allows);
+
+        Assert.Equal((OutcomeAcceptance.Accepted, 0), (state.Acceptance, state.Outcome!.MaxRepairs));
+    }
+
+    [Fact]
     public async Task AnOutcomeThatNothingPublishedFailsTheExecutionUnjudged()
     {
         var deployment = Deploy(Source);

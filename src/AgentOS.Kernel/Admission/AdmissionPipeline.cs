@@ -365,6 +365,16 @@ public sealed class AdmissionPipeline
                     break;
             }
         }
+        else if (command.Payload is ProposeRepairPayload repair)
+        {
+            // Nothing is reserved here, and each call of the repair is checked again. This stops a repair that could not finish (ADR-0063, point 10).
+            if (RepairBudgetProblem(repair.Need, visible!) is { } unaffordable)
+            {
+                return await RejectAsync(epoch, command, AdmissionStage.Budget, unaffordable.Rule, "budget", unaffordable.Message, trace, appendToExecution: true, cancellationToken).ConfigureAwait(false);
+            }
+
+            trace.Add(new StageTrace(AdmissionStage.Budget, "repair-fits-budget", StageOutcome.Passed));
+        }
         else
         {
             trace.Add(new StageTrace(AdmissionStage.Budget, "no-reservation", StageOutcome.Passed));
@@ -506,6 +516,7 @@ public sealed class AdmissionPipeline
         }
 
         var splitItems = command.Payload is ProposeSplitPayload proposed ? SplitItemsFor(command, proposed, visible) : [];
+        var repairItem = command.Payload is ProposeRepairPayload repairing ? RepairItemFor(repairing, visible!) : null;
         var record = Remember(command, accepted: true, AdmissionStage.Apply, "applied", rejectionCode: null, "Admitted.");
         CommitRequest request = command.Payload switch
         {
@@ -689,6 +700,13 @@ public sealed class AdmissionPipeline
                 })),
                 command.ExpectedRevision ?? throw new InvalidOperationException("State stage requires a revision."),
                 splitItems),
+            ProposeRepairPayload repair => new ProposeRepairCommit(
+                command.Tenant,
+                command.ExecutionId,
+                record,
+                EventFor(command, EventTypes.WorkItemRepair, RepairEvent(repair, repairItem!, visible!)),
+                command.ExpectedRevision ?? throw new InvalidOperationException("State stage requires a revision."),
+                repairItem!),
             AskQuestionPayload asked => AskCommitFor(command, record, visible!, asked),
             RunCommandPayload runCmd => new RunCommandCommit(
                 command.Tenant,
@@ -1089,7 +1107,8 @@ public sealed class AdmissionPipeline
                     && (start.Outcome is not { } outcome
                         || (CheckText(outcome.Name, "outcome-name", "Outcome name", MaxNameLength, out problem)
                             && CheckText(outcome.WorkItemName, "outcome-work-item", "The outcome's work item name", MaxNameLength, out problem)
-                            && (outcome.Contract is null || CheckText(outcome.Contract, "outcome-contract", "The outcome's contract", MaxNameLength, out problem))));
+                            && (outcome.Contract is null || CheckText(outcome.Contract, "outcome-contract", "The outcome's contract", MaxNameLength, out problem))
+                            && TryCheckMaxRepairs(outcome, out problem)));
             case CommandTypes.CancelExecution when command.Payload is CancelExecutionPayload cancel:
                 return CheckText(cancel.Reason, "reason", "Cancel reason", MaxReasonLength, out problem);
             case CommandTypes.BeginModelCall when command.Payload is BeginModelCallPayload begin:
@@ -1197,6 +1216,8 @@ public sealed class AdmissionPipeline
             case CommandTypes.ProposeSplit when command.Payload is ProposeSplitPayload proposal:
                 return CheckText(proposal.ParentWorkItem, "work-item-name", "Parent work item", MaxNameLength, out problem)
                     && TryCheckSplitShape(proposal, out problem);
+            case CommandTypes.ProposeRepair when command.Payload is ProposeRepairPayload repair:
+                return TryCheckRepairShape(repair, out problem);
             case CommandTypes.RecordToolAnswer when command.Payload is RecordToolAnswerPayload answered:
                 if (answered.Status is < 100 or > 599)
                 {
@@ -1465,6 +1486,7 @@ public sealed class AdmissionPipeline
             case CommandTypes.Allocate:
             case CommandTypes.RecordArtifactIntegrityFailure:
             case CommandTypes.ProposeSplit:
+            case CommandTypes.ProposeRepair:
             case CommandTypes.Delegate:
             case CommandTypes.AcceptDelegation:
             case CommandTypes.DelegateExternal:
@@ -1599,6 +1621,7 @@ public sealed class AdmissionPipeline
     private static bool NameInUse(ExecutionState state, string name) =>
         state.Steps.Any(step => step.WorkItemName == name)
         || (state.SplitItems ?? []).Any(item => item.WorkItemName == name)
+        || state.RepairNamed(name) is not null
         || state.Artifacts.Any(artifact => artifact.WorkItemName == name)
         || state.ModelCalls.Any(call => call.WorkItemName == name);
 
@@ -2302,7 +2325,7 @@ public sealed class AdmissionPipeline
             case CompleteStepPayload done when visible.Steps.First(s => s.WorkItemName == done.WorkItemName).Outcome is not null:
                 problem = new CheckProblem("step-completed", "This step is already complete.");
                 return false;
-            case CompleteStepPayload done when visible.Artifacts.All(a => a.WorkItemName != done.WorkItemName):
+            case CompleteStepPayload done when !visible.HasPublished(done.WorkItemName):
                 problem = new CheckProblem("artifact-missing", "A step completes only after its artifact is published.");
                 return false;
             case CompleteExecutionPayload when visible is null:
@@ -2538,6 +2561,217 @@ public sealed class AdmissionPipeline
         return true;
     }
 
+    /// <summary>An outcome allows repairs only with a contract, because a repair answers that contract's verdict.</summary>
+    private static bool TryCheckMaxRepairs(OutcomeDeclaration outcome, out CheckProblem problem)
+    {
+        problem = default;
+        if (outcome.MaxRepairs < 0 || (outcome.MaxRepairs > 0 && outcome.Contract is null))
+        {
+            problem = new CheckProblem("outcome-repairs", "The number of repairs is 0 or more, and it is 0 for an outcome without a contract.");
+            return false;
+        }
+
+        return true;
+    }
+
+    /// <summary>The shape of a repair, before any state is read (ADR-0063, point 10).</summary>
+    private static bool TryCheckRepairShape(ProposeRepairPayload repair, out CheckProblem problem)
+    {
+        if (repair.Answers is null || repair.Answers.Version < 1 || string.IsNullOrWhiteSpace(repair.Answers.ContentHash))
+        {
+            problem = new CheckProblem("artifact-reference", "A repair names the rejected artifact version, counted from 1, and its hash.");
+            return false;
+        }
+
+        if (repair.Kind != RepairKinds.Revise)
+        {
+            problem = new CheckProblem("repair-kind", $"The only kind of repair is '{RepairKinds.Revise}'.");
+            return false;
+        }
+
+        if (repair.Need is not { ModelCalls: >= 1, Usd: null or >= 0m, Tokens: null or >= 0 })
+        {
+            problem = new CheckProblem("repair-need", "A repair needs at least one model call, and neither a negative cost nor a negative number of tokens.");
+            return false;
+        }
+
+        if (repair.Criteria is not { Count: > 0 } criteria || criteria.Distinct(StringComparer.Ordinal).Count() != criteria.Count)
+        {
+            problem = new CheckProblem("criterion", "A repair names each criterion it addresses once, and at least one.");
+            return false;
+        }
+
+        foreach (var criterion in criteria)
+        {
+            if (!CheckText(criterion, "criterion", "Criterion", MaxNameLength, out problem))
+            {
+                return false;
+            }
+        }
+
+        return CheckText(repair.Answers.WorkItemName, "work-item-name", "Work item name", MaxNameLength, out problem)
+            && CheckText(repair.Target, "work-item-name", "The work item to repair", MaxNameLength, out problem);
+    }
+
+    /// <summary>
+    /// State rules for a repair (ADR-0063, points 10 to 15). Only the runtime asks for one. It answers the Failed verdict on the outcome's
+    /// current version, for every criterion that failed on it and for no other, and it revises the work item that produced that version.
+    /// A round must be left, and all other work must be finished, so one repair runs at a time.
+    /// </summary>
+    private static bool TryCheckRepair(CommandEnvelope command, ExecutionState? visible, ProposeRepairPayload repair, out CheckProblem problem)
+    {
+        if (command.Issuer!.Origin != CommandOrigin.System)
+        {
+            problem = new CheckProblem("repair-not-runtime", "Only the runtime asks for a repair.");
+            return false;
+        }
+
+        if (!TryCheckRunning(command, visible, out problem))
+        {
+            return false;
+        }
+
+        if (visible!.Outcome is not { Contract: { } contract } outcome)
+        {
+            problem = new CheckProblem("outcome-contract-missing", "This execution started without an outcome contract.");
+            return false;
+        }
+
+        if (repair.Target != outcome.WorkItemName || repair.Answers.WorkItemName != outcome.WorkItemName)
+        {
+            problem = new CheckProblem("repair-target", $"A repair revises the work item that produced the outcome, '{outcome.WorkItemName}'.");
+            return false;
+        }
+
+        if (visible.CurrentOutcomeVerdict is not { } verdict || verdict.Artifact != repair.Answers)
+        {
+            problem = new CheckProblem("verdict-not-current", "A repair answers the latest verdict on the current version of the outcome.");
+            return false;
+        }
+
+        if (verdict.Outcome != QualityOutcomes.Failed)
+        {
+            problem = new CheckProblem("verdict-not-failed", $"Only a Failed verdict is repaired, and this one is {verdict.Outcome}.");
+            return false;
+        }
+
+        var failed = verdict.Results.Where(result => result.Outcome == QualityOutcomes.Failed).Select(result => result.Criterion);
+        if (!repair.Criteria.ToHashSet(StringComparer.Ordinal).SetEquals(failed))
+        {
+            problem = new CheckProblem("repair-criteria", "A repair addresses every criterion that failed, and no other.");
+            return false;
+        }
+
+        var made = visible.Repairs?.Count ?? 0;
+        if (made >= outcome.MaxRepairs)
+        {
+            problem = new CheckProblem("repair-limit", $"Contract '{contract}' allows {outcome.MaxRepairs} repair(s) of the outcome, and {made} were made.");
+            return false;
+        }
+
+        if (visible.OpenRepair is not null || visible.Steps.Any(step => step.Outcome is null))
+        {
+            problem = new CheckProblem("work-unfinished", "A repair starts only after all other work, with an earlier repair, has finished.");
+            return false;
+        }
+
+        if (visible.Steps.FirstOrDefault(step => step.WorkItemName == repair.Target) is not { Agent: not null })
+        {
+            problem = new CheckProblem("repair-agent-unknown", $"No step records which agent finished '{repair.Target}', so nobody can revise it.");
+            return false;
+        }
+
+        var name = RepairWorkItem.NameOf(repair.Target, made + 1);
+        if (name.Length > MaxNameLength)
+        {
+            problem = new CheckProblem("field-too-long", $"The repair's name exceeds {MaxNameLength} characters.");
+            return false;
+        }
+
+        if (NameInUse(visible, name))
+        {
+            problem = new CheckProblem("repair-name-taken", $"The execution already has a work item named '{name}'.");
+            return false;
+        }
+
+        return true;
+    }
+
+    /// <summary>
+    /// What an admitted repair may do, and what nothing else may (ADR-0063, points 10 and 11). Its step runs under the agent it was
+    /// admitted for. It publishes one next version of its target's artifact and none of its own. Once an outcome has a verdict that is not
+    /// Passed, only repairs give it more versions, so none gets round the limit.
+    /// </summary>
+    private static bool TryCheckRepairWork(CommandEnvelope command, ExecutionState visible, out CheckProblem problem)
+    {
+        problem = default;
+        switch (command.Payload)
+        {
+            case BeginStepPayload begin when visible.RepairNamed(begin.WorkItemName) is { } repair && begin.Agent != repair.Agent:
+                problem = new CheckProblem("repair-agent", $"The repair of '{repair.Target}' runs under its agent, '{repair.Agent}'.");
+                return false;
+            case PublishArtifactPayload publish when visible.RepairNamed(publish.WorkItemName) is { } repair:
+                problem = new CheckProblem("repair-artifact", $"A repair publishes the next version of '{repair.Target}', and no artifact of its own.");
+                return false;
+            case PublishArtifactPayload publish when publish.WorkItemName == visible.Outcome?.WorkItemName
+                && (visible.Repairs is { Count: > 0 } || visible.CurrentOutcomeVerdict is { Outcome: not QualityOutcomes.Passed })
+                && !(visible.OpenRepair is { } open && !visible.HasPublished(open.WorkItemName)
+                    && visible.Steps.Any(step => step.WorkItemName == open.WorkItemName && step.Agent == command.Issuer!.Id.Value)):
+                problem = new CheckProblem("repair-required", "An outcome that was not accepted gets another version only from an open repair, once, by the agent of that repair.");
+                return false;
+            default:
+                return true;
+        }
+    }
+
+    /// <summary>Why the budget has no room left for what a repair needs at least, or null when it has.</summary>
+    private CheckProblem? RepairBudgetProblem(RepairNeed need, ExecutionState state)
+    {
+        var calls = _catalog.ReserveModelCall(state.ModelCalls.Count, need.ModelCalls);
+        var money = _catalog.ReserveMoney(state.MoneyCommitted(), need.Usd);
+        var tokens = _catalog.ReserveTokens(state.TokensCommitted(), need.Tokens);
+        return calls == ModelCallBudgetDecision.Exhausted ? new CheckProblem("budget-exhausted", "The repair needs more model calls than the budget has left.")
+            : money == ModelCallBudgetDecision.Exhausted ? new CheckProblem("money-exhausted", "The repair needs more money than the budget has left.")
+            : tokens == ModelCallBudgetDecision.Exhausted ? new CheckProblem("tokens-exhausted", "The repair needs more tokens than the budget has left.")
+            : new[] { calls, money, tokens }.Contains(ModelCallBudgetDecision.Unevaluable)
+                ? new CheckProblem("budget-unevaluable", "The repair cannot be checked against the budget: it does not say what it needs of a limited resource, or a limit cannot be read.")
+                : null;
+    }
+
+    /// <summary>The repair as the kernel records it. The kernel names it, counts its round, and takes its agent from the target's finished step.</summary>
+    private static RepairWorkItem RepairItemFor(ProposeRepairPayload repair, ExecutionState visible)
+    {
+        var round = (visible.Repairs?.Count ?? 0) + 1;
+        var agent = visible.Steps.First(step => step.WorkItemName == repair.Target).Agent!;
+        return new RepairWorkItem(RepairWorkItem.NameOf(repair.Target, round), repair.Target, repair.Kind, round, agent, repair.Answers, repair.Criteria);
+    }
+
+    /// <summary>
+    /// The repair's event: the added work item, the verdict it answers, and the other work items that read the version it replaces. Those
+    /// keep what they made and do not run again (ADR-0063, point 12).
+    /// </summary>
+    private static string RepairEvent(ProposeRepairPayload proposed, RepairWorkItem repair, ExecutionState visible)
+    {
+        bool Read(IReadOnlyList<ArtifactReference>? inputs) => inputs?.Contains(repair.Answers) == true;
+        return JsonSerializer.Serialize(new
+        {
+            workItemName = repair.WorkItemName,
+            origin = RepairWorkItem.Origin,
+            kind = repair.Kind,
+            target = repair.Target,
+            agent = repair.Agent,
+            round = repair.Round,
+            maxRounds = visible.Outcome!.MaxRepairs,
+            contract = visible.Outcome.Contract,
+            answers = new { version = repair.Answers.Version, contentHash = repair.Answers.ContentHash },
+            criteria = repair.Criteria,
+            need = new { modelCalls = proposed.Need.ModelCalls, usd = proposed.Need.Usd, tokens = proposed.Need.Tokens },
+            readBy = visible.Steps
+                .Where(step => Read(step.Inputs) || visible.ModelCalls.Any(call => call.WorkItemName == step.WorkItemName && Read(call.Inputs)))
+                .Select(step => step.WorkItemName),
+        });
+    }
+
     private static bool TryCheckVerdict(CommandEnvelope command, ExecutionState? visible, RecordQualityVerdictPayload verdict, out CheckProblem problem)
     {
         problem = default;
@@ -2723,6 +2957,16 @@ public sealed class AdmissionPipeline
         if (command.Payload is ProposeSplitPayload proposedSplit)
         {
             return TryCheckSplit(command, visible, proposedSplit, out problem);
+        }
+
+        if (command.Payload is ProposeRepairPayload proposedRepair)
+        {
+            return TryCheckRepair(command, visible, proposedRepair, out problem);
+        }
+
+        if (command.Payload is BeginStepPayload or PublishArtifactPayload)
+        {
+            return TryCheckRepairWork(command, visible!, out problem);
         }
 
         if (command.Payload is SetTimerPayload or CancelTimerPayload or FireTimerPayload)
@@ -3053,7 +3297,9 @@ public sealed class AdmissionPipeline
 
         if (start.Outcome is { } outcome)
         {
-            started["outcome"] = new { name = outcome.Name, workItemName = outcome.WorkItemName, contract = outcome.Contract };
+            started["outcome"] = outcome.MaxRepairs == 0
+                ? new { name = outcome.Name, workItemName = outcome.WorkItemName, contract = outcome.Contract }
+                : new { name = outcome.Name, workItemName = outcome.WorkItemName, contract = outcome.Contract, maxRepairs = outcome.MaxRepairs };
         }
 
         return JsonSerializer.Serialize(started);
@@ -3296,6 +3542,7 @@ public sealed class AdmissionPipeline
         CommandTypes.RecordOutcomeVerdict => AdmissionActions.QualityVerdict,
         CommandTypes.RecordArtifactIntegrityFailure => AdmissionActions.FailExecution,
         CommandTypes.ProposeSplit => AdmissionActions.WorkSplit,
+        CommandTypes.ProposeRepair => AdmissionActions.WorkRepair,
         CommandTypes.Delegate => AdmissionActions.Delegate,
         CommandTypes.AcceptDelegation => AdmissionActions.Delegate,
         CommandTypes.DelegateExternal => AdmissionActions.Delegate,

@@ -781,7 +781,7 @@ The outcome is judged after every work item has finished, and the execution comp
 | None failed, and one could not be decided | `Failed` | `Inconclusive` |
 | There is no outcome contract | `Completed` | `NotEvaluated` |
 
-All `require` criteria run, even after one fails, so the reason names everything that did not pass. A judge must be calibrated and independent of the model that wrote the outcome, as at a work gate. Its calls count against the application's budget. The finished work stays readable after a rejection. It is not repaired: `revise` in an outcome's contract is reported and not run yet.
+All `require` criteria run, even after one fails, so the reason names everything that did not pass. A judge must be calibrated and independent of the model that wrote the outcome, as at a work gate. Its calls count against the application's budget. The finished work stays readable after a rejection. It is not repaired yet: the execution records the `revise max N` of the outcome's contract, no run carries it out, and deployment says so.
 
 An execution can also end before its outcome is judged: a work item failed, a person cancelled it, its deadline passed, or its budget was used up. Its acceptance is then `NotEvaluated`, although the outcome has a contract. When the verdict came first, its value stays.
 
