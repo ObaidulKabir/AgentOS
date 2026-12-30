@@ -16,6 +16,9 @@ namespace AgentOS.Agent.Sandbox;
 public sealed class ContainerSandbox : ICommandSandbox
 {
     private const int MaxProcesses = 512;
+
+    /// <summary>128 + SIGKILL: how a command ends that was killed, by whatever.</summary>
+    private const int KilledExitCode = 137;
     private const long MaxTemporaryBytes = 512L * 1024 * 1024;
     private static readonly TimeSpan LongestKept = TimeSpan.FromDays(30);
     private const long MinDiskBytes = 16L * 1024 * 1024;
@@ -234,7 +237,15 @@ public sealed class ContainerSandbox : ICommandSandbox
         }
 
         var state = await StateAsync(container).ConfigureAwait(false);
-        if (state is null || state.Running)
+        for (var asked = 0; asked < 8 && !killed && state is { ExitCode: KilledExitCode, OutOfMemory: false, Running: false, Going: false }; asked++)
+        {
+            // Something killed it. The container tool can end the command before it notes that the memory limit was the reason, or before it
+            // has removed a container that another caller stopped, so it gets a moment to say which.
+            await Task.Delay(250, CancellationToken.None).ConfigureAwait(false);
+            state = await StateAsync(container).ConfigureAwait(false);
+        }
+
+        if (state is null || state.Running || (state.Going && !killed))
         {
             throw new SandboxOutcomeUnknownException($"Command '{command.Name}' was started, and the container tool does not say how it ended.");
         }
@@ -249,7 +260,7 @@ public sealed class ContainerSandbox : ICommandSandbox
             return new SandboxResult(SandboxOutcome.Stopped, null, watch.Elapsed, output.ToString());
         }
 
-        return state is { OutOfMemory: true, ExitCode: 137 }
+        return state is { OutOfMemory: true, ExitCode: KilledExitCode }
             ? new SandboxResult(SandboxOutcome.OutOfMemory, null, watch.Elapsed, output.ToString())
             : new SandboxResult(SandboxOutcome.Exited, state.ExitCode, watch.Elapsed, output.ToString());
     }
@@ -286,7 +297,8 @@ public sealed class ContainerSandbox : ICommandSandbox
         }
     }
 
-    private sealed record ContainerState(bool Running, bool Started, int ExitCode, bool OutOfMemory, string Error);
+    /// <summary><see cref="Going"/>: somebody is removing the container.</summary>
+    private sealed record ContainerState(bool Running, bool Started, bool Going, int ExitCode, bool OutOfMemory, string Error);
 
     private async Task<ContainerState?> StateAsync(string container)
     {
@@ -301,6 +313,7 @@ public sealed class ContainerSandbox : ICommandSandbox
         return new ContainerState(
             state.GetProperty("Running").GetBoolean(),
             state.GetProperty("Status").GetString() != "created" && !state.GetProperty("StartedAt").GetString()!.StartsWith("0001-", StringComparison.Ordinal),
+            state.GetProperty("Status").GetString() is "removing" or "dead",
             state.GetProperty("ExitCode").GetInt32(),
             state.GetProperty("OOMKilled").GetBoolean(),
             state.GetProperty("Error").GetString() ?? "");

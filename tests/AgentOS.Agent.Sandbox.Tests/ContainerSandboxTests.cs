@@ -156,6 +156,29 @@ public class ContainerSandboxTests
         Assert.Contains(tool.Calls, call => call is ["rm", "--force", ..]);
     }
 
+    [Theory]
+    [InlineData("killed,killed,memory", SandboxOutcome.OutOfMemory)]
+    [InlineData("killed", SandboxOutcome.Exited)]
+    [InlineData("killed,killed,gone", null)]
+    [InlineData("killed,removing", null)]
+    public async Task AKilledCommandIsReportedOnlyOnceTheContainerToolSaysWhy(string states, SandboxOutcome? expected)
+    {
+        // Docker can end a command first, and say later that memory was the reason or that somebody else stopped it.
+        var (sandbox, tool, _) = await StartAsync();
+        tool.Ready = tool.ReadsInput = true;
+        await sandbox.OpenAsync(Scope, Workspace() with { Location = Directory.CreateTempSubdirectory("aos-empty-").FullName });
+        tool.States = new Queue<string>(states.Split(','));
+        var running = sandbox.RunAsync(Scope, "k", Command("true"), workspaceUsed: false);
+        if (expected is null)
+        {
+            await Assert.ThrowsAsync<SandboxOutcomeUnknownException>(() => running);
+            return;
+        }
+
+        var result = await running;
+        Assert.Equal((expected.Value, expected == SandboxOutcome.Exited ? 137 : (int?)null), (result.Outcome, result.ExitCode));
+    }
+
     [Fact]
     public async Task AFolderThatCannotBeCopiedIsRefusedAndNothingIsLeft()
     {
@@ -237,6 +260,9 @@ public class ContainerSandboxTests
 
         public bool ReadsInput { get; set; }
 
+        /// <summary>What the container tool says about a command that ended, one answer after another; the last one stays.</summary>
+        public Queue<string>? States { get; set; }
+
         public List<IReadOnlyList<string>> Calls { get; } = [];
 
         public required string Probe { get; init; }
@@ -265,6 +291,14 @@ public class ContainerSandboxTests
             var result = arguments switch
             {
                 ["info", ..] => Say(JsonSerializer.Serialize(Info)),
+                ["container", "inspect", ..] when States is { } states => (states.Count > 1 ? states.Dequeue() : states.Peek()) switch
+                {
+                    "gone" => new HostResult(1, "", "no such container"),
+                    var state => Say(JsonSerializer.Serialize(new
+                    {
+                        Status = state == "removing" ? state : "exited", Running = false, StartedAt = "2026-01-01T00:00:00Z", ExitCode = 137, OOMKilled = state == "memory", Error = "",
+                    })),
+                },
                 ["image", "inspect", ..] => Say("null"),
                 ["ps", ..] or ["volume", "ls", ..] => Say(Listed),
                 ["volume", "create", ..] when Volumes.Add(arguments[^1]) => Say(arguments[^1]),
