@@ -47,6 +47,16 @@ public class CommandRunTests
         Assert.True(types.IndexOf(EventTypes.CommandRunStarted) < types.IndexOf(EventTypes.CommandRunCompleted));
     }
 
+    [Fact]
+    public async Task AKilledCommandWithoutAReasonSaysWhatIsKnown()
+    {
+        var gateway = new ScriptGateway([Run("r1", """{"command":"Build"}"""), Text("done")]);
+        var (deployment, _, runner) = await Setup(gateway, new FakeSandbox { Result = new(SandboxOutcome.Exited, 137, TimeSpan.FromSeconds(2), "so far") }, "allow run Build");
+        var recorded = (await RunPlan(runner, deployment)).State!.CapabilityCallOf("code", Key)!;
+        Assert.Equal(200, recorded.Status);
+        Assert.Equal("exit code 137 after 2.0 s: it was killed, most often for passing its memory limit, and may not have finished\nso far", recorded.Body);
+    }
+
     [Theory]
     [InlineData(SandboxOutcome.Stopped, 408, "stopped at its time limit")]
     [InlineData(SandboxOutcome.OutOfMemory, 507, "killed at its memory limit")]

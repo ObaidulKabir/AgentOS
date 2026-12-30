@@ -3183,6 +3183,8 @@ public sealed class AdmissionPipeline
         var ran = (ended.DurationMs / 1000m).ToString("0.0", CultureInfo.InvariantCulture) + " s";
         var ending = ended.Outcome switch
         {
+            // 128 + SIGKILL. The container tool does not always say that the memory limit was the reason, so the answer says what is known.
+            CommandRunOutcomes.Exited when ended.ExitCode == 137 => $"exit code 137 after {ran}: it was killed, most often for passing its memory limit, and may not have finished",
             CommandRunOutcomes.Exited => $"exit code {ended.ExitCode!.Value.ToString(CultureInfo.InvariantCulture)} after {ran}",
             CommandRunOutcomes.Stopped => $"stopped at its time limit, after {ran}; it did not finish",
             CommandRunOutcomes.OutOfMemory => $"killed at its memory limit, after {ran}; it did not finish",

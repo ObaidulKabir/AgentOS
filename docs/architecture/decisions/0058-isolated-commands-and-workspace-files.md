@@ -183,6 +183,7 @@ The isolation table puts "run this generated code" under T2 (micro-VM). This ADR
 - **Podman (decision 1)** is not supported yet.
 - **Server mode (decisions 12 and 14)** checks for gVisor and for a container tool without root, and its isolation is tested under gVisor in CI. But a container tool without root cannot attach the fixed-size disk, so a real server is refused at start until slice 6 brings the separate sandbox host. It fails closed.
 - **The review window (decision 15)** is not built. The workspace is deleted when the execution ends, because nothing can read it before slice 4. The workspace of an execution that was cut off stays until it is resumed and ends, or for 30 days.
+- **The reason a command was killed** is not always known. Docker sometimes does not say that the memory limit was the reason, and under gVisor it may not say so either. The result is then exit code 137, and the answer says that this usually means the memory limit.
 - **The time and CPU charge (decision 11)** is not built. The disk and time limits hold.
 
 **Timings (decision 12).** Measured on 2026-12-29 by the `Sandbox timing` workflow ([run 52632222669](https://github.com/ObaidulKabir/AgentOS/actions/runs/52632222669)): `dotnet build` and `dotnet test` of `tests/AgentOS.Language.Tests` on a GitHub runner, without network. It is one run, so the numbers are approximate.
