@@ -30,9 +30,11 @@ public sealed partial class StandardLoop
     /// <param name="OfferingId">The offering that wrote the content; a judge must be independent of it.</param>
     /// <param name="Read">The versions the work item read, which the criteria read too (ADR-0041).</param>
     /// <param name="Type">The declared type that <paramref name="Content"/> was checked against and is written in, or null for text.</param>
+    /// <param name="MaxFailedAttempts">How many failed attempts a judge call of this work gets, or null for the loop's default.</param>
     private sealed record JudgedWork(
         string Kind, string WorkItemName, int Number, string Content, string OfferingId, GateDefinition Contract,
-        IReadOnlyList<ArtifactReference>? Read, decimal? ReserveUsd, IReadOnlyDictionary<string, long>? OutputLimits, IDeclaredResult? Type = null)
+        IReadOnlyList<ArtifactReference>? Read, decimal? ReserveUsd, IReadOnlyDictionary<string, long>? OutputLimits, IDeclaredResult? Type = null,
+        int? MaxFailedAttempts = null)
     {
         public const string Gate = "gate";
         public const string Outcome = "outcome";
@@ -137,7 +139,7 @@ public sealed partial class StandardLoop
         var type = step.Result is { Type: { IsJson: true } declared } ? declared : null;
         var work = new JudgedWork(
             JudgedWork.Gate, step.WorkItemName, draft.Turn, step.Result?.Type.Check(draft.Content!).Published ?? draft.Content!, draft.OfferingId, step.Gate!,
-            step.Inputs, step.ReserveUsd, step.OutputLimits, type);
+            step.Inputs, step.ReserveUsd, step.OutputLimits, type, step.MaxFailedAttempts);
         var (judged, result, failed) = await EvaluateAsync(start, tenant, engine, executionId, correlationId, work, state, criterion, cancellationToken).ConfigureAwait(false);
         if (failed is not null)
         {
@@ -378,7 +380,7 @@ public sealed partial class StandardLoop
 
         if (journal.Content is null)
         {
-            if (journal.FailedAttempts >= _maxFailedAttempts)
+            if (journal.FailedAttempts >= (work.MaxFailedAttempts ?? _maxFailedAttempts))
             {
                 return (null, null, false, GaveUp(start, journal, state));
             }
@@ -407,7 +409,7 @@ public sealed partial class StandardLoop
                 }
 
                 var counted = noted.State.ModelCalls.First(call => call.WorkItemName == key && call.Turn == attempt);
-                return (null, null, false, counted.FailedAttempts >= _maxFailedAttempts
+                return (null, null, false, counted.FailedAttempts >= (work.MaxFailedAttempts ?? _maxFailedAttempts)
                     ? GaveUp(start, counted, noted.State)
                     : new LocalRunResult(false, start, null, null, ex.Message, noted.State));
             }

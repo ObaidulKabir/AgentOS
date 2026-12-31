@@ -330,7 +330,8 @@ application Briefing {
 ```ebnf
 applicationDecl   = "application" Identifier "{" { applicationMember } "}" ;
 applicationMember = requiresDecl | inputDecl | outputDecl | configDecl | budgetDecl
-                  | spaceDecl | objectiveDecl | policyDecl | reaction ;
+                  | spaceDecl | objectiveDecl | policyDecl | reaction | attemptsLimit ;
+attemptsLimit   = "attempts" "max" [ "-" ] IntLiteral ;
 requiresDecl    = "requires" ( "role" Identifier | "source" Identifier ":" typeRef ) ;
 inputDecl       = "input" Identifier ":" typeRef [ "=" expression ] ;
 outputDecl      = "output" Identifier ":" typeRef [ "=" expression ] ;
@@ -343,7 +344,7 @@ objectiveKind   = "achievement" | "maintenance" | "optimization" | "reactive" ;
 outcomeDecl     = "outcome" Identifier "=" expression [ "accept" expression ] ;
 workDecl        = "work" Identifier "=" Identifier "(" argumentList ")" "by" Identifier { workClause } ;
 workClause      = "after" Identifier [ "soft" ] | "accept" expression ;
-policyDecl      = "policy" Identifier ruleBlock ;
+policyDecl      = "policy" Identifier "{" { rule | attemptsLimit } "}" ;
 reaction        = "on" eventPattern [ "where" expression ] "{" { command } "}" ;
 eventPattern    = Identifier { "." ( Identifier | "*" ) } ;
 command         = "switch" Identifier "to" "profile" Identifier
@@ -353,6 +354,8 @@ command         = "switch" Identifier "to" "profile" Identifier
                 | ( "cancel" | "suspend" | "resume" | "reoptimize" ) [ Identifier ]  (* the argument only on the same line *)
                 | "request" "revision" "of" Identifier ;
 ```
+
+**Attempt limit.** `attempts max N` in an application, or in a policy, is how many times one model call may be tried. `N` is the total number of tries and must be a whole number from 1 to 2,147,483,647. A policy may lower the application's limit and never raise it. A contract's `retry max` is a different clause: it counts extra tries after the first.
 
 **Inputs, outputs and config.** `input`, `output` and `config` each declare a name, a type and an optional value.
 
@@ -976,7 +979,7 @@ An application body has something an application cannot hold.
 
 - **Severity:** error, from the parser.
 - **Message:** `'{word}' is not a supported application member yet (context is not implemented)`
-- **Cause:** An application holds `requires`, `input`, `config`, `output`, `budget`, `space`, `policy`, `objective` and `on`. The code is reported for each token.
+- **Cause:** An application holds `requires`, `input`, `config`, `output`, `budget`, `space`, `policy`, `objective`, `on` and `attempts max`. The code is reported for each token.
 - **Fix:** A time limit is a budget dimension: `budget { wallTime <= 30 min }`.
 
 ```aol error AOL2009
@@ -1451,7 +1454,7 @@ This example is the text of a guard, not a module:
 event.scope == execution done
 ```
 
-### Checking what declarations mean: AOL3001 to AOL3053
+### Checking what declarations mean: AOL3001 to AOL3055
 
 #### AOL3001
 
@@ -2769,6 +2772,73 @@ artifact Invoice {
 }
 ```
 
+#### AOL3054
+
+An attempt limit is below 1, or too large to keep.
+
+- **Severity:** error, from the parser or the checker.
+- **Message:** `Attempt limit must be at least 1, found {n}`
+- **Message:** `Attempt limit in policy '{name}' must be at least 1, found {n}`
+- **Message:** `Attempt limit must be a whole number from 1 to {max}, found {n}`
+- **Cause:** `attempts max N` counts the total tries of one model call. `N` must be from 1 to 2,147,483,647. A larger number is refused instead of being cut down.
+- **Fix:** Write a whole number of at least 1, such as `attempts max 2`.
+
+```aol error AOL3054
+module ref.errors
+
+application Briefing {
+  attempts max 0
+}
+```
+
+```aol error AOL3054
+module ref.errors
+
+application Briefing {
+  policy Strict {
+    attempts max -1
+  }
+}
+```
+
+```aol error AOL3054
+module ref.errors
+
+application Briefing {
+  attempts max 4294967297
+}
+```
+
+#### AOL3055
+
+An application or a policy declares `attempts max` more than once.
+
+- **Severity:** error, from the parser.
+- **Message:** `Application '{name}' declares 'attempts max' more than once`
+- **Message:** `Policy '{name}' declares 'attempts max' more than once`
+- **Cause:** One application, and each policy, holds at most one attempt limit.
+- **Fix:** Keep one `attempts max` clause and remove the others.
+
+```aol error AOL3055
+module ref.errors
+
+application Briefing {
+  attempts max 2
+  attempts max 3
+}
+```
+
+```aol error AOL3055
+module ref.errors
+
+application Briefing {
+  policy Strict {
+    attempts max 2
+    attempts max 1
+  }
+}
+```
+
 ## Appendix: where each rule is in the compiler
 
 The lexer is [`Lexer.cs`](../../src/AgentOS.Language/Syntax/Lexer.cs) and the parser is [`Parser.cs`](../../src/AgentOS.Language/Syntax/Parser.cs). Each lexing and parsing method is listed with the rules it implements. The test fails when a method is missing from this table, or when a rule is missing from the table or the grammar, so a change to the compiler shows up here.
@@ -2806,6 +2876,8 @@ The lexer is [`Lexer.cs`](../../src/AgentOS.Language/Syntax/Lexer.cs) and the pa
 | `ParseAutonomyBlock` | `ruleBlock`, `rule`, `ruleWords` |
 | `ParseAgentProfile` | `agentProfile` |
 | `ParsePolicy` | `policyDecl` |
+| `ParseAttemptsLimit` | `attemptsLimit` |
+| `ParseSingleAutonomyRule` | `rule`, `ruleWords` |
 | `ParseReaction` | `reaction`, `eventPattern` |
 | `ParseCommand` | `command` |
 | `ParseEvaluatorDecl` | `evaluatorDecl`, `evaluatorBody` |

@@ -188,6 +188,8 @@ aos: run failed — Policy denies this action.
 
 An action that no policy mentions is allowed, so only `deny` and `require approval` limit a run. As with autonomy, a conditional `deny` applies every time until conditions are evaluated.
 
+An application may declare how many times one model call is tried: `attempts max 2`. `N` is the total number of tries. A policy may write the same clause to lower that limit; a higher policy limit never raises the application's. A limit below 1 is an error. When nothing declares a limit, a model call still gets three failed attempts. In a contract, `retry max` still means extra tries after the first, which is a different number.
+
 A budget of `modelCalls <= n` counts each work item's model call. The call is reserved before it starts, and it stays counted after the response is recorded. This module allows one call, so the second work item is refused:
 
 ```aol
@@ -426,7 +428,7 @@ curl -N -H "X-AgentOS-Tenant: local" -H "X-AgentOS-Principal: aos-api" http://12
 
 `AGENTOS_RECORDING` takes what `aos run --local --recording` takes, as a `;`-separated list: one file for every call, and `offering=file` entries for one offering each, such as a gate's judge. `AGENTOS_QUALITY` names the quality setup that binds the gates' evaluators, as `--quality` does. [Run Agent OS on one machine](../operations/single-machine.md) uses both to host Market Brief in a container.
 
-The start is admitted, then a background worker runs the work items under the same autonomy, policy and budget rules as `aos run`, and the stream closes after `Execution.Completed` (or `Execution.Failed` when governance refuses a work item). A start naming any other application is refused with 404 before anything is written. Sending the same start again resumes an execution that stopped before finishing, for example because a model call failed; it does nothing to a finished one. A model call gets three failed attempts in all, counted across resumes; the third fails the execution with `Execution.Failed`, naming the work item and the last failure. The input is stored when the execution is created, so a resuming start needs no input, and an input it does send is ignored.
+The start is admitted, then a background worker runs the work items under the same autonomy, policy and budget rules as `aos run`, and the stream closes after `Execution.Completed` (or `Execution.Failed` when governance refuses a work item). A start naming any other application is refused with 404 before anything is written. Sending the same start again resumes an execution that stopped before finishing, for example because a model call failed; it does nothing to a finished one. A model call gets three failed attempts in all, counted across resumes, unless the application or a policy declares `attempts max N`; the last allowed failure fails the execution with `Execution.Failed`, naming the work item and the last failure. The input is stored when the execution is created, so a resuming start needs no input, and an input it does send is ignored.
 
 `AGENTOS_APP` can also name a package built by `aos build` (ADR-0045). The API checks it against its lock and hosts the application read from its CSM, with no compiler step, and prints the package's identity and version. An altered package stops the API before it starts: the message names the entry and the reason, and the exit code is 1. Each execution records the package it started from, and `GET /v1/executions/{id}` returns it as `package`, with its `identity` (the SHA-256 of the lock) and `version`; an execution hosted from source has `"package": null`. A host running another package, or source, does not resume a running execution: the repeated start gets `409` naming both. A finished execution is still returned as before.
 
@@ -892,7 +894,7 @@ A work item may depend on another. Writing `gather.output` in a later call makes
 
 Objective kinds are `achievement`, `maintenance`, `optimization`, and `reactive`. The local runner executes the achievement work items of the first achievement objective, each as soon as its dependencies have published, so independent items run concurrently. It reports any other objective, and any other application in the module, as not run.
 
-A policy is a named `allow` / `deny` block, the same shape as autonomy. The local run enforces it after autonomy. `deny` wins, and an action no policy mentions is allowed.
+A policy is a named `allow` / `deny` block, the same shape as autonomy. The local run enforces it after autonomy. `deny` wins, and an action no policy mentions is allowed. A policy may also write `attempts max N` to lower the application's model-call attempt limit.
 
 A reaction listens for an event. The family before the first dot must be one the runtime knows, such as `Budget` or `Execution`. `Budget.*` listens for every event in that family. The body may only issue the commands below. A run carries out `switch`, and `cancel` for the whole execution, and reports the others as not run.
 

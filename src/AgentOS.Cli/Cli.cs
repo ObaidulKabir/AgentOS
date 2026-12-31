@@ -783,7 +783,7 @@ public static class Cli
             }
         }
 
-        var result = await new LocalWorkRunner(pipeline, gateway, tools: tools, sandbox: sandbox).RunPlanAsync(
+        var result = await new LocalWorkRunner(pipeline, gateway, deployment.MaxModelCallAttempts, tools: tools, sandbox: sandbox).RunPlanAsync(
             deployment.Tenant,
             deployment.Host,
             executionId,
