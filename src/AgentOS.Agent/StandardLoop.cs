@@ -13,7 +13,10 @@ namespace AgentOS.Agent;
 /// </param>
 /// <param name="WithApplicationInput">True when <paramref name="InputText"/> holds the application's input beside the versions in <paramref name="Inputs"/>.</param>
 /// <param name="Result">How the final answer is checked against its declared type (ADR-0065). Null for a result that is plain text, which is published as it is.</param>
-/// <param name="AgentReserveUsd">Overrides <paramref name="ReserveUsd"/> for the assignee's calls, not for gate judges.</param>
+/// <param name="AgentLimitUsd">
+/// The assignee's spend limit on this work item (ADR-0067). Each of its calls then reserves <paramref name="ReserveUsd"/> or what is left of
+/// the limit, whichever is less. Null when there is no limit, or when the reservation was given explicitly. Gate judges are not affected.
+/// </param>
 public sealed record WorkStep(
     string ApplicationName,
     string WorkItemName,
@@ -34,7 +37,7 @@ public sealed record WorkStep(
     IReadOnlyList<RunnableCommand>? Commands = null,
     bool WithApplicationInput = false,
     DeclaredAnswer? Result = null,
-    decimal? AgentReserveUsd = null);
+    decimal? AgentLimitUsd = null);
 
 /// <summary>
 /// The command that opens the execution. Every run re-sends it with the same key, which the
@@ -422,7 +425,7 @@ public sealed partial class StandardLoop
             type: CommandTypes.BeginModelCall,
             revision: state.Revision,
             payload: new BeginModelCallPayload(
-                step.WorkItemName, offeringId, callKey, step.AgentReserveUsd ?? step.ReserveUsd, turn,
+                step.WorkItemName, offeringId, callKey, ReserveUsdFor(step, state, issuer.Id, turn), turn,
                 Inputs: step.Inputs, Reads: ReadsOf(step, state),
                 FallbackFrom: fallbackFrom, FallbackReason: fallbackReason,
                 ReserveTokens: ReserveTokensFor(step, state, offeringId)),
@@ -433,6 +436,29 @@ public sealed partial class StandardLoop
         }
 
         return (begun.State, null);
+    }
+
+    /// <summary>
+    /// The money to reserve for the agent's next call, worked out from the journal alone, so a host that takes the run over gets the same
+    /// amount. When less is left of the agent's limit than its dearest call here has cost, this asks for that cost. It does not fit, so
+    /// admission refuses the call and records why (ADR-0067).
+    /// </summary>
+    private static decimal? ReserveUsdFor(WorkStep step, ExecutionState state, PrincipalId agent, int turn)
+    {
+        if (step.AgentLimitUsd is not { } limit)
+        {
+            return step.ReserveUsd;
+        }
+
+        var usual = Math.Min(limit, step.ReserveUsd ?? limit);
+        if (state.AssignmentSpend(step.WorkItemName, agent, turn) is not { } spend)
+        {
+            // Earlier spend is unknown. Admission refuses the call for that reason, whatever it reserves.
+            return usual;
+        }
+
+        var left = limit - spend.Committed;
+        return left < spend.Dearest ? spend.Dearest : Math.Min(usual, left);
     }
 
     /// <summary>

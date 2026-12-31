@@ -25,6 +25,7 @@
     <Compile Include="..\CalibrationFixture.cs" Link="CalibrationFixture.cs" />
     <Compile Include="..\TypedAnswers.cs" Link="TypedAnswers.cs" />
     <Compile Include="..\TypedResultScenarios.cs" Link="TypedResultScenarios.cs" />
+    <Compile Include="..\AssignmentSpendScenarios.cs" Link="AssignmentSpendScenarios.cs" />
     <Compile Include="..\ToolRuleScenarios.cs" Link="ToolRuleScenarios.cs" />
   </ItemGroup>
 

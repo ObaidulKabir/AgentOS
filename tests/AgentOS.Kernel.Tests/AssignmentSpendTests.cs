@@ -120,6 +120,19 @@ public class AssignmentSpendTests
     }
 
     [Fact]
+    public void TheDearestCallLeavesOutAReplacedTurnAndIsUnknownWhenACostIs()
+    {
+        static ModelCallJournal Call(int turn, string? content, decimal? reserved, decimal? actual, int failed = 0, PrincipalId? by = null) =>
+            new("brief", "pinned", "model:" + turn, content, ReservedUsd: reserved, ActualUsd: actual, FailedAttempts: failed, Turn: turn, RequestedBy: by ?? Agent);
+        var state = new ExecutionState(Execution, Tenant, "app", ExecutionPhase.Running, 1, [],
+            [Call(1, "a", 1m, 0.4m), Call(2, null, 0.9m, null, failed: 1), Call(3, "b", 0.6m, null), Call(4, "c", 2m, 1.9m, by: Other)], [], "topic");
+
+        Assert.Equal((1.0m, 0.6m), state.AssignmentSpend("brief", Agent, 4));
+        Assert.Equal((0m, 0m), state.AssignmentSpend("notes", Agent, 1));
+        Assert.Null((state with { ModelCalls = [.. state.ModelCalls, Call(5, "d", null, null)] }).AssignmentSpend("brief", Agent, 6));
+    }
+
+    [Fact]
     public async Task ConcurrentIntentAndRetryDoNotAddAnotherReservation()
     {
         var (pipeline, store, state) = await OpenAsync();

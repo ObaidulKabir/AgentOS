@@ -419,7 +419,7 @@ public sealed record Deployment(
     }
 
     /// <summary>The plan with one pinned offering for every model call (M1/M2: no model selection yet).</summary>
-    /// <param name="reserveUsd">The requested reservation before a model call is sent. If omitted, use a share of the application's limit, also counting judges. An agent's default is at most its own readable assignment cap.</param>
+    /// <param name="reserveUsd">The requested reservation before a model call is sent. If omitted, use a share of the application's limit, also counting judges. An agent with a readable assignment cap reserves at most what is left of it (ADR-0067).</param>
     /// <param name="offerings">When present, each work item carries that catalog's fallback chains (ADR-0048).</param>
     public IReadOnlyList<PlannedWork> PlanWith(
         string pinnedOfferingId, decimal? reserveUsd = null, IReadOnlyDictionary<(string Agent, string Profile), string>? profileOfferings = null,
@@ -449,9 +449,7 @@ public sealed record Deployment(
             item.TextInputs,
             types.TryGetValue(item.WorkItemName, out var type) ? new DeclaredAnswer(type, QualityGates.EnginePrincipal) : null,
             types.Count > 0 ? types : null,
-            AgentReserveUsd: reserveUsd is null && Catalog.AssignmentSpendHardLimit(new PrincipalId(item.Assignee)) is { } cap
-                ? Math.Min(cap, reserve ?? cap)
-                : null)).ToArray();
+            AgentLimitUsd: reserveUsd is null ? Catalog.AssignmentSpendHardLimit(new PrincipalId(item.Assignee)) : null)).ToArray();
     }
 
     /// <summary>The outcome as a run checks it. Each judge call reserves what a work item's call does (see <see cref="PlanWith"/>).</summary>

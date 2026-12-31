@@ -327,11 +327,11 @@ dotnet run --project src/AgentOS.Cli -- run --local samples/MarketBrief/MarketBr
 
 `wallTime <= deadline` gives the execution 30 minutes, the default of its `deadline` input, counted from its start. A timer stored with the execution holds the deadline. When it fires, the execution fails with the reason, and an open model call is stopped. Running the program again does not give it more time. A limit can also be written directly, as in `wallTime <= 10 min`.
 
-A token limit, `tokens <= n`, is enforced: each call reserves its request (about four characters per token) plus the offering's `maxOutputTokens` before it is sent, then settles at the tokens the provider reports, or keeps the whole reservation when usage is missing. A reservation that would pass the limit is refused. The money limit is enforced: each planned call reserves an equal share of it before the call is sent, and a call is refused when its share no longer fits. After the call, its real cost replaces the reservation when the provider connection gives a price (see [Call a real model](#call-a-real-model)); otherwise the reservation counts as the cost. A call that costs more than was left keeps its response, and the next call is refused. Other budget dimensions, and the per-agent `spend` rules, are not enforced yet and are reported.
+A token limit, `tokens <= n`, is enforced: each call reserves its request (about four characters per token) plus the offering's `maxOutputTokens` before it is sent, then settles at the tokens the provider reports, or keeps the whole reservation when usage is missing. A reservation that would pass the limit is refused. The money limit is enforced: each planned call reserves an equal share of it before the call is sent, and a call is refused when its share no longer fits. After the call, its real cost replaces the reservation when the provider connection gives a price (see [Call a real model](#call-a-real-model)); otherwise the reservation counts as the cost. A call that costs more than was left keeps its response, and the next call is refused. An agent's own `spend` limit is checked as well, as described under [Capabilities and agents](#capabilities-and-agents). Other budget dimensions are not enforced yet and are reported.
 
 `warn at 80%` raises `Budget.ThresholdReached` once, after the work item during which money (spent plus reserved) or model calls reached that share of the limit. A reaction on it may `switch` an agent to one of its profiles, which affects work not yet started. With a pinned `--offering`, say which offering a profile uses with `--profile-offering Writer.fast=<offering id>`; without it the switch is recorded and the offering stays the same. With [`--offerings`](#let-agent-os-choose-the-model), the profile's own requirements choose instead. The REST API cannot map a profile to a pinned offering. A reaction on any other event runs too, and may `switch` a profile or `cancel` the execution. The other reaction commands are reported as not run.
 
-The gate judges the draft before it is published. With only a recording this run fails, because nothing tells it how to run the contract's evaluators. A mandatory criterion that cannot run is `Inconclusive`, and an inconclusive draft never passes. The Writer is asked to revise, until the next call no longer fits the money limit: a recording reports no cost, so every reservation counts as spend. After the warnings, the error stream holds the progress and the reason. Here the two answers are shortened:
+The gate judges the draft before it is published. With only a recording this run fails, because nothing tells it how to run the contract's evaluators. A mandatory criterion that cannot run is `Inconclusive`, and an inconclusive draft never passes. The Writer is asked to revise, but its next call no longer fits its limit of 3 USD per assignment: a recording reports no cost, so the reservation of its first call counts as spend, and that was the whole limit. After the warnings, the error stream holds the progress and the reason. Here the two answers are shortened:
 
 ```text
 aos: progress of execution market-brief before it failed:
@@ -350,13 +350,8 @@ event 12 ModelCall.Completed
 event 13 Quality.VerdictRecorded
 event 14 Quality.VerdictRecorded
 event 15 Quality.GateDecided
-event 16 ModelCall.IntentRecorded
-event 17 ModelCall.Completed
-event 18 Quality.VerdictRecorded
-event 19 Quality.VerdictRecorded
-event 20 Quality.GateDecided
-event 21 CommandRejected
-event 22 Execution.Failed
+event 16 CommandRejected
+event 17 Execution.Failed
 aos: work 'gather' finished:
 # topic
 EU payments
@@ -367,13 +362,13 @@ aos:   Fields the type does not have: topic, claims
 aos: quality check 'CitationCoverage': Inconclusive (Evaluator 'CitationCoverage' is not bound to a built-in in this deployment.)
 aos: last draft of 'compose', not published:
 ...
-aos: cost so far: 0 USD for 0 answered model calls; 3 more reported no cost
+aos: cost so far: 0 USD for 0 answered model calls; 2 more reported no cost
 aos: acceptance NotEvaluated
 aos: outcome brief is the output of compose, which published nothing
-aos: run failed — The call's reservation would exceed the money budget.
+aos: run failed — The call's reservation would exceed this agent's assignment spend limit.
 ```
 
-The recording holds the fields of both artifacts, because it answers both work items. `declared-type` is the [check of an answer against its type](#answers-that-must-fit-their-type). With `pinned.txt`, whose text is no JSON, the run stops at `gather` instead, after two more tries.
+The recording holds the fields of both artifacts, because it answers both work items. `declared-type` is the [check of an answer against its type](#answers-that-must-fit-their-type). With `pinned.txt`, whose text is no JSON, the run stops at `gather` instead: the answer does not fit its type, and the Researcher's limit of 2 USD has no room left for a new try.
 
 To run the gate, give the run a quality file with `--quality`. The file binds each evaluator to a built-in check, and holds the calibration record that a model judge needs before it may decide a mandatory criterion. The [Market Brief smoke test](../../samples/MarketBrief/smoke/README.md) runs the whole gate against a real provider, and the [calibration guide](../operations/calibration.md) shows how to measure the judge.
 
@@ -728,6 +723,8 @@ agent Researcher {
 ```
 
 Use `allow spend <= N USD per assignment` in the agent's autonomy block to limit its model-call spend on one work item in one execution. It does not grant `call`. A pending call counts at its reservation; a settled call counts at its reported cost, or keeps the reservation if cost is not reported. The smallest composed cap wins. An unreadable cap, missing reservation or unknown earlier spend refuses a new call at the budget stage.
+
+Before each call, the agent reserves the application's share for one call, or what is left of its own cap if that is less. So it can make many cheap calls, for example after tool answers and new tries. A call is refused, and the run fails, when less is left than the agent's dearest call on that work item has cost. With a cap of 2 USD and calls of 0.80 and 0.50 USD, 0.70 USD is left, so there is no third call. A running call is not stopped: if it costs more than was left, the agent goes over its cap by the difference, and gets no further call. The application's `money` limit is checked as well, and can refuse a call first.
 
 An agent may ask a person a question while it works. Write `allow ask by role <role>`, where the role is one the application declares with `requires role` and the access registry binds to people. The agent is then offered a built-in tool, `ask_person`, with a `question` and optional `choices`. Its tool round waits until a person holding the role answers, and the answer comes back to the model as the tool's result, marked as a person's answer and as data, not instructions. Only the first answer counts. An `allow ask` that does not name a role is a compile error (AOL3032), because no one could answer. `deny ask` and `require approval ask` need no role. Without an `ask` rule, the agent may not ask.
 

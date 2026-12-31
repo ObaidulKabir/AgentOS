@@ -190,7 +190,7 @@ public class CliProviderTests
             offerings = new Dictionary<string, object>
             {
                 ["brief"] = new { apiBaseUrl = baseUrl, modelId = "local-model", apiKeyEnv = keyVariable, usdPerMillionInputTokens = 2, usdPerMillionOutputTokens = 10 },
-                ["judge"] = new { apiBaseUrl = baseUrl, modelId = "judge-model", apiKeyEnv = keyVariable },
+                ["judge"] = new { apiBaseUrl = baseUrl, modelId = "judge-model", apiKeyEnv = keyVariable, usdPerMillionInputTokens = 2, usdPerMillionOutputTokens = 10 },
             },
         }));
         return path;

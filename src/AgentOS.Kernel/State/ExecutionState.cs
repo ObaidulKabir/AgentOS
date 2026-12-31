@@ -454,9 +454,17 @@ public sealed record ExecutionState(
     /// A failed turn being replaced releases its reservation on commit. Unknown legacy cost or attribution
     /// is not treated as free.
     /// </summary>
-    public decimal? AssignmentMoneyCommitted(string workItemName, PrincipalId agent, int nextTurn)
+    public decimal? AssignmentMoneyCommitted(string workItemName, PrincipalId agent, int nextTurn) =>
+        AssignmentSpend(workItemName, agent, nextTurn)?.Committed;
+
+    /// <summary>
+    /// What <see cref="AssignmentMoneyCommitted"/> counts, with the dearest of those calls. A call without a known cost
+    /// counts at its reservation in both.
+    /// </summary>
+    public (decimal Committed, decimal Dearest)? AssignmentSpend(string workItemName, PrincipalId agent, int nextTurn)
     {
         decimal total = 0;
+        decimal dearest = 0;
         foreach (var call in ModelCalls)
         {
             if (call.WorkItemName != workItemName || (call.RequestedBy is { } caller && caller != agent))
@@ -481,9 +489,10 @@ public sealed record ExecutionState(
             }
 
             total += cost.Value;
+            dearest = Math.Max(dearest, cost.Value);
         }
 
-        return total;
+        return (total, dearest);
     }
 
     /// <summary>
