@@ -79,7 +79,9 @@ try {
 
   const check = await request(4, "tools/call", { name: "aol_check", arguments: { path: file } });
   assert.notEqual(check.isError, true, JSON.stringify(check.content));
-  assert.deepEqual(check.structuredContent, { passed: true, diagnostics: [] });
+  // Only what this check is about: a later version may add fields to the reply.
+  assert.equal(check.structuredContent.passed, true);
+  assert.deepEqual(check.structuredContent.diagnostics, []);
 
   stage = "shut down on EOF";
   server.stdin.end();
