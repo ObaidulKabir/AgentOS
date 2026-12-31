@@ -37,6 +37,8 @@ unset AOS_RELEASE_TAG AOS_RELEASE_METADATA
 
 The tag supplies the Markdown documentation and recorded CLI sample. The build rejects unpublished or mismatched release metadata and missing release assets. Download links point to the original GitHub release assets, the matching NuGet version (when published there), and the versioned GHCR image. The site does not copy release assets or embed remote images or scripts.
 
+A build for a release also writes `/aol.txt`: the release's AOL guide and reference in one plain-text file, with a summary of what AOL can do, so an AI agent needs only that address. Get started links to it. `scripts/aol.mjs` names the guide sections in that summary, and a test fails when one of them is renamed or removed.
+
 Run **Website → Run workflow** with the published tag to verify the site and run its recorded sample from the released Linux binary in an empty directory with networking disabled. The Release workflow starts this run itself, on `master`, once it has published a release: its `update-website` job runs the workflow with the new tag, because a release created with the repository’s `GITHUB_TOKEN` does not trigger a second workflow on its own. A release that a person publishes triggers the job directly. Once publishing is on (below), each of these paths deploys the site after the check passes.
 
 ## Publish to agent4world.com
