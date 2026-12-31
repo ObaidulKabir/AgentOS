@@ -6,6 +6,7 @@ import { downloads, findOnNuGet, getStarted, loadRelease, renderDocs } from "./r
 import { aolRoute, aolText } from "./aol.mjs";
 import { contactDetails, securityReporting } from "./contact.mjs";
 import { iconLinks, linkPreview, markSvg, siteFiles } from "./brand.mjs";
+import { serviceOrigin, statsScript, statsTag } from "./services.mjs";
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const rootDir = path.resolve(__dirname, "..");
@@ -51,7 +52,7 @@ const navItems = [
   { href: "/contact/", label: "Contact" },
 ];
 
-const sitePages = (release) => [
+const sitePages = (release, contactConfig) => [
   {
     route: "/",
     title: `${config.productName} — Run AI agents your auditors will sign off`,
@@ -253,12 +254,12 @@ const sitePages = (release) => [
         Every kind of question has one clear route so nothing is lost.
       </p>
 
-      ${contactDetails(config)}
+      ${contactDetails(contactConfig)}
     `,
   },
 ];
 
-function renderPage(page) {
+function renderPage(page, service) {
   const navLinks = navItems
     .map((item) => {
       const current = item.href === page.route ? ' aria-current="page"' : "";
@@ -279,6 +280,7 @@ function renderPage(page) {
   ${linkPreviewTags(page, canonical)}
   ${headIcons}
   <link rel="stylesheet" href="/styles.css">
+  ${service ? statsTag(service, page.route) : ""}
 </head>
 <body>
   <header class="site-header">
@@ -306,17 +308,21 @@ function renderPage(page) {
 `;
 }
 
-export function buildSite({ release, distDir }) {
-  const pages = sitePages(release);
+export function buildSite({ release, distDir, contactConfig = config }) {
+  const service = serviceOrigin(contactConfig);
+  const pages = sitePages(release, contactConfig);
   fs.rmSync(distDir, { recursive: true, force: true });
   fs.mkdirSync(distDir, { recursive: true });
   fs.copyFileSync(path.join(rootDir, "src", "styles.css"), path.join(distDir, "styles.css"));
+  if (service) {
+    fs.copyFileSync(path.join(rootDir, "src", statsScript.slice(1)), path.join(distDir, statsScript.slice(1)));
+  }
   for (const [route, content] of Object.entries(siteFiles())) fs.writeFileSync(path.join(distDir, route.slice(1)), content);
 
   for (const page of pages) {
     const outDir = path.join(distDir, decodeURIComponent(page.route).slice(1));
     fs.mkdirSync(outDir, { recursive: true });
-    fs.writeFileSync(path.join(outDir, "index.html"), renderPage(page), "utf8");
+    fs.writeFileSync(path.join(outDir, "index.html"), renderPage(page, service), "utf8");
   }
 
   const aol = aolText(release, config);

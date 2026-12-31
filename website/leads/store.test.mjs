@@ -65,7 +65,7 @@ test("a contact-service delivery can be recorded and operated across separate in
   const cwd = tempDir(t);
   fs.cpSync(new URL(".", import.meta.url), path.join(cwd, "leads"), { recursive: true });
   fs.mkdirSync(path.join(cwd, "scripts"));
-  for (const file of ["contact.mjs", "html.mjs"]) {
+  for (const file of ["contact.mjs", "html.mjs", "services.mjs"]) {
     fs.copyFileSync(new URL(`../scripts/${file}`, import.meta.url), path.join(cwd, "scripts", file));
   }
   fs.writeFileSync(path.join(cwd, "site.config.json"), '{"leadRetentionDays":7}');

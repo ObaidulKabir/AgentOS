@@ -1,7 +1,8 @@
 {
   "productName": "Agent4World",
   "domain": "https://agent4world.com",
-  "contactAddress": "[owner's decision]",
+  "contactAddress": "hello@agent4world.com",
+  "websiteServiceOrigin": null,
   "leadRetentionDays": null,
   "pilotPrice": "[owner's decision]",
   "supportPeriod": "[owner's decision]",

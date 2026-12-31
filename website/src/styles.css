@@ -215,6 +215,21 @@ th {
   background: var(--surface);
 }
 
+#talk-to-us ~ form input, #talk-to-us ~ form textarea {
+  display: block;
+  width: min(100%, 34rem);
+  box-sizing: border-box;
+  border: 1px solid var(--border);
+  border-radius: 4px;
+  margin-top: 0.25rem;
+  padding: 0.5rem;
+  font: inherit;
+}
+
+#talk-to-us ~ form textarea {
+  resize: vertical;
+}
+
 footer.site-footer {
   border-top: 1px solid var(--border);
   background: var(--surface);
