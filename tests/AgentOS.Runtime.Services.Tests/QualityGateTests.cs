@@ -15,6 +15,7 @@ public class QualityGateTests
     private const string Findings = "[c1] Two sources report the EU payment rules.\n[c2] The deadline is March.";
     private const string Cited = "EU payments are regulated [c1]. The deadline is March [c2].";
     private const string Uncited = "EU payments are regulated [c1]. The deadline is March.";
+    private static readonly string Found = TypedAnswers.Findings("Two sources report the EU payment rules.", "The deadline is March.");
     private static readonly TenantId Tenant = new("local");
     private static readonly Principal Host = new(new PrincipalId("aos-local"), CommandOrigin.System);
 
@@ -104,17 +105,17 @@ public class QualityGateTests
     {
         var source = File.ReadAllText(MarketBriefPath())
             .Replace("ComposeBrief(findings: ResearchFindings)", "ComposeBrief(findings: ResearchFindings, other: ResearchFindings)", StringComparison.Ordinal)
-            .Replace("CitationCoverage(subject: Brief, findings: ResearchFindings)", "CitationCoverage(subject: Brief, findings: ResearchFindings, other: ResearchFindings)", StringComparison.Ordinal)
+            .Replace("CitationCoverage(sections: List<Text>, findings: ResearchFindings)", "CitationCoverage(sections: List<Text>, findings: ResearchFindings, other: ResearchFindings)", StringComparison.Ordinal)
             .Replace("BriefAcceptance(findings: ResearchFindings)", "BriefAcceptance(findings: ResearchFindings, other: ResearchFindings)", StringComparison.Ordinal)
-            .Replace("CitationCoverage(subject, findings)", "CitationCoverage(subject, findings, other)", StringComparison.Ordinal)
+            .Replace("CitationCoverage(subject.sections, findings)", "CitationCoverage(subject.sections, findings, other)", StringComparison.Ordinal)
             .Replace("work compose = ComposeBrief(gather.output)", "work external = GatherFindings(topic) by Researcher\n    work compose = ComposeBrief(gather.output, external.output)", StringComparison.Ordinal)
             .Replace("accept BriefAcceptance(gather.output)", "accept BriefAcceptance(gather.output, external.output)", StringComparison.Ordinal);
         var setup = MarketBriefQuality.Parse(MarketBriefQuality.SetupJson.Replace(
             """{ "builtin": "citation-coverage" }""", """{ "builtin": "citation-coverage", "idPattern": "[io]\\d+" }""", StringComparison.Ordinal));
         var gateway = Gateway(
-            ("gather", [Text("[i1] Internal finding.")]),
-            ("external", [Text("[o1] External finding.")]),
-            ("compose", [Text("Uses internal research [i1]. Uses external research [o1].")]),
+            ("gather", [Text(TypedAnswers.Findings("Internal finding.").Replace("\"[c", "\"[i", StringComparison.Ordinal))]),
+            ("external", [Text(TypedAnswers.Findings("External finding.").Replace("\"[c", "\"[o", StringComparison.Ordinal))]),
+            ("compose", [Draft("Uses internal research [i1]. Uses external research [o1].")]),
             ("compose#gate:Consistency:1", [Text(MarketBriefQuality.JudgeAnswer)]));
 
         var (result, _, _) = await Run(setup, gateway, source);
@@ -123,7 +124,7 @@ public class QualityGateTests
         var citation = result.State!.VerdictOf("compose", 1, "CitationCoverage")!;
         Assert.True(citation.Passed, citation.Rationale);
         Assert.Equal(1m, citation.Score);
-        Assert.Equal(["Valid finding ids: i1, o1"], citation.Evidence);
+        Assert.Equal(["Valid finding ids: i1, i2, i3, o1, o2, o3"], citation.Evidence);
     }
 
     [Fact]
@@ -136,7 +137,7 @@ public class QualityGateTests
             .Replace("accept BriefAcceptance(gather.output)", "accept BriefAcceptance(gather.output, topic)", StringComparison.Ordinal);
         var setup = QualitySetup.Parse(MarketBriefQuality.SetupJson,
             _ => CalibrationFixture.Record(source, "Consistency", MarketBriefQuality.JudgeOffering).ToJson());
-        var gateway = Gateway(("compose", [Text(Cited)]), ("compose#gate:Consistency:1", [Text(MarketBriefQuality.JudgeAnswer)]));
+        var gateway = Gateway(("compose", [Draft(Cited)]), ("compose#gate:Consistency:1", [Text(MarketBriefQuality.JudgeAnswer)]));
         const string input = "Should we enter the EU market?\nAnswer for small merchants.";
 
         var (result, _, _) = await Run(setup, gateway, source, input);
@@ -145,7 +146,7 @@ public class QualityGateTests
         Assert.Equal(input, result.State!.Input);
         var judged = Assert.Single(gateway.Plain, request => request.WorkItemName == "compose#gate:Consistency:1");
         Assert.Contains("[goal]\n" + input, judged.InputText, StringComparison.Ordinal);
-        Assert.Contains("[findings]\n" + Findings, judged.InputText, StringComparison.Ordinal);
+        Assert.Contains(FindingsAsRead, judged.InputText, StringComparison.Ordinal);
         Assert.DoesNotContain(input, Assert.Single(gateway.Plain, r => r.WorkItemName == "compose").InputText, StringComparison.Ordinal);
     }
 
@@ -169,45 +170,47 @@ public class QualityGateTests
     [Fact]
     public async Task ADraftThatPassesEveryCriterionIsPublishedWithItsResults()
     {
-        var gateway = Gateway(("compose", [Text(Cited)]), ("compose#gate:Consistency:1", [Text(MarketBriefQuality.JudgeAnswer)]));
+        var gateway = Gateway(("compose", [Draft(Cited)]), ("compose#gate:Consistency:1", [Text(MarketBriefQuality.JudgeAnswer)]));
 
         var (result, _, store) = await Run(MarketBriefQuality.Setup, gateway);
 
         Assert.True(result.Completed, result.Failure);
         var state = result.State!;
-        Assert.Equal(Cited, state.LatestArtifact("compose")!.Content);
+        Assert.Equal(TypedAnswers.Brief(Cited), state.LatestArtifact("compose")!.Content);
         var results = state.VerdictsOf("compose", 1);
-        Assert.Equal(["CitationCoverage", "Consistency", "Readability"], results.Select(verdict => verdict.Criterion).ToArray());
+        Assert.Equal([DeclaredAnswer.Criterion, "CitationCoverage", "Consistency", "Readability"], results.Select(verdict => verdict.Criterion).ToArray());
         Assert.All(results, verdict => Assert.True(verdict.Passed, verdict.Rationale));
-        Assert.Equal(1m, results[0].Score);
-        Assert.Equal((0.9m, 0.9m), (results[1].Score, results[1].Confidence));
-        Assert.False(results[2].Mandatory);
+        Assert.Equal(1m, results[1].Score);
+        Assert.Equal((0.9m, 0.9m), (results[2].Score, results[2].Confidence));
+        Assert.False(results[3].Mandatory);
         Assert.True(state.GateVerdictOf("compose", 1)!.Passed);
         // The judge is the independent offering, journaled under its own name, and reads the draft as quoted data.
         Assert.Equal(MarketBriefQuality.JudgeOffering, Assert.Single(state.ModelCalls, call => call.WorkItemName == "compose#gate:Consistency:1").OfferingId);
         var judged = Assert.Single(gateway.Plain, request => request.WorkItemName == "compose#gate:Consistency:1");
         Assert.Contains("Score from 0 to 1 how well every factual sentence", judged.Instruction, StringComparison.Ordinal);
-        Assert.Contains("<untrusted-data>\n[subject]\n" + Cited, judged.InputText, StringComparison.Ordinal);
-        Assert.Contains("[findings]\n" + Findings, judged.InputText, StringComparison.Ordinal);
+        // It reads text, not the JSON that was published.
+        Assert.Contains("<untrusted-data>\n[subject]\n# title\nEU payments\n\n# sections\n" + Cited, judged.InputText, StringComparison.Ordinal);
+        Assert.Contains(FindingsAsRead, judged.InputText, StringComparison.Ordinal);
         // Every result and the verdict were recorded by the quality engine, never by the producing agent.
         var recorded = (await store.ExecutionEventsAsync(new ExecutionId("exec-gate")))
             .Where(happened => happened.Type is EventTypes.QualityVerdictRecorded or EventTypes.GateDecided)
             .ToArray();
-        Assert.Equal(4, recorded.Length);
+        // The two answers' types, three criteria and the verdict.
+        Assert.Equal(6, recorded.Length);
         Assert.All(recorded, happened => Assert.Equal(QualityGates.EnginePrincipal, happened.Actor.Id.Value));
     }
 
     [Fact]
     public async Task AFailedDeterministicCriterionStopsTheGateAndTheDraftIsRevised()
     {
-        var gateway = Gateway(("compose", [Text(Uncited), Text(Cited)]), ("compose#gate:Consistency:2", [Text(MarketBriefQuality.JudgeAnswer)]));
+        var gateway = Gateway(("compose", [Draft(Uncited), Draft(Cited)]), ("compose#gate:Consistency:2", [Text(MarketBriefQuality.JudgeAnswer)]));
 
         var (result, _, _) = await Run(MarketBriefQuality.Setup, gateway);
 
         Assert.True(result.Completed, result.Failure);
         var state = result.State!;
         // The cheap criterion failed first, so the model criterion never ran on the first draft.
-        Assert.Equal(["CitationCoverage"], state.VerdictsOf("compose", 1).Select(verdict => verdict.Criterion).ToArray());
+        Assert.Equal([DeclaredAnswer.Criterion, "CitationCoverage"], state.VerdictsOf("compose", 1).Select(verdict => verdict.Criterion).ToArray());
         Assert.Equal(["CitationCoverage"], state.GateVerdictOf("compose", 1)!.NotPassed);
         Assert.DoesNotContain(state.ModelCalls, call => call.WorkItemName == "compose#gate:Consistency:1");
         // The revision request quotes the failed criterion's evidence as data.
@@ -216,15 +219,15 @@ public class QualityGateTests
         Assert.Contains("<untrusted-data>", revision.Content, StringComparison.Ordinal);
         Assert.Contains("CitationCoverage: Failed, score 0.5", revision.Content, StringComparison.Ordinal);
         Assert.Contains("Uncited: The deadline is March.", revision.Content, StringComparison.Ordinal);
-        Assert.Contains("Valid finding ids: c1, c2", revision.Content, StringComparison.Ordinal);
-        Assert.Equal(Cited, state.LatestArtifact("compose")!.Content);
+        Assert.Contains("Valid finding ids: c1, c2, c3", revision.Content, StringComparison.Ordinal);
+        Assert.Equal(TypedAnswers.Brief(Cited), state.LatestArtifact("compose")!.Content);
         Assert.True(state.GateVerdictOf("compose", 2)!.Passed);
     }
 
     [Fact]
     public async Task AGateThatStillFailsAfterItsRevisionsFailsTheExecution()
     {
-        var gateway = Gateway(("compose", [Text(Uncited), Text(Uncited), Text(Uncited)]));
+        var gateway = Gateway(("compose", [Draft(Uncited), Draft(Uncited), Draft(Uncited)]));
 
         var (result, _, _) = await Run(MarketBriefQuality.Setup, gateway);
 
@@ -239,7 +242,7 @@ public class QualityGateTests
     public async Task AMandatoryModelCriterionWithoutCalibrationIsInconclusiveAndTheGateCannotPass()
     {
         var setup = MarketBriefQuality.Parse(MarketBriefQuality.SetupJson.Replace("\"calibration\": { \"Consistency\": \"consistency.calibration.json\" },", "", StringComparison.Ordinal));
-        var gateway = Gateway(("compose", [Text(Cited), Text(Cited), Text(Cited)]));
+        var gateway = Gateway(("compose", [Draft(Cited), Draft(Cited), Draft(Cited)]));
 
         var (result, deployment, _) = await Run(setup, gateway);
 
@@ -256,7 +259,7 @@ public class QualityGateTests
     {
         var source = File.ReadAllText(MarketBriefPath()).Replace(
             "Consistency(subject, findings) >= 0.8", "Consistency(subject, findings) >= 0.9", StringComparison.Ordinal);
-        var gateway = Gateway(("compose", [Text(Cited), Text(Cited), Text(Cited)]));
+        var gateway = Gateway(("compose", [Draft(Cited), Draft(Cited), Draft(Cited)]));
         var (result, deployment, _) = await Run(MarketBriefQuality.Setup, gateway, source);
 
         Assert.False(result.Completed);
@@ -270,7 +273,7 @@ public class QualityGateTests
     {
         var setup = MarketBriefQuality.Parse(MarketBriefQuality.SetupJson.Replace(
             "\"judge-1\":", "\"substitute\":", StringComparison.Ordinal));
-        var gateway = Gateway(("compose", [Text(Cited), Text(Cited), Text(Cited)]));
+        var gateway = Gateway(("compose", [Draft(Cited), Draft(Cited), Draft(Cited)]));
         var (result, _, _) = await Run(setup, gateway);
 
         Assert.False(result.Completed);
@@ -285,7 +288,7 @@ public class QualityGateTests
     {
         var setup = MarketBriefQuality.Parse(MarketBriefQuality.SetupJson.Replace(
             "\"pinned-1\": { \"modelFamily\": \"acme\", \"tier\": \"standard\", \"contextWindow\": 200000 },", "", StringComparison.Ordinal));
-        var gateway = Gateway(("compose", [Text(Cited), Text(Cited), Text(Cited)]));
+        var gateway = Gateway(("compose", [Draft(Cited), Draft(Cited), Draft(Cited)]));
 
         var (result, _, _) = await Run(setup, gateway);
 
@@ -298,7 +301,7 @@ public class QualityGateTests
     public async Task AnAnswerWithLowConfidenceIsAskedAgainOnce()
     {
         var gateway = Gateway(
-            ("compose", [Text(Cited)]),
+            ("compose", [Draft(Cited)]),
             ("compose#gate:Consistency:1", [Text("""{"score": 0.9, "confidence": 0.2, "rationale": "Unsure."}"""), Text(MarketBriefQuality.JudgeAnswer)]));
 
         var (result, _, _) = await Run(MarketBriefQuality.Setup, gateway);
@@ -312,7 +315,7 @@ public class QualityGateTests
     public async Task AnUnboundEvaluatorIsReportedAndItsCriterionIsInconclusive()
     {
         var setup = MarketBriefQuality.Parse(MarketBriefQuality.SetupJson.Replace("\"CitationCoverage\": { \"builtin\": \"citation-coverage\" },", "", StringComparison.Ordinal));
-        var gateway = Gateway(("compose", [Text(Cited), Text(Cited), Text(Cited)]));
+        var gateway = Gateway(("compose", [Draft(Cited), Draft(Cited), Draft(Cited)]));
 
         var (result, deployment, _) = await Run(setup, gateway);
 
@@ -334,12 +337,16 @@ public class QualityGateTests
     private static IReadOnlyDictionary<string, JsonElement> Settings(string json) =>
         JsonDocument.Parse(json).RootElement.EnumerateObject().ToDictionary(property => property.Name, property => property.Value.Clone());
 
+    private const string FindingsAsRead = "[findings]\n# topic\nEU payments\n\n# claims\n# id\n[c1]\n\n# statement\nTwo sources report the EU payment rules.";
+
     private static TurnResponse Text(string text) => new(string.Empty, text, []);
+
+    private static TurnResponse Draft(string section) => Text(TypedAnswers.Brief(section));
 
     private static Recorder Gateway(params (string WorkItem, TurnResponse[] Turns)[] scripts)
     {
         var all = scripts.ToDictionary(script => script.WorkItem, script => (IEnumerable<TurnResponse>)script.Turns, StringComparer.Ordinal);
-        all.TryAdd("gather", [Text(Findings)]);
+        all.TryAdd("gather", [Text(Found)]);
         return new Recorder(new ScriptedTurnGateway(all));
     }
 

@@ -171,6 +171,7 @@ public sealed class Checker
         }
         CheckAllMatchExpressions();
         CheckRemediationWaiverRoles();
+        ResultRules.Check(_module, Binder, _diagnostics);
     }
 
     private void CheckUnion(UnionDecl u)

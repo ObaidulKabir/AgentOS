@@ -24,7 +24,7 @@ internal static class ReadableResult
         }
     }
 
-    private static string Read(JsonElement element, Shape shape) => element.ValueKind == JsonValueKind.Null ? "null" : shape switch
+    public static string Read(JsonElement element, Shape shape) => element.ValueKind == JsonValueKind.Null ? "null" : shape switch
     {
         RecordShape record => Fields(element, [.. record.Fields.Select(field => (field.Name, field.Slot.Shape))]),
         UnionShape union => Fields(element,

@@ -1,6 +1,7 @@
 /// Three agents review a supplier's risk from a public company registry. Two of them read the registry at the same time,
 /// one for the supplier's identity and one for who owns it; a third rates the risk from both. It differs from Market Brief
-/// in structure: no space, no reactions, two readers feeding one writer, and a gate that checks sections instead of citations.
+/// in structure: no space, no reactions, two readers feeding one writer, and a review whose parts follow from its type, so an
+/// answer that leaves one out is asked for again before any judge reads it.
 module acme.procurement.supplier
 
 import std.tools.registry.LegalEntity
@@ -22,11 +23,14 @@ artifact OwnershipFindings {
   facts: List<Fact> where size(facts) in 1..20
 }
 
+enum Rating { Low, Medium, High }
+
 artifact RiskReview {
-  identity: Text
-  ownership: Text
-  rating: Text
-  recommendation: Text
+  identity: Text where size(identity) >= 1
+  ownership: Text where size(ownership) >= 1
+  rating: Rating
+  reasons: Text where size(reasons) >= 1
+  recommendation: Text where size(recommendation) >= 1
 }
 
 capability ConfirmIdentity(lei: Text) -> IdentityFindings {
@@ -45,7 +49,8 @@ agent IdentityAnalyst {
   role """
     You confirm who a supplier is. You are given its legal entity identifier (LEI), 20 characters.
     Look it up once with the LegalEntity tool. Report its legal name, its status, its jurisdiction
-    and when its registration was last renewed. Number each fact [i1], [i2] and so on.
+    and when its registration was last renewed. Give the facts the ids i1, i2 and so on, and as their source the
+    registry's address for the supplier: https://api.gleif.org/api/v1/lei-records/ followed by the LEI.
     Report only what the registry says. If it has no record, say so as a fact.
     """
   provides ConfirmIdentity
@@ -67,7 +72,8 @@ agent OwnershipAnalyst {
   role """
     You find out who owns a supplier. You are given its legal entity identifier (LEI), 20 characters.
     Look up its ultimate parent once with the UltimateParent tool. Report the parent's legal name,
-    its status and its jurisdiction. Number each fact [o1], [o2] and so on.
+    its status and its jurisdiction. Give the facts the ids o1, o2 and so on, and as their source the registry's
+    address: https://api.gleif.org/api/v1/lei-records/ followed by the supplier's LEI and /ultimate-parent.
     Status 404 means the registry reports no ultimate parent: say so as a fact, never guess an owner.
     """
   provides TraceOwnership
@@ -88,8 +94,7 @@ agent OwnershipAnalyst {
 agent RiskReviewer {
   role """
     You rate the risk of buying from a supplier, from its identity and ownership findings only.
-    Write four short sections with these headings: Identity, Ownership, Risk rating, Recommendation.
-    Rate the risk Low, Medium or High and say which findings led to it, by their ids, such as [i1] or [o1].
+    Keep every part short. In the reasons, say which findings led to the rating, by their ids, such as [i1] or [o1].
     State what the findings do not show.
     """
   provides RateRisk
@@ -105,9 +110,6 @@ agent RiskReviewer {
   }
 }
 
-evaluator RequiredSections(subject: RiskReview) -> Score
-  implemented by dotnet "Acme.Procurement.Quality.RequiredSectionsEvaluator"
-  effects none
 
 evaluator Grounding(subject: RiskReview, identity: IdentityFindings, ownership: OwnershipFindings) -> Score
   judged by model {
@@ -124,7 +126,7 @@ evaluator Brevity(subject: RiskReview) -> Score
   effects none
 
 contract RiskReviewAcceptance(identity: IdentityFindings, ownership: OwnershipFindings) for RiskReview {
-  require RequiredSections(subject) == 1.0
+
   require Grounding(subject, identity, ownership) >= 0.75
     independent by modelFamily
   advise Brevity(subject) >= 1.0

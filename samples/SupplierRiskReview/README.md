@@ -4,14 +4,15 @@ The second AgentOS application. It exists to show that AgentOS is general: it di
 with no change to `src/`.
 
 Two agents read the public [GLEIF](https://www.gleif.org) company registry at the same time, one for the supplier's identity
-and one for its ultimate parent. A third rates the risk from both. The gate checks that the review has its four sections, then
-asks an independent model whether the rating follows from the findings. One revision is allowed.
+and one for its ultimate parent. A third rates the risk from both. Every answer is checked against its declared type before it
+is used: a review without a recommendation, or with a rating other than Low, Medium or High, goes back to the model, at most
+twice. The gate then asks an independent model whether the rating follows from the findings. One revision is allowed.
 
 | | Market Brief | Supplier Risk Review |
 |---|---|---|
 | Agents | Two, in a directed space | Three, no space |
 | Work | One after the other | Two readers at once, then one reviewer |
-| Gate | Citations, then a judge | Required sections, then a judge |
+| Gate | Citations, then a judge | A judge; the type already requires every part |
 | Budget | Money, with a profile switch at 80% | Money and number of model calls |
 | Tool | `Search`, bound by whoever runs it | Two HTTP tools, ready in `run/tools.json` |
 
@@ -36,7 +37,8 @@ asks an independent model whether the rating follows from the findings. One revi
    dotnet run --project src/AgentOS.Cli -- run --local supplier.aopkg --offering analyst --input 5493001KJTIIGC8Y1R12 --tools samples/SupplierRiskReview/run/tools.json --providers samples/SupplierRiskReview/run/providers.local.json --quality samples/SupplierRiskReview/run/quality.local.json
    ```
 
-The application allows at most 4 USD and 12 model calls. A run makes six, or eight with a revision.
+The application allows at most 4 USD and 12 model calls. A run makes six, or eight with a revision. Each answer that does not
+fit its type adds one.
 
 ## Recorded answers
 

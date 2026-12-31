@@ -108,6 +108,9 @@
     <EmbeddedResource Include="..\..\db\migrations\0035_outcome_repairs.sql">
       <LogicalName>AgentOS.Persistence.0035_outcome_repairs.sql</LogicalName>
     </EmbeddedResource>
+    <EmbeddedResource Include="..\..\db\migrations\0036_artifact_format.sql">
+      <LogicalName>AgentOS.Persistence.0036_artifact_format.sql</LogicalName>
+    </EmbeddedResource>
   </ItemGroup>
 
 </Project>

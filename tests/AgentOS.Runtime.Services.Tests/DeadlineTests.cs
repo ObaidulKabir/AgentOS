@@ -186,7 +186,7 @@ public class DeadlineTests
                 }
             }
 
-            return new InferenceResponse(request.OfferingId, "a brief");
+            return new InferenceResponse(request.OfferingId, """{"text":"a brief"}""");
         }
 
         public Task<TurnResponse> CompleteTurnAsync(TurnRequest request, CancellationToken cancellationToken = default) => throw new NotSupportedException();

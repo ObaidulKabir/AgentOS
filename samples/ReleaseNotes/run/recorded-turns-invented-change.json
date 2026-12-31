@@ -1,10 +1,14 @@
 {
   "workItems": {
     "select": [
-      { "content": "[c1] CSV exports keep the column order that is chosen in the table.\n[c2] Signing in no longer fails when the e-mail address contains capital letters.\n[c5] Dark mode is available on every page." }
+      {
+        "content": "{\"changes\": [{\"id\": \"[c1]\", \"statement\": \"CSV exports keep the column order that is chosen in the table.\"}, {\"id\": \"[c2]\", \"statement\": \"Signing in no longer fails when the e-mail address contains capital letters.\"}, {\"id\": \"[c5]\", \"statement\": \"Dark mode is available on every page.\"}]}"
+      }
     ],
     "write": [
-      { "content": "# What is new\nYour CSV exports now keep the column order you chose [c1].\nYou can sign in with capital letters in your e-mail address [c2].\nDark mode is available on every page [c5]." }
+      {
+        "content": "{\"body\": \"# What is new\\nYour CSV exports now keep the column order you chose [c1].\\nYou can sign in with capital letters in your e-mail address [c2].\\nDark mode is available on every page [c5].\"}"
+      }
     ]
   }
 }

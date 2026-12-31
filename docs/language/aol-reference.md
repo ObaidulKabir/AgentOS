@@ -120,7 +120,7 @@ typeRef         = Identifier [ "<" typeRef { "," typeRef } ">" ] [ "?" ] [ "wher
 
 - **Fields** are not separated by commas. Each field is a name, a colon, a type and an optional default.
 - **Enum members** and **union cases** may be separated by commas.
-- **`where`** belongs to the type: it refines the type with a condition, and it comes before a field's default, as in `score: Int where score >= 0 = 1`. In an alias such as `type ShortTitle = Text where size(value) <= 120`, the refined value is called `value`.
+- **`where`** belongs to the type: it refines the type with a condition, and it comes before a field's default, as in `score: Int where score >= 0 = 1`. In an alias such as `type ShortTitle = Text where size(value) <= 120`, the refined value is called `value`. A rule sees only its own value and the members of enums.
 - **`?`** after a type makes it optional.
 - **Built-in scalar types:** `Bool`, `Int`, `Decimal`, `Text`, `Id`, `Url`, `Timestamp`, `Date`, `Duration`, `Money`, `Tokens`, `Percentage`, `Score` and `Bytes`.
 - **Built-in generic types:** `List`, `Set`, `Map` and `Ref`.
@@ -262,7 +262,7 @@ remediationStep = ( "revise" | "retry" | "reassign" | "fail"
 
 **Evaluators.** An evaluator either runs in a host extension (`implemented by dotnet "Type.Name"`) or asks a model (`judged by model`).
 
-**Contracts.** A contract gates one type. Inside it, `subject` is the value being judged.
+**Contracts.** A contract gates one type. Inside it, `subject` is the value being judged. A criterion can also name one field of it, or of a parameter, as in `subject.sections`.
 
 - `require` criteria must pass, while `advise` criteria are only recorded.
 - `independent by modelFamily`, `by provider` or `by human` says who may not judge the producer's work. `independent L2` names a level instead.
@@ -358,7 +358,7 @@ command         = "switch" Identifier "to" "profile" Identifier
 
 **Spaces.** A space's second name is its collaboration pattern, such as `directed`.
 
-**Work.** `work name = Capability(arguments) by Agent` calls a capability and assigns the call to an agent.
+**Work.** `work name = Capability(arguments) by Agent` calls a capability and assigns the call to an agent. An argument can name a work item's whole result, `gather.output`, or one field of it, `read.output.supplier.name`. It cannot calculate with a result. When the capability returns anything but `Text`, a run publishes only an answer that fits that type.
 
 - Naming an earlier item's result, as in `gather.output`, makes the item depend on it.
 - `after gather` adds the dependency explicitly. `after gather soft` is accepted and stored as an ordinary `after`.
@@ -1451,7 +1451,7 @@ This example is the text of a guard, not a module:
 event.scope == execution done
 ```
 
-### Checking what declarations mean: AOL3001 to AOL3048
+### Checking what declarations mean: AOL3001 to AOL3053
 
 #### AOL3001
 
@@ -2602,6 +2602,170 @@ application Briefing {
     work compose = Compose(question) by any
     outcome brief = compose.output accept Answers(backup)
   }
+}
+```
+
+#### AOL3049
+
+A field that the result does not have.
+
+- **Severity:** error, from the checker.
+- **Message:** `{owner} reads '{argument}', but the result is 'Text', which has no fields`
+- **Message:** `{owner} reads '{argument}', but {reason}`
+- **Cause:** An argument such as `read.output.total` names one field of a work item's result, and a criterion's argument such as `subject.sections` names one field of what the contract judges. Every name after the first must be a field of a record. `Text` has no fields. An item of a list, a value of a map and a field of a union's case cannot be read by name.
+- **Fix:** Correct the name: the message lists the fields. To read a field of a result that is `Text`, declare a record as the capability's return type.
+
+```aol error AOL3049
+module ref.errors
+
+artifact Invoice { supplier: Text  total: Decimal }
+capability ReadInvoice(document: Text) -> Invoice { effects none }
+capability Pay(total: Decimal) -> Text { effects none }
+agent Clerk { role "You handle invoices." provides ReadInvoice, Pay }
+
+application Payments {
+  input document: Text
+  objective Produce achievement {
+    work read = ReadInvoice(document) by Clerk
+    work pay = Pay(read.output.totl) by Clerk
+  }
+}
+```
+
+```aol error AOL3049
+module ref.errors
+
+artifact Invoice { supplier: Text  total: Decimal }
+capability ReadInvoice(document: Text) -> Text { effects none }
+capability Pay(total: Decimal) -> Text { effects none }
+agent Clerk { role "You handle invoices." provides ReadInvoice, Pay }
+
+application Payments {
+  input document: Text
+  objective Produce achievement {
+    work read = ReadInvoice(document) by Clerk
+    work pay = Pay(read.output.total) by Clerk
+  }
+}
+```
+
+#### AOL3050
+
+A field of the wrong type, or one that may be absent.
+
+- **Severity:** error, from the checker.
+- **Message:** `{owner} gives '{argument}', which is '{type}', to the parameter '{parameter}', which is '{wanted}'`
+- **Message:** `{owner} gives '{argument}', which may be absent, to the parameter '{parameter}', which needs a value. Write its type as '{wanted}?', or make the field required`
+- **Cause:** The field must have the parameter's type. Another name for a type is the same type. A type with a `where` rule can be given where the plain type is asked for, but not the other way round. A field is optional when its type ends in `?`, or when a record around it is optional.
+- **Fix:** Read a field of the right type, or change the parameter's type.
+
+```aol error AOL3050
+module ref.errors
+
+artifact Invoice { supplier: Text  total: Decimal? }
+capability ReadInvoice(document: Text) -> Invoice { effects none }
+capability Pay(total: Decimal) -> Text { effects none }
+agent Clerk { role "You handle invoices." provides ReadInvoice, Pay }
+
+application Payments {
+  input document: Text
+  objective Produce achievement {
+    work read = ReadInvoice(document) by Clerk
+    work pay = Pay(read.output.total) by Clerk
+  }
+}
+```
+
+```aol error AOL3050
+module ref.errors
+
+artifact Invoice { supplier: Text  total: Decimal }
+capability ReadInvoice(document: Text) -> Invoice { effects none }
+capability Pay(total: Decimal) -> Text { effects none }
+agent Clerk { role "You handle invoices." provides ReadInvoice, Pay }
+
+application Payments {
+  input document: Text
+  objective Produce achievement {
+    work read = ReadInvoice(document) by Clerk
+    work pay = Pay(read.output.supplier) by Clerk
+  }
+}
+```
+
+#### AOL3051
+
+An argument works something out from a result.
+
+- **Severity:** error, from the checker.
+- **Message:** `{owner} is given '{argument}'. An argument names a whole result or one field of it, such as {example}, and works nothing out`
+- **Cause:** An argument can name a result or a field of it. It cannot calculate, call a function, or take one item of a list.
+- **Fix:** Pass the whole result or the field, and let the agent or the evaluator do the rest. Or add the value as a field of the result.
+
+```aol error AOL3051
+module ref.errors
+
+type Line { text: Text  amount: Decimal }
+artifact Invoice { lines: List<Line> }
+capability ReadInvoice(document: Text) -> Invoice { effects none }
+capability Pay(lines: Int) -> Text { effects none }
+agent Clerk { role "You handle invoices." provides ReadInvoice, Pay }
+
+application Payments {
+  input document: Text
+  objective Produce achievement {
+    work read = ReadInvoice(document) by Clerk
+    work pay = Pay(size(read.output.lines)) by Clerk
+  }
+}
+```
+
+#### AOL3052
+
+A type that no answer can have.
+
+- **Severity:** error, from the checker.
+- **Message:** `'{type}' names the field '{field}' more than once`
+- **Message:** `No answer can be checked against the result type of '{capability}': {reason}`
+- **Cause:** An agent's answer is checked against the result type of the capability its work calls. That type cannot have a `Ref`, because a model cannot know a version and its hash, or a `Map` whose keys are not written as text. A default must fit its own type.
+- **Fix:** Name each field once. Replace a `Ref` with the value itself or an `Id`, and use `Text` keys in a `Map`.
+
+```aol error AOL3052
+module ref.errors
+
+artifact Invoice { supplier: Text  total: Decimal  total: Int }
+```
+
+```aol error AOL3052
+module ref.errors
+
+artifact Report { counts: Map<Int, Text> }
+capability Count(document: Text) -> Report { effects none }
+agent Clerk { role "You count." provides Count }
+
+application Counting {
+  input document: Text
+  objective Produce achievement {
+    work count = Count(document) by Clerk
+  }
+}
+```
+
+#### AOL3053
+
+A `where` rule that no value can meet.
+
+- **Severity:** error, from the checker.
+- **Message:** `The rule of {owner} can never be met: {problem}`
+- **Cause:** A rule sees only its own value, as `value` or by the field's name, and the members of enums. A rule with another name, with a function that rules do not have, with a unit that does not match, or that does not give true or false can never be met, so no answer would fit the type.
+- **Fix:** Correct the name or the unit. To compare two fields with each other, use a contract. `Tokens` and `Percentage` need their unit, as in `size <= 1000 tokens`.
+
+```aol error AOL3053
+module ref.errors
+
+artifact Invoice {
+  supplier: Text where size(nam) <= 80
+  total: Decimal
 }
 ```
 

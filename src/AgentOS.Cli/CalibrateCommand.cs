@@ -69,7 +69,7 @@ internal static class CalibrateCommand
                 return 1;
             }
 
-            var arguments = criterion.Arguments.Where(name => name != "subject").ToArray();
+            var arguments = criterion.InputArguments.ToArray();
             var examples = new HashSet<string>(StringComparer.Ordinal);
             foreach (var example in cases)
             {

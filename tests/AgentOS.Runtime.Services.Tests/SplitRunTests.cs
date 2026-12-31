@@ -53,6 +53,37 @@ public class SplitRunTests
     }
 
     [Fact]
+    public async Task OnlyTheJoinedAnswerIsCheckedAgainstTheDeclaredType()
+    {
+        var gateway = new ScriptGateway(new()
+        {
+            ["summarize"] =
+            [
+                Tool("a", """{"items":[{"name":"outline","instruction":"List the points."}]}"""),
+                Text("I split the work."),
+                Text("joined summary"),
+                Text("""{"title":"Joined","points":2}"""),
+            ],
+            ["summarize/outline"] = [Text("points")],
+        });
+        const string Declares = "artifact Summary { title: Text  points: Int }\ncapability Summarize(text: Text) -> Summary";
+
+        var (result, _) = await Run(Summarizer(source => source.Replace("capability Summarize(text: Text) -> Text", Declares, StringComparison.Ordinal),
+            "allow call", "allow publish", "allow split depth <= 1"), gateway);
+
+        Assert.True(result.Completed, result.Failure);
+        var state = result.State!;
+        // The answer that only waited for the parts was not final, and a part is text.
+        Assert.Equal([("summarize", 3, false), ("summarize", 4, true)], state.Verdicts!.Select(verdict => (verdict.WorkItemName, verdict.Draft, verdict.Passed)));
+        Assert.Equal(("points", null), (state.LatestArtifact("summarize/outline")!.Content, state.LatestArtifact("summarize/outline")!.Format));
+        Assert.Equal("""{"title":"Joined","points":2}""", state.LatestArtifact("summarize")!.Content);
+        // The new try still has what the parts gave.
+        Assert.Contains(gateway.Requests[^1].Messages, message => message.Content?.Contains("[summarize/outline]\npoints", StringComparison.Ordinal) == true);
+        Assert.Contains("does not fit the type Summary", gateway.Requests[^1].Messages[^1].Content, StringComparison.Ordinal);
+        Assert.DoesNotContain("Your final answer must be", gateway.Requests.Single(request => request.WorkItemName == "summarize/outline").Messages[0].Content, StringComparison.Ordinal);
+    }
+
+    [Fact]
     public async Task ARefusedSplitIsAnsweredToTheModelAndTheStepCarriesOn()
     {
         var gateway = new ScriptGateway(new()
@@ -129,7 +160,9 @@ public class SplitRunTests
         return (result, store);
     }
 
-    private static Deployment Summarizer(params string[] autonomy)
+    private static Deployment Summarizer(params string[] autonomy) => Summarizer(source => source, autonomy);
+
+    private static Deployment Summarizer(Func<string, string> change, params string[] autonomy)
     {
         var source = $$"""
             module demo.summarize
@@ -151,7 +184,7 @@ public class SplitRunTests
               }
             }
             """;
-        var compiled = Deployment.Compile(source, Tenant, Host, callers: []);
+        var compiled = Deployment.Compile(change(source), Tenant, Host, callers: []);
         Assert.True(compiled.Error is null, compiled.Error + ": " + string.Join("; ", compiled.Diagnostics.Diagnostics));
         return compiled.Deployment!;
     }

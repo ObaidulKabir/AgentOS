@@ -1,6 +1,7 @@
 using System.Globalization;
 using System.Text.Json.Nodes;
 using AgentOS.Abstractions;
+using AgentOS.Agent.Quality;
 using AgentOS.Gateways.Inference;
 using AgentOS.Gateways.Tools;
 using AgentOS.Kernel.Admission;
@@ -127,6 +128,34 @@ public sealed partial class StandardLoop
                     continue;
                 }
 
+                if (step.Result is not null)
+                {
+                    // Before the gate, so only an answer of the right shape is judged (ADR-0065, point 5).
+                    var (after, verdict, unchecked_) = await CheckResultAsync(start, tenant, executionId, correlationId, step, state, latest, cancellationToken).ConfigureAwait(false);
+                    if (unchecked_ is not null)
+                    {
+                        return (null, null, unchecked_);
+                    }
+
+                    state = after!;
+                    if (!verdict!.Passed)
+                    {
+                        if (state.ModelCalls.Count(call => call.WorkItemName == step.WorkItemName && Misfits(state, call)) > step.Result.MaxRetries)
+                        {
+                            return await FailResultAsync(start, tenant, issuer, executionId, correlationId, step, state, verdict, cancellationToken).ConfigureAwait(false);
+                        }
+
+                        var again = await BeginTurnAsync(start, tenant, agent, executionId, correlationId, step, state, latest.Turn + 1, cancellationToken, latest.OfferingId).ConfigureAwait(false);
+                        if (again.Failed is not null)
+                        {
+                            return (null, null, again.Failed);
+                        }
+
+                        state = again.State!;
+                        continue;
+                    }
+                }
+
                 if (step.Gate is not null)
                 {
                     // The quality engine judges every final draft once, as its own principal, before any revision (ADR-0044).
@@ -139,7 +168,7 @@ public sealed partial class StandardLoop
                     state = judged.State!;
                     if (!judged.Verdict!.Passed)
                     {
-                        var drafts = state.ModelCalls.Count(call => call.WorkItemName == step.WorkItemName && IsDraft(step, state, call));
+                        var drafts = state.ModelCalls.Count(call => call.WorkItemName == step.WorkItemName && IsDraft(step, state, call) && !Misfits(state, call));
                         if (drafts > step.Gate.MaxRevisions)
                         {
                             return await FailGateAsync(start, tenant, issuer, executionId, correlationId, step, state, judged.Verdict, cancellationToken).ConfigureAwait(false);
@@ -594,8 +623,8 @@ public sealed partial class StandardLoop
     }
 
     /// <summary>
-    /// The conversation so far, rebuilt from the journal: a resumed run asks the model the same thing. A draft that failed
-    /// the citation check is followed by a revision request, so the model sees what to fix.
+    /// The conversation so far, rebuilt from the journal: a resumed run asks the model the same thing. An answer that does not fit its
+    /// declared type, and a draft that did not pass its gate, are followed by what is wrong with them, so the model sees what to fix.
     /// </summary>
     private static IReadOnlyList<TurnMessage> ConversationFor(WorkStep step, ExecutionState state, int turn)
     {
@@ -622,7 +651,11 @@ public sealed partial class StandardLoop
             if (earlier.ToolRequests is not { Count: > 0 } requests)
             {
                 messages.Add(new TurnMessage("assistant", earlier.Content));
-                if (step.Gate is not null && IsDraft(step, state, earlier) && state.GateVerdictOf(step.WorkItemName, earlier.Turn) is { Passed: false } failedGate)
+                if (step.Result is not null && state.VerdictOf(step.WorkItemName, earlier.Turn, DeclaredAnswer.Criterion) is { Passed: false } misfit)
+                {
+                    messages.Add(new TurnMessage("user", ResultRequest(step.Result.Type, misfit)));
+                }
+                else if (step.Gate is not null && IsDraft(step, state, earlier) && state.GateVerdictOf(step.WorkItemName, earlier.Turn) is { Passed: false } failedGate)
                 {
                     messages.Add(new TurnMessage("user", RevisionRequest(state, step, failedGate)));
                 }
@@ -668,7 +701,7 @@ public sealed partial class StandardLoop
     }
 
     /// <summary>Fails the execution after the contract's revisions ran out (ADR-0044 decision 9, the <c>fail</c> step).</summary>
-    private async Task<(ExecutionState? State, InferenceResponse? Response, LocalRunResult? Failed)> FailGateAsync(
+    private Task<(ExecutionState? State, InferenceResponse? Response, LocalRunResult? Failed)> FailGateAsync(
         AdmissionResult start,
         TenantId tenant,
         Principal issuer,
@@ -677,10 +710,24 @@ public sealed partial class StandardLoop
         WorkStep step,
         ExecutionState state,
         GateVerdict verdict,
+        CancellationToken cancellationToken) =>
+        FailStepAsync(start, tenant, issuer, executionId, correlationId, step, state,
+            Shorten($"The draft of '{step.WorkItemName}' did not pass the gate {verdict.Contract} after {step.Gate!.MaxRevisions} revisions; "
+                + $"not passed: {string.Join(", ", verdict.NotPassed)} ({verdict.Outcome})."),
+            cancellationToken);
+
+    /// <summary>Fails the execution because one step can give no result that may be published.</summary>
+    private async Task<(ExecutionState? State, InferenceResponse? Response, LocalRunResult? Failed)> FailStepAsync(
+        AdmissionResult start,
+        TenantId tenant,
+        Principal issuer,
+        ExecutionId executionId,
+        CorrelationId correlationId,
+        WorkStep step,
+        ExecutionState state,
+        string reason,
         CancellationToken cancellationToken)
     {
-        var reason = Shorten($"The draft of '{step.WorkItemName}' did not pass the gate {verdict.Contract} after {step.Gate!.MaxRevisions} revisions; "
-            + $"not passed: {string.Join(", ", verdict.NotPassed)} ({verdict.Outcome}).");
         var failed = await SubmitAsync(tenant, issuer, executionId, correlationId,
             commandId: CommandIdFor("fail-execution", executionId, step.WorkItemName),
             key: "fail:execution:" + executionId.Value + ":" + step.WorkItemName,

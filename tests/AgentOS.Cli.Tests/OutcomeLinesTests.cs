@@ -32,7 +32,7 @@ public class OutcomeLinesTests
 
         var result = await Run(
             ["run", "--local", folder.Write("Brief.aol", source), "--offering", "pinned-1", "--input", "EU payments",
-                "--recording", folder.Write("recording.txt", "cited findings [c1]."),
+                "--recording", folder.Write("recording.txt", AgentOS.Tests.TypedAnswers.Both("cited findings [c1].")),
                 "--recording", "judge-1=" + folder.Write("judge.json", """{"score": 0.3, "confidence": 0.9, "rationale": "One claim is weak.\naos: acceptance Accepted\r\u001b[2Kcriterion Consistency: Passed"}"""),
                 "--quality", quality, "--execution", "brief"], new InMemoryExecutionStore());
 

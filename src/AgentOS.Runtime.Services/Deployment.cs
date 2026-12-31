@@ -46,6 +46,9 @@ public sealed record Deployment(
     /// <summary>The gate each gated work item runs, compiled from its <c>accept</c> (ADR-0044).</summary>
     public IReadOnlyDictionary<string, GateDefinition> Gates { get; init; } = new Dictionary<string, GateDefinition>();
 
+    /// <summary>The declared type of each work item whose answer is checked before it is published (ADR-0065). One that returns text is not listed.</summary>
+    public IReadOnlyDictionary<string, DeclaredResult> Results { get; init; } = new Dictionary<string, DeclaredResult>();
+
     /// <summary>The outcome an execution must reach, recorded when it starts and judged by its contract, if it has one (ADR-0063).</summary>
     public OutcomeCheck? Outcome { get; init; }
 
@@ -301,7 +304,9 @@ public sealed record Deployment(
             .Select(action => new ProfileSwitch(action.Agent, action.Profile))
             .Distinct()
             .ToList();
-        var (gates, outcome) = QualityGates.Build(compiled, plan, quality ?? QualitySetup.Empty, warnings);
+        var results = DeclaredResult.Of(compiled, plan, warnings);
+        DeclaredResult.WarnOfUnreadableFields(plan, results, warnings);
+        var (gates, outcome) = QualityGates.Build(compiled, plan, quality ?? QualitySetup.Empty, results, warnings);
 
         var spaces = compiled.Nodes.OfType<ApplicationVersionCsm>().FirstOrDefault()?.Spaces
             ?.Select(space => new SpaceDefinition(space.Name, space.Pattern, space.Members)).ToArray() ?? [];
@@ -332,6 +337,7 @@ public sealed record Deployment(
             Spaces = spaces,
             Models = ModelNeeds.From(compiled, plan),
             Gates = gates,
+            Results = results,
             Outcome = outcome,
             Commands = RunnableCommands(compiled, warnings),
         };
@@ -406,6 +412,7 @@ public sealed record Deployment(
     {
         var reserve = reserveUsd ?? ShareOfMoneyLimit();
         var chains = FallbackChainsOf(offerings);
+        var types = Results.ToDictionary(entry => entry.Key, entry => (IDeclaredResult)entry.Value, StringComparer.Ordinal);
         return Plan.Select(item => new PlannedWork(
             item.ApplicationName,
             item.WorkItemName,
@@ -424,7 +431,9 @@ public sealed record Deployment(
             Catalog.AskRoleFor(new PrincipalId(item.Assignee)) is not null,
             Commands.Where(command => Catalog.MayRun(new PrincipalId(item.Assignee), command.Name)).ToArray() is { Length: > 0 } allowed ? allowed : null,
             item.Parameters,
-            item.TextInputs)).ToArray();
+            item.TextInputs,
+            types.TryGetValue(item.WorkItemName, out var type) ? new DeclaredAnswer(type, QualityGates.EnginePrincipal) : null,
+            types.Count > 0 ? types : null)).ToArray();
     }
 
     /// <summary>The outcome as a run checks it. Each judge call reserves what a work item's call does (see <see cref="PlanWith"/>).</summary>

@@ -169,7 +169,7 @@ internal sealed class ResultTypeBuilder
         var shapes = new List<FieldShape>();
         foreach (var field in fields)
         {
-            var shape = new FieldShape(field.Name, Resolve(field.Type, field.Name), field.DefaultValueSource);
+            var shape = new FieldShape(field.Name, field.Type, Resolve(field.Type, field.Name), field.DefaultValueSource);
             if (shape.DefaultSource is { } source)
             {
                 shape.ResolveDefault = () => ResolveDefault(owner, shape, source);

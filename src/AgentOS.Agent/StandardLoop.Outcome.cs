@@ -44,7 +44,8 @@ public sealed partial class StandardLoop
         var engine = new Principal(new PrincipalId(contract.Engine), CommandOrigin.System);
         var work = new JudgedWork(
             JudgedWork.Outcome, artifact.WorkItemName, artifact.Version, artifact.Content, artifact.OfferingId, contract,
-            state.Steps.FirstOrDefault(step => step.WorkItemName == artifact.WorkItemName)?.Inputs, check.ReserveUsd, check.OutputLimits);
+            state.Steps.FirstOrDefault(step => step.WorkItemName == artifact.WorkItemName)?.Inputs, check.ReserveUsd, check.OutputLimits,
+            artifact.Format == ArtifactFormats.Json ? contract.Subject : null);
         var results = new List<OutcomeCriterionResult>();
         foreach (var mandatory in new[] { true, false })
         {

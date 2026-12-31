@@ -8,6 +8,26 @@ public static class ContractReferences
     public static string? WorkOutput(Expr expression) =>
         expression is MemberAccessExpr { Target: IdentifierExpr work, Member: "output", Optional: false } ? work.Name : null;
 
+    /// <summary>
+    /// The work item, and the field of its result, that <paramref name="expression"/> names: <c>read.output.supplier.name</c> (ADR-0065,
+    /// point 7). The path is empty for the whole result. Null for any other expression.
+    /// </summary>
+    public static (string Work, IReadOnlyList<string> Path)? WorkField(Expr expression) =>
+        FieldPath(expression) is { Path: ["output", ..] } named ? (named.Root, named.Path.Skip(1).ToArray()) : null;
+
+    /// <summary>A name, and the fields read from it with plain dots: <c>subject.supplier.name</c>. Null for any other expression.</summary>
+    public static (string Root, IReadOnlyList<string> Path)? FieldPath(Expr expression)
+    {
+        var path = new List<string>();
+        while (expression is MemberAccessExpr { Optional: false } member)
+        {
+            path.Insert(0, member.Member);
+            expression = member.Target;
+        }
+
+        return expression is IdentifierExpr root ? (root.Name, path) : null;
+    }
+
     public static bool IsExecutionInput(Expr expression, string? input) =>
         input is not null && expression is IdentifierExpr name && name.Name == input;
 

@@ -50,7 +50,7 @@ public sealed class Lowering
     private static string Id(string module, string kind, string name) => $"{module}/{kind}:{name}";
     private static string Slice(Expr expr) => Formatting.ExprPrinter.Print(expr);
 
-    private CsmTypeRef LowerTypeRef(TypeRef t) => new(
+    internal static CsmTypeRef LowerTypeRef(TypeRef t) => new(
         t.Name,
         t.TypeArguments.Select(LowerTypeRef).ToList(),
         t.IsOptional,

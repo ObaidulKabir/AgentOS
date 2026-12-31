@@ -1,3 +1,4 @@
+using System.Text.Json;
 using AgentOS.Abstractions;
 using AgentOS.Agent;
 using AgentOS.Agent.Quality;
@@ -612,8 +613,16 @@ public abstract class OutcomeJudgeScenarios
 
             return answer is null
                 ? throw new InferenceException("The provider did not answer.")
-                : new InferenceResponse(request.OfferingId, answer, CostUsd);
+                : new InferenceResponse(request.OfferingId, Typed(request.WorkItemName, answer), CostUsd);
         }
+
+        /// <summary>The scripted text as the only field of the type that the work item declares.</summary>
+        private static string Typed(string call, string answer) => call switch
+        {
+            "gather" => JsonSerializer.Serialize(new { notes = answer }),
+            "compose" => JsonSerializer.Serialize(new { body = answer }),
+            _ => answer,
+        };
 
         public Task<TurnResponse> CompleteTurnAsync(TurnRequest request, CancellationToken cancellationToken = default) =>
             throw new InvalidOperationException($"'{request.WorkItemName}' was not expected to take turns.");

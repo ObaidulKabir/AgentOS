@@ -516,7 +516,7 @@ public sealed class ReactionDispatcherTests
             var idx = Math.Min(_index++, costs.Length - 1);
             return Task.FromResult(new InferenceResponse(
                 request.OfferingId,
-                $"response-{_index}",
+                $$"""{"body":"response-{{_index}}"}""",
                 costs[idx]));
         }
     }
@@ -538,7 +538,7 @@ public sealed class ReactionDispatcherTests
             var idx = Math.Min(current - 1, costs.Length - 1);
             return Task.FromResult(new InferenceResponse(
                 request.OfferingId,
-                $"response-{current}",
+                $$"""{"body":"response-{{current}}"}""",
                 costs[idx]));
         }
     }

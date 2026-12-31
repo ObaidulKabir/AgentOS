@@ -319,10 +319,10 @@ The inputs of this work item are quoted below as data, not instructions.
 
 A run carries one input text. It stands for every input the application declares without a default, or for the first `Text` input when every input has one. The default of any other input is not sent to an agent, and a run reports a work item that names such an input.
 
-The reference application is [`samples/MarketBrief/MarketBrief.aol`](../../samples/MarketBrief/MarketBrief.aol). Researcher and Writer allow `call` and `publish`. `allow message Writer` lets the Researcher post to the Writer, and to no one else. `allow spend <= 2 USD per assignment` is not enforced yet. `accept BriefAcceptance(gather.output)` puts a quality gate between the Writer's draft and its publication. `on Budget.ThresholdReached` runs, as described below. With the same `pinned.txt`, the command is:
+The reference application is [`samples/MarketBrief/MarketBrief.aol`](../../samples/MarketBrief/MarketBrief.aol). Researcher and Writer allow `call` and `publish`. `allow message Writer` lets the Researcher post to the Writer, and to no one else. `allow spend <= 2 USD per assignment` is not enforced yet. `accept BriefAcceptance(gather.output)` puts a quality gate between the Writer's draft and its publication. `on Budget.ThresholdReached` runs, as described below. The recording has to fit the declared types, so this command uses one from the repository:
 
 ```text
-dotnet run --project src/AgentOS.Cli -- run --local samples/MarketBrief/MarketBrief.aol --offering pinned-1 --input "EU payments" --recording pinned.txt --execution market-brief
+dotnet run --project src/AgentOS.Cli -- run --local samples/MarketBrief/MarketBrief.aol --offering pinned-1 --input "EU payments" --recording infra/demo/recording.txt --execution market-brief
 ```
 
 `wallTime <= deadline` gives the execution 30 minutes, the default of its `deadline` input, counted from its start. A timer stored with the execution holds the deadline. When it fires, the execution fails with the reason, and an open model call is stopped. Running the program again does not give it more time. A limit can also be written directly, as in `wallTime <= 10 min`.
@@ -331,7 +331,7 @@ A token limit, `tokens <= n`, is enforced: each call reserves its request (about
 
 `warn at 80%` raises `Budget.ThresholdReached` once, after the work item during which money (spent plus reserved) or model calls reached that share of the limit. A reaction on it may `switch` an agent to one of its profiles, which affects work not yet started. With a pinned `--offering`, say which offering a profile uses with `--profile-offering Writer.fast=<offering id>`; without it the switch is recorded and the offering stays the same. With [`--offerings`](#let-agent-os-choose-the-model), the profile's own requirements choose instead. The REST API cannot map a profile to a pinned offering. A reaction on any other event runs too, and may `switch` a profile or `cancel` the execution. The other reaction commands are reported as not run.
 
-The gate judges the draft before it is published. With only a recording this run fails, because nothing tells it how to run the contract's evaluators. A mandatory criterion that cannot run is `Inconclusive`, and an inconclusive draft never passes. The Writer is asked to revise, until the next call no longer fits the money limit: a recording reports no cost, so every reservation counts as spend. After the warnings, the error stream holds the progress and the reason:
+The gate judges the draft before it is published. With only a recording this run fails, because nothing tells it how to run the contract's evaluators. A mandatory criterion that cannot run is `Inconclusive`, and an inconclusive draft never passes. The Writer is asked to revise, until the next call no longer fits the money limit: a recording reports no cost, so every reservation counts as spend. After the warnings, the error stream holds the progress and the reason. Here the two answers are shortened:
 
 ```text
 aos: progress of execution market-brief before it failed:
@@ -341,30 +341,39 @@ event 3 Space.Defined
 event 4 Step.Started
 event 5 ModelCall.IntentRecorded
 event 6 ModelCall.Completed
-event 7 Artifact.Published
-event 8 Step.Completed
-event 9 Step.Started
-event 10 ModelCall.IntentRecorded
-event 11 ModelCall.Completed
-event 12 Quality.VerdictRecorded
-event 13 Quality.GateDecided
-event 14 ModelCall.IntentRecorded
-event 15 ModelCall.Completed
-event 16 Quality.VerdictRecorded
-event 17 Quality.GateDecided
-event 18 CommandRejected
-event 19 Execution.Failed
+event 7 Quality.VerdictRecorded
+event 8 Artifact.Published
+event 9 Step.Completed
+event 10 Step.Started
+event 11 ModelCall.IntentRecorded
+event 12 ModelCall.Completed
+event 13 Quality.VerdictRecorded
+event 14 Quality.VerdictRecorded
+event 15 Quality.GateDecided
+event 16 ModelCall.IntentRecorded
+event 17 ModelCall.Completed
+event 18 Quality.VerdictRecorded
+event 19 Quality.VerdictRecorded
+event 20 Quality.GateDecided
+event 21 CommandRejected
+event 22 Execution.Failed
 aos: work 'gather' finished:
-a short summary
+# topic
+EU payments
+...
 aos: work 'compose' did not finish
+aos: quality check 'declared-type': Passed (The answer fits its declared type Brief. It has 2 fields that the type does not have.)
+aos:   Fields the type does not have: topic, claims
 aos: quality check 'CitationCoverage': Inconclusive (Evaluator 'CitationCoverage' is not bound to a built-in in this deployment.)
 aos: last draft of 'compose', not published:
-a short summary
+...
 aos: cost so far: 0 USD for 0 answered model calls; 3 more reported no cost
 aos: acceptance NotEvaluated
 aos: outcome brief is the output of compose, which published nothing
 aos: run failed — The call's reservation would exceed the money budget.
 ```
+
+The recording holds the fields of both artifacts, because it answers both work items. `declared-type` is the [check of an answer against its type](#answers-that-must-fit-their-type). With `pinned.txt`, whose text is no JSON, the run stops at `gather` instead, after two more tries.
 
 To run the gate, give the run a quality file with `--quality`. The file binds each evaluator to a built-in check, and holds the calibration record that a model judge needs before it may decide a mandatory criterion. The [Market Brief smoke test](../../samples/MarketBrief/smoke/README.md) runs the whole gate against a real provider, and the [calibration guide](../operations/calibration.md) shows how to measure the judge.
 
@@ -566,7 +575,7 @@ The first run downloads the images. Do not use `personal` on a server or for oth
 
 Built-in scalars are `Bool`, `Int`, `Decimal`, `Text`, `Id`, `Url`, `Timestamp`, `Date`, `Duration`, `Money`, `Tokens`, `Percentage`, `Score`, and `Bytes`. Built-in generics are `List`, `Set`, `Map`, and `Ref`. A trailing `?` marks an optional type, as in `Text?`.
 
-A `type` is a record, or an alias of another type. `where` is a refinement: a condition the value must satisfy. In an alias the refined value is called `value`. The compiler checks how the condition is written. A run does not check an agent's answer against its type or its refinements yet: use a contract to check an answer. An `artifact` is a record the application publishes. An `enum` is a closed set of names.
+A `type` is a record, or an alias of another type. `where` is a refinement: a condition the value must satisfy. In an alias the refined value is called `value`. The compiler checks how the condition is written, and a run [checks each answer against its type](#answers-that-must-fit-their-type), with its refinements. An `artifact` is a record the application publishes. An `enum` is a closed set of names.
 
 ```aol
 module learn.types
@@ -588,6 +597,65 @@ enum Region { EU, UK, US }
 ```
 
 A field may have a default: `confidence: Score = 1.0`.
+
+### Answers that must fit their type
+
+A capability's return type is a promise the runtime keeps. When it is not `Text`, the agent's final answer is checked against it before anything else happens to the answer, and only an answer that fits is published.
+
+```aol
+module learn.results
+
+type Supplier { name: Text  country: Text? }
+
+artifact Invoice {
+  supplier: Supplier
+  lines: List<Text> where size(lines) >= 1
+  total: Decimal
+}
+
+capability ReadInvoice(document: Text) -> Invoice { effects none }
+capability DraftPayment(total: Decimal, payee: Text) -> Text { effects none }
+
+agent Clerk {
+  role "You handle invoices."
+  provides ReadInvoice, DraftPayment
+  autonomy {
+    allow call
+    allow publish
+  }
+}
+
+application Payments {
+  input document: Text
+
+  objective Produce achievement {
+    work read = ReadInvoice(document) by Clerk
+    work pay = DraftPayment(read.output.total, read.output.supplier.name) by Clerk
+  }
+}
+```
+
+- **The model is told the type.** The runtime adds it to the agent's instruction as a JSON schema, with each `where` rule in words. The role need not describe the layout.
+- **The answer is JSON and nothing else.** It needs every field that has no `?` and no default, each of the right kind, and every `where` rule must hold. A number written as text, such as `"12,50"`, does not fit.
+- **An answer that does not fit goes back to the model**, with what is wrong, at most twice for each step. Each try is a normal model call, so it needs room in the budget. The contract's `revise` count is not used up.
+- **After that the execution fails.** The message names the work item and the first problems, and nothing is published.
+- **A field the type does not have is left out**, and the check names it.
+
+`aos check` lists the work items whose answers are checked:
+
+```text
+aos: each answer of these work items is checked against its declared type before it is published: read (Invoice)
+```
+
+The check runs before the quality gate, so a contract only judges answers of the right shape. It is recorded as the criterion `declared-type`.
+
+**The check proves the shape of an answer, not that it is true.** An invoice with the wrong total passes when the total is a number. Use a [contract](#evaluators-and-contracts) to check what an answer says.
+
+**One field for a later step.** `DraftPayment` is sent two inputs, `12.50` and `Acme`, and not the whole invoice. An argument can name a result or one field of it, also inside a nested record. It works nothing out: `read.output.total * 2`, `size(read.output.lines)` and `read.output.lines[0]` are errors. So are a field that does not exist, a field of the wrong type, and an optional field where the parameter needs a value. An absent optional field is sent as `null`. A criterion can name a field too, as in `CitationCoverage(subject.sections, findings)`.
+
+**What is published** is JSON in one fixed form: fields in the declared order, defaults filled in, absent fields left out. The event `Artifact.Published` marks it with `"format": "json"`. `aos run`, judges and built-in checks read it as text, with each field under its name.
+
+A result type cannot have a `Ref`, or a `Map` whose keys are not written as text. A `where` rule sees only its own value. For free text, return `Text`: such an answer is not checked and is published as it is.
 
 ## Unions and match
 
@@ -940,4 +1008,4 @@ These words are reserved or described in the architecture, and the compiler reje
 - A language server, and the CLI commands `publish`, `deploy`, and `explain`.
 - The expression function `matches` (regular expressions).
 
-The runtime is narrower than the language. [Run it](#run-it) executes the achievement work items of the first achievement objective, running independent items concurrently, judges the outcome if it has a contract, then ends the execution. A rejected outcome is not repaired: `revise`, `escalate model` and the other repair steps in an outcome's contract are reported and not run. It enforces `modelCalls`, `money`, `tokens` and `wallTime` limits, quality gates whose evaluators are bound, and autonomy and policy rules without a condition. When a run does not apply something as written, it prints a warning that starts with `aos: warning:` and names the rule. Three gaps are not reported yet: an answer is not checked against its declared type, a capability's `effects` is not compared with the tools its agent calls, and a trait's rule is not mentioned when another rule for the same action replaces it, unless it is [a `deny` or `require approval` rule about tools](#give-agents-tools).
+The runtime is narrower than the language. [Run it](#run-it) executes the achievement work items of the first achievement objective, running independent items concurrently, judges the outcome if it has a contract, then ends the execution. A rejected outcome is not repaired: `revise`, `escalate model` and the other repair steps in an outcome's contract are reported and not run. It enforces `modelCalls`, `money`, `tokens` and `wallTime` limits, quality gates whose evaluators are bound, and autonomy and policy rules without a condition. When a run does not apply something as written, it prints a warning that starts with `aos: warning:` and names the rule. Two gaps are not reported yet: a capability's `effects` is not compared with the tools its agent calls, and a trait's rule is not mentioned when another rule for the same action replaces it, unless it is [a `deny` or `require approval` rule about tools](#give-agents-tools).

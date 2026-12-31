@@ -1,5 +1,6 @@
 using System.Net;
 using System.Text;
+using System.Text.Json;
 using System.Text.Json.Nodes;
 using AgentOS.Abstractions;
 using AgentOS.Agent;
@@ -7,6 +8,7 @@ using AgentOS.Gateways.Inference;
 using AgentOS.Kernel.Admission;
 using AgentOS.Kernel.State;
 using AgentOS.Runtime.Services;
+using AgentOS.Tests;
 
 namespace AgentOS.Runtime.Services.Tests;
 
@@ -18,12 +20,15 @@ public class ToolFilesTests
           "parameters":{"type":"object","properties":{"q":{"type":"string"}}}}}}
         """;
 
-    private const string Turns = """
+    private static readonly string Found = TypedAnswers.Findings("Two sources report the rules.");
+    private static readonly string Written = TypedAnswers.Brief("EU payments are regulated [c1].");
+
+    private static readonly string Turns = $$"""
         {"workItems":{
           "gather":[
             {"toolCalls":[{"id":"call-1","name":"Search","arguments":"{\"q\":\"EU payments\"}"}]},
-            {"content":"Two sources report the rules [c1]."}],
-          "compose":[{"content":"EU payments are regulated [c1]."}]}}
+            {"content":{{JsonSerializer.Serialize(Found)}} }],
+          "compose":[{"content":{{JsonSerializer.Serialize(Written)}} }] } }
         """;
 
     [Fact]
@@ -118,7 +123,7 @@ public class ToolFilesTests
         Assert.Equal(["gather", "compose"], scripts.Keys.ToArray());
         var gather = scripts["gather"].ToArray();
         Assert.Equal("Search", Assert.Single(gather[0].ToolCalls).Name);
-        Assert.Equal("Two sources report the rules [c1].", gather[1].Content);
+        Assert.Equal(Found, gather[1].Content);
     }
 
     [Fact]
@@ -171,7 +176,7 @@ public class ToolFilesTests
 
         Assert.True(result.Completed, result.Failure);
         Assert.Equal(1, searches.Calls);
-        Assert.Equal("EU payments are regulated [c1].", result.State!.Artifacts.Single(a => a.WorkItemName == "compose").Content);
+        Assert.Equal(Written, result.State!.Artifacts.Single(a => a.WorkItemName == "compose").Content);
         var call = Assert.Single(result.State.CapabilityCalls!);
         Assert.Equal("Search", call.Capability);
         Assert.Equal(200, call.Status);

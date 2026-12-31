@@ -47,7 +47,7 @@ public class SupplierRiskReviewTests
         Assert.Contains("work identify by IdentityAnalyst", stdout);
         Assert.Contains("work trace by OwnershipAnalyst", stdout);
         Assert.Contains("work rate by RiskReviewer", stdout);
-        Assert.Contains("Medium: the registration has lapsed [i3].", stdout);
+        Assert.Contains("The registration has lapsed [i3].", stdout);
 
         // Each reader called its own tool once, and the registry's answer went back to the model.
         Assert.Equal([$"/registry/lei-records/{Lei}", $"/registry/lei-records/{Lei}/ultimate-parent"], run.Server.Lookups.Order(StringComparer.Ordinal));
@@ -56,8 +56,8 @@ public class SupplierRiskReviewTests
         // The reviewer was given both findings, not only its judge.
         Assert.Contains(run.Server.Prompts, prompt => prompt.Contains("You rate the risk of buying from a supplier", StringComparison.Ordinal)
             && prompt.Contains("[identity]\n", StringComparison.Ordinal) && prompt.Contains("[ownership]\n", StringComparison.Ordinal)
-            && prompt.Contains("[i3] Its registration status is LAPSED.", StringComparison.Ordinal)
-            && prompt.Contains("[o1] The registry reports Northwind Holdings plc", StringComparison.Ordinal));
+            && prompt.Contains("""{"id":"i3","statement":"Its registration status is LAPSED.",""", StringComparison.Ordinal)
+            && prompt.Contains("""{"id":"o1","statement":"The registry reports Northwind Holdings plc""", StringComparison.Ordinal));
 
         var state = (await store.FindExecutionAsync(new ExecutionId("review")))!;
         Assert.Equal(ExecutionPhase.Completed, state.Phase);
@@ -82,20 +82,22 @@ public class SupplierRiskReviewTests
     }
 
     [Fact]
-    public async Task ADraftWithoutASectionIsRevisedBeforeItIsPublished()
+    public async Task AReviewWithoutItsRatingIsAskedForAgainBeforeAnyJudgeReadsIt()
     {
         using var run = new ReviewRun();
-        run.Server.FirstDraft = "# Identity\nThe supplier is active [i2].";
+        run.Server.FirstDraft = """{"identity": "The supplier is active [i2].", "ownership": "Unknown.", "reasons": "None.", "recommendation": "Wait."}""";
         var store = new InMemoryExecutionStore();
 
         var (exitCode, stdout, stderr) = await Run(run.Args(await run.BuildAsync()), store);
 
         Assert.True(exitCode == 0, stderr);
-        Assert.Contains(run.Server.Prompts, prompt => prompt.Contains("Missing: Risk rating", StringComparison.Ordinal));
+        Assert.Contains(run.Server.Prompts, prompt => prompt.Contains("Your answer does not fit the type RiskReview", StringComparison.Ordinal) && prompt.Contains("rating", StringComparison.Ordinal));
         Assert.DoesNotContain("The supplier is active [i2].", stdout);
         var state = (await store.FindExecutionAsync(new ExecutionId("review")))!;
-        Assert.False(state.GateVerdictOf("rate", 1)!.Passed);
+        Assert.False(state.VerdictOf("rate", 1, "declared-type")!.Passed);
+        Assert.Null(state.GateVerdictOf("rate", 1));
         Assert.True(state.GateVerdictOf("rate", 2)!.Passed);
+        Assert.Single(state.ModelCalls, call => call.WorkItemName.StartsWith("rate#gate:", StringComparison.Ordinal));
     }
 
     [Fact]
@@ -126,7 +128,7 @@ public class SupplierRiskReviewTests
         Assert.Contains("work identify by IdentityAnalyst", stdout);
         Assert.Contains("work trace by OwnershipAnalyst", stdout);
         Assert.Contains("work rate by RiskReviewer", stdout);
-        Assert.Contains("Medium: the registration has lapsed [i3].", stdout);
+        Assert.Contains("The registration has lapsed [i3].", stdout);
 
         var state = (await store.FindExecutionAsync(new ExecutionId("review")))!;
         Assert.Equal(ExecutionPhase.Completed, state.Phase);

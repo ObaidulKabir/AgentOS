@@ -3,6 +3,7 @@
 A small AgentOS application. A reader copies the English sentence by sentence and notes idioms, names and register. A
 translator writes the Bangla. A judge from another model family then compares the two, and a translation that scores below 0.8
 is sent back with the judge's reason, at most twice. If it still does not pass, nothing is published and the run says why.
+Both agents answer with JSON that fits their declared type. The translation is shown as plain text.
 
 ## Run it
 
@@ -26,7 +27,8 @@ is sent back with the judge's reason, at most twice. If it still does not pass, 
    For a single run, give the text with `-Text "..."`, or a UTF-8 text file with `-File`. Use `-File` for long texts.
 
 The translation is shown and saved in `run/output/`. If the terminal draws the letters badly, open the saved file instead.
-Each text may use at most 2 USD and 10 model calls. A run makes three calls, and two more for each revision.
+Each text may use at most 2 USD and 10 model calls. A run makes three calls, two more for each revision, and one more for each
+answer that does not fit its type.
 
 ## What to know
 

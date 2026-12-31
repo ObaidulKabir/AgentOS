@@ -44,14 +44,14 @@ internal static class AolMcpCommand
         await server.RunAsync(cancellationToken).ConfigureAwait(false);
         return 0;
 
-        [Description("Parse and check AOL, returning the same diagnostics as aos check.")]
+        [Description("Parse and check AOL, returning the same diagnostics as aos check, and the work items whose answers are checked against a declared type.")]
         CheckReply Check(
             [Description("A file relative to the server's working directory; omit when passing text.")] string? path = null,
             [Description("Inline AOL source; omit when passing a path.")] string? text = null)
         {
             var (source, _) = files.Read(path, text);
-            var (diagnostics, _, _) = Cli.CheckSource(source);
-            return new(!diagnostics.HasErrors, ToReply(diagnostics));
+            var (diagnostics, module, binder) = Cli.CheckSource(source);
+            return new(!diagnostics.HasErrors, ToReply(diagnostics), Cli.CheckedWork(diagnostics, module, binder));
         }
 
         [Description("Format AOL as aos fmt does; only return text, never change the file.")]
@@ -85,7 +85,7 @@ internal static class AolMcpCommand
             new DiagnosticReply(d.Code, d.Severity.ToString().ToLowerInvariant(), d.Message, d.Span.Line, d.Span.Column)).ToArray();
 
     internal sealed record DiagnosticReply(string Code, string Severity, string Message, int Line, int Column);
-    internal sealed record CheckReply(bool Passed, DiagnosticReply[] Diagnostics);
+    internal sealed record CheckReply(bool Passed, DiagnosticReply[] Diagnostics, IReadOnlyList<Cli.CheckedWorkItem> CheckedWork);
     internal sealed record FormatReply(string? Formatted, DiagnosticReply[] Diagnostics, string? Warning);
     internal sealed record TestReply(bool Passed, DiagnosticReply[] Diagnostics, IReadOnlyList<TestResult> Results);
 }
