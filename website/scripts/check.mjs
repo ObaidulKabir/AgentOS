@@ -280,4 +280,4 @@ if (errors.length > 0) {
   process.exit(1);
 }
 
-console.log(`Website verification PASSED: ${htmlRoutes.size} pages, metadata, sitemap, links, images, link previews, approved scripts and form, and no cookie references.`);
+console.log(`Website verification PASSED: ${htmlRoutes.size} pages, metadata, sitemap, internal links, logo and icons, link previews, approved scripts and form, and no cookie references.`);
