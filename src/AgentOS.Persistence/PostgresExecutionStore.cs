@@ -1,3 +1,4 @@
+using System.Data;
 using System.Text.Json;
 using System.Reflection;
 using AgentOS.Abstractions;
@@ -183,6 +184,11 @@ public sealed class PostgresExecutionStore : IExecutionStore, ITimerStore, IExte
         if (await ScalarAsync(connection, formatColumn, cancellationToken).ConfigureAwait(false) is null)
             await ApplyAsync("0036_artifact_format.sql").ConfigureAwait(false);
 
+        const string modelCallRequesterColumn =
+            "select 1 from information_schema.columns where table_schema = 'kernel' and table_name = 'model_call' and column_name = 'requested_by'";
+        if (await ScalarAsync(connection, modelCallRequesterColumn, cancellationToken).ConfigureAwait(false) is null)
+            await ApplyAsync("0037_model_call_requester.sql").ConfigureAwait(false);
+
         const string failureColumn =
             "select 1 from information_schema.columns where table_schema = 'kernel' and table_name = 'model_call' and column_name = 'failed_attempts'";
         if (await ScalarAsync(connection, failureColumn, cancellationToken).ConfigureAwait(false) is null)
@@ -230,7 +236,11 @@ public sealed class PostgresExecutionStore : IExecutionStore, ITimerStore, IExte
     public async Task<ExecutionState?> FindExecutionAsync(ExecutionId id, CancellationToken cancellationToken = default)
     {
         await using var connection = await _dataSource.OpenConnectionAsync(cancellationToken).ConfigureAwait(false);
-        return await LoadStateAsync(connection, null, id, cancellationToken).ConfigureAwait(false);
+        // The revision and its journals must come from the same view for admission's optimistic checks.
+        await using var snapshot = await connection.BeginTransactionAsync(IsolationLevel.RepeatableRead, cancellationToken).ConfigureAwait(false);
+        var state = await LoadStateAsync(connection, snapshot, id, cancellationToken).ConfigureAwait(false);
+        await snapshot.CommitAsync(cancellationToken).ConfigureAwait(false);
+        return state;
     }
 
     public async Task<IdempotencyRecord?> FindIdempotencyAsync(TenantId tenant, string idempotencyKey, CancellationToken cancellationToken = default)
@@ -860,13 +870,13 @@ public sealed class PostgresExecutionStore : IExecutionStore, ITimerStore, IExte
 
                 await ExecuteAsync(connection, tx, ct,
                     """
-                    insert into kernel.model_call (execution_id, ordinal, work_item_name, offering_id, idempotency_key, content, reserved_usd, turn, inputs, reads, reserved_tokens)
-                    values ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11)
+                    insert into kernel.model_call (execution_id, ordinal, work_item_name, offering_id, idempotency_key, content, reserved_usd, turn, inputs, reads, reserved_tokens, requested_by)
+                    values ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12)
                     """,
                     begin.ExecutionId.Value, beginning.ModelCalls.Count + 1, begin.Call.WorkItemName, begin.Call.OfferingId, begin.Call.IdempotencyKey, begin.Call.Content, begin.Call.ReservedUsd, begin.Call.Turn,
                     begin.Call.Inputs is { Count: > 0 } inputs ? JsonSerializer.Serialize(inputs) : null,
                     begin.Call.Reads is { Count: > 0 } reads ? JsonSerializer.Serialize(reads) : null,
-                    begin.Call.ReservedTokens).ConfigureAwait(false);
+                    begin.Call.ReservedTokens, begin.Call.RequestedBy?.Value).ConfigureAwait(false);
                 await AdvanceAsync(connection, tx, begin, beginning.Phase, beginning.Revision + 1, ct).ConfigureAwait(false);
                 return await CommittedAsync(connection, tx, begin, ct).ConfigureAwait(false);
 
@@ -999,6 +1009,10 @@ public sealed class PostgresExecutionStore : IExecutionStore, ITimerStore, IExte
             case RecordRejectionCommit rejection:
                 ExecutionState? state = null;
                 var target = await LockExecutionAsync(connection, tx, rejection.ExecutionId, ct).ConfigureAwait(false);
+                if (rejection.ExpectedRevision is { } revision
+                    && (target is null || target.Tenant != rejection.Tenant || target.Revision != revision))
+                    return new CommitOutcome(CommitOutcomeKind.Conflict, null, null);
+
                 if (rejection.AppendToExecutionIfPresent && target is not null && target.Tenant == rejection.Tenant)
                 {
                     await AdvanceAsync(connection, tx, rejection, target.Phase, target.Revision + 1, ct).ConfigureAwait(false);
@@ -1449,7 +1463,7 @@ public sealed class PostgresExecutionStore : IExecutionStore, ITimerStore, IExte
     {
         await using var command = new NpgsqlCommand(
             """
-            select work_item_name, offering_id, idempotency_key, content, failed_attempts, last_failure, reserved_usd, actual_usd, turn, tool_requests, inputs, reads, reserved_tokens, actual_tokens
+            select work_item_name, offering_id, idempotency_key, content, failed_attempts, last_failure, reserved_usd, actual_usd, turn, tool_requests, inputs, reads, reserved_tokens, actual_tokens, requested_by
             from kernel.model_call where execution_id = $1 order by ordinal
             """,
             connection, tx);
@@ -1470,7 +1484,8 @@ public sealed class PostgresExecutionStore : IExecutionStore, ITimerStore, IExte
                 await reader.IsDBNullAsync(10, ct).ConfigureAwait(false) ? null : JsonSerializer.Deserialize<ArtifactReference[]>(reader.GetString(10)),
                 await reader.IsDBNullAsync(11, ct).ConfigureAwait(false) ? null : JsonSerializer.Deserialize<InteractionReference[]>(reader.GetString(11)),
                 await reader.IsDBNullAsync(12, ct).ConfigureAwait(false) ? null : reader.GetInt64(12),
-                await reader.IsDBNullAsync(13, ct).ConfigureAwait(false) ? null : reader.GetInt64(13)));
+                await reader.IsDBNullAsync(13, ct).ConfigureAwait(false) ? null : reader.GetInt64(13),
+                await reader.IsDBNullAsync(14, ct).ConfigureAwait(false) ? null : new PrincipalId(reader.GetString(14))));
         }
         return items.ToArray();
     }

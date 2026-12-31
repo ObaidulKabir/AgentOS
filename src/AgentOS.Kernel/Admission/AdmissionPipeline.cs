@@ -452,6 +452,24 @@ public sealed class AdmissionPipeline
             trace.Add(new StageTrace(AdmissionStage.Budget, overrun ? "money-overrun" : "money-settled", StageOutcome.Passed));
         }
 
+        if (command.Payload is BeginModelCallPayload assignment && _catalog.HasAssignmentSpendLimit(command.Issuer.Id))
+        {
+            // The caller and its reservation are journaled by the same revision-checked commit.
+            // A competing command must re-read the journal before it can reserve against this cap.
+            var committed = visible!.AssignmentMoneyCommitted(assignment.WorkItemName, command.Issuer.Id, assignment.Turn);
+            var decision = _catalog.ReserveAssignmentSpend(command.Issuer.Id, committed, assignment.ReserveUsd);
+            if (decision is ModelCallBudgetDecision.Unevaluable or ModelCallBudgetDecision.Exhausted)
+            {
+                var (rule, message) = decision == ModelCallBudgetDecision.Exhausted
+                    ? ("assignment-spend-exhausted", "The call's reservation would exceed this agent's assignment spend limit.")
+                    : ("assignment-spend-unevaluable", "The agent's assignment spend cannot be checked: the limit, prior cost or reservation is unknown.");
+                return await RejectAsync(epoch, command, AdmissionStage.Budget, rule, "budget", message, trace,
+                    appendToExecution: true, cancellationToken, expectedRevision: visible.Revision).ConfigureAwait(false);
+            }
+
+            trace.Add(new StageTrace(AdmissionStage.Budget, "assignment-spend-reserved", StageOutcome.Passed));
+        }
+
         if (command.Type == CommandTypes.BeginModelCall && _catalog.HasTokenLimit)
         {
             var reservation = (BeginModelCallPayload)command.Payload;
@@ -549,7 +567,7 @@ public sealed class AdmissionPipeline
                     fallbackReason = begin.FallbackReason,
                 })),
                 command.ExpectedRevision ?? throw new InvalidOperationException("State stage requires a revision."),
-                new ModelCallJournal(begin.WorkItemName, begin.OfferingId, begin.IdempotencyKey, Content: null, ReservedUsd: begin.ReserveUsd, Turn: begin.Turn, Inputs: begin.Inputs, Reads: begin.Reads, ReservedTokens: begin.ReserveTokens)),
+                new ModelCallJournal(begin.WorkItemName, begin.OfferingId, begin.IdempotencyKey, Content: null, ReservedUsd: begin.ReserveUsd, Turn: begin.Turn, Inputs: begin.Inputs, Reads: begin.Reads, ReservedTokens: begin.ReserveTokens, RequestedBy: command.Issuer!.Id)),
             CompleteModelCallPayload done => new CompleteModelCallCommit(
                 command.Tenant,
                 command.ExecutionId,
@@ -3097,7 +3115,8 @@ public sealed class AdmissionPipeline
         string message,
         List<StageTrace> trace,
         bool appendToExecution,
-        CancellationToken cancellationToken)
+        CancellationToken cancellationToken,
+        long? expectedRevision = null)
     {
         trace.Add(new StageTrace(stage, rule, StageOutcome.Rejected));
         if (!CanRecord(command))
@@ -3118,7 +3137,7 @@ public sealed class AdmissionPipeline
                 rule,
                 code,
             })),
-            appendToExecution), cancellationToken).ConfigureAwait(false);
+            appendToExecution, expectedRevision), cancellationToken).ConfigureAwait(false);
 
         return outcome.Kind switch
         {

@@ -187,6 +187,12 @@ public sealed record ModelCallBudgetRule(long? HardLimit);
 public sealed record MoneyBudgetRule(decimal? HardLimitUsd);
 
 /// <summary>
+/// One agent's hard limit on model-call spend in USD per assignment. A null limit represents an
+/// unreadable declaration: reservations for that agent must fail closed.
+/// </summary>
+public sealed record AssignmentSpendRule(PrincipalId Agent, decimal? HardLimitUsd);
+
+/// <summary>
 /// One application limit on tokens. Each model call reserves its worst case before it is sent, and the
 /// reservation counts until the call settles at the tokens the provider reported (ADR-0007). A null
 /// <see cref="HardLimit"/> means the limit could not be read, so calls are refused rather than allowed.
@@ -345,6 +351,7 @@ public sealed class AdmissionCatalog
     private readonly List<PolicyConstraint> _policies;
     private readonly List<ModelCallBudgetRule> _modelCalls;
     private readonly List<MoneyBudgetRule> _money;
+    private readonly Dictionary<PrincipalId, decimal?> _assignmentSpend;
     private readonly List<TokenBudgetRule> _tokens;
     private readonly decimal? _warnAt;
     private readonly HashSet<DeclaredProfile> _profiles;
@@ -367,7 +374,8 @@ public sealed class AdmissionCatalog
         IEnumerable<DeclaredExternalAgent>? externalAgents = null,
         TimeSpan? questionTimeout = null,
         TimeSpan? approvalTimeout = null,
-        IEnumerable<DeclaredCommand>? commands = null)
+        IEnumerable<DeclaredCommand>? commands = null,
+        IEnumerable<AssignmentSpendRule>? assignmentSpend = null)
     {
         ArgumentNullException.ThrowIfNull(knownPrincipals);
         ArgumentNullException.ThrowIfNull(grants);
@@ -377,6 +385,9 @@ public sealed class AdmissionCatalog
         _policies = policies?.ToList() ?? [];
         _modelCalls = modelCalls?.ToList() ?? [];
         _money = money?.ToList() ?? [];
+        _assignmentSpend = (assignmentSpend ?? []).GroupBy(rule => rule.Agent).ToDictionary(
+            group => group.Key,
+            group => group.Any(rule => rule.HardLimitUsd is null or < 0) ? null : group.Min(rule => rule.HardLimitUsd));
         _tokens = tokens?.ToList() ?? [];
         _warnAt = warnAt;
         _profiles = profiles?.ToHashSet() ?? [];
@@ -393,17 +404,20 @@ public sealed class AdmissionCatalog
     /// <summary>This catalog, with callers registered in <paramref name="access"/> known and granted as it says (ADR-0046).</summary>
     public AdmissionCatalog WithAccess(AccessRegistry access) =>
         new(_known, _grants, _autonomy, _policies, _modelCalls, _money, _warnAt, _profiles, Splits, access ?? throw new ArgumentNullException(nameof(access)), _tokens,
-            _externalAgents.Values, QuestionTimeout, ApprovalTimeout, _commands.Values);
+            _externalAgents.Values, QuestionTimeout, ApprovalTimeout, _commands.Values, AssignmentSpendRules());
 
     /// <summary>This catalog, with the external agents the deployment's agents file names (ADR-0055).</summary>
     public AdmissionCatalog WithExternalAgents(IEnumerable<DeclaredExternalAgent> agents) =>
         new(_known, _grants, _autonomy, _policies, _modelCalls, _money, _warnAt, _profiles, Splits, _access, _tokens,
-            agents ?? throw new ArgumentNullException(nameof(agents)), QuestionTimeout, ApprovalTimeout, _commands.Values);
+            agents ?? throw new ArgumentNullException(nameof(agents)), QuestionTimeout, ApprovalTimeout, _commands.Values, AssignmentSpendRules());
 
     /// <summary>This catalog, with the declared commands compiled from the application (ADR-0058).</summary>
     public AdmissionCatalog WithCommands(IEnumerable<DeclaredCommand> commands) =>
         new(_known, _grants, _autonomy, _policies, _modelCalls, _money, _warnAt, _profiles, Splits, _access, _tokens,
-            _externalAgents.Values, QuestionTimeout, ApprovalTimeout, commands ?? throw new ArgumentNullException(nameof(commands)));
+            _externalAgents.Values, QuestionTimeout, ApprovalTimeout, commands ?? throw new ArgumentNullException(nameof(commands)), AssignmentSpendRules());
+
+    private IEnumerable<AssignmentSpendRule> AssignmentSpendRules() =>
+        _assignmentSpend.Select(rule => new AssignmentSpendRule(rule.Key, rule.Value));
 
     /// <summary>The declared external agent with this name, or null when the deployment names none (ADR-0055).</summary>
     public DeclaredExternalAgent? ExternalAgent(string name) => _externalAgents.GetValueOrDefault(name);
@@ -675,6 +689,35 @@ public sealed class AdmissionCatalog
 
         var hard = _money.Min(rule => rule.HardLimitUsd!.Value);
         return committed + request.Value > hard
+            ? ModelCallBudgetDecision.Exhausted
+            : ModelCallBudgetDecision.Reserve;
+    }
+
+    public bool HasAssignmentSpendLimit(PrincipalId agent) => _assignmentSpend.ContainsKey(agent);
+
+    /// <summary>The agent's readable cap, or null when absent or unreadable.</summary>
+    public decimal? AssignmentSpendHardLimit(PrincipalId agent) => _assignmentSpend.GetValueOrDefault(agent);
+
+    /// <summary>
+    /// Checks the request against the agent's cap. <paramref name="committed"/> is the known cost
+    /// or reservation for that agent on that assignment, or null when it cannot be determined.
+    /// </summary>
+    public ModelCallBudgetDecision ReserveAssignmentSpend(PrincipalId agent, decimal? committed, decimal? request)
+    {
+        if (!_assignmentSpend.TryGetValue(agent, out var hard))
+        {
+            return ModelCallBudgetDecision.NoLimit;
+        }
+
+        if (hard is null || request is null or < 0 || committed is null or < 0)
+        {
+            return ModelCallBudgetDecision.Unevaluable;
+        }
+
+        // Subtract the larger amount first to avoid overflowing the sum or rounding away a small request.
+        var larger = Math.Max(committed.Value, request.Value);
+        var smaller = Math.Min(committed.Value, request.Value);
+        return smaller > hard.Value - larger
             ? ModelCallBudgetDecision.Exhausted
             : ModelCallBudgetDecision.Reserve;
     }

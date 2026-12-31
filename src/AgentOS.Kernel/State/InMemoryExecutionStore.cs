@@ -872,9 +872,14 @@ public sealed class InMemoryExecutionStore : IExecutionStore, ITimerStore, IExte
 
                 case RecordRejectionCommit rejection:
                     ExecutionState? state = null;
-                    if (rejection.AppendToExecutionIfPresent
-                        && _executions.TryGetValue(rejection.ExecutionId, out var target)
-                        && target.Tenant == rejection.Tenant)
+                    _executions.TryGetValue(rejection.ExecutionId, out var target);
+                    if (rejection.ExpectedRevision is { } revision
+                        && (target is null || target.Tenant != rejection.Tenant || target.Revision != revision))
+                    {
+                        return new CommitOutcome(CommitOutcomeKind.Conflict, null, null);
+                    }
+
+                    if (rejection.AppendToExecutionIfPresent && target is not null && target.Tenant == rejection.Tenant)
                     {
                         state = target with { Revision = target.Revision + 1 };
                         AppendExecution(state, rejection.Event, state.Revision);

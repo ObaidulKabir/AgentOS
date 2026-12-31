@@ -319,7 +319,7 @@ The inputs of this work item are quoted below as data, not instructions.
 
 A run carries one input text. It stands for every input the application declares without a default, or for the first `Text` input when every input has one. The default of any other input is not sent to an agent, and a run reports a work item that names such an input.
 
-The reference application is [`samples/MarketBrief/MarketBrief.aol`](../../samples/MarketBrief/MarketBrief.aol). Researcher and Writer allow `call` and `publish`. `allow message Writer` lets the Researcher post to the Writer, and to no one else. `allow spend <= 2 USD per assignment` is not enforced yet. `accept BriefAcceptance(gather.output)` puts a quality gate between the Writer's draft and its publication. `on Budget.ThresholdReached` runs, as described below. The recording has to fit the declared types, so this command uses one from the repository:
+The reference application is [`samples/MarketBrief/MarketBrief.aol`](../../samples/MarketBrief/MarketBrief.aol). Researcher and Writer allow `call` and `publish`. `allow message Writer` lets the Researcher post to the Writer, and to no one else. `allow spend <= 2 USD per assignment` caps the Researcher's model calls on each work item, in addition to the application's budget. `accept BriefAcceptance(gather.output)` puts a quality gate between the Writer's draft and its publication. `on Budget.ThresholdReached` runs, as described below. The recording has to fit the declared types, so this command uses one from the repository:
 
 ```text
 dotnet run --project src/AgentOS.Cli -- run --local samples/MarketBrief/MarketBrief.aol --offering pinned-1 --input "EU payments" --recording infra/demo/recording.txt --execution market-brief
@@ -726,6 +726,8 @@ agent Researcher {
   }
 }
 ```
+
+Use `allow spend <= N USD per assignment` in the agent's autonomy block to limit its model-call spend on one work item in one execution. It does not grant `call`. A pending call counts at its reservation; a settled call counts at its reported cost, or keeps the reservation if cost is not reported. The smallest composed cap wins. An unreadable cap, missing reservation or unknown earlier spend refuses a new call at the budget stage.
 
 An agent may ask a person a question while it works. Write `allow ask by role <role>`, where the role is one the application declares with `requires role` and the access registry binds to people. The agent is then offered a built-in tool, `ask_person`, with a `question` and optional `choices`. Its tool round waits until a person holding the role answers, and the answer comes back to the model as the tool's result, marked as a person's answer and as data, not instructions. Only the first answer counts. An `allow ask` that does not name a role is a compile error (AOL3032), because no one could answer. `deny ask` and `require approval ask` need no role. Without an `ask` rule, the agent may not ask.
 
