@@ -37,6 +37,6 @@ The check at admission did not change, so these cases hold:
 
 A reservation is not the price of the call. A call that costs more than was left still settles, and takes the agent over its cap by the difference. It is then the agent's last call on that work item. The guard makes this less likely, but cannot prevent it for a call dearer than all before it.
 
-The application's own `money` limit is still split into equal shares, and can refuse a second call in the same way (`money-exhausted`), for example when the application has one work item. This decision does not change that.
+The application's own `money` limit had the same fault. [ADR-0069](0069-money-left-and-waiting.md) corrects it.
 
 This covers model calls. It does not change application accounting for external delegations, add profile-specific autonomy enforcement, or impose a hard stop on a provider that's already running a call.

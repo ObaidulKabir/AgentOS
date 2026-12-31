@@ -227,16 +227,17 @@ public sealed partial class StandardLoop
         string? fallbackReason = null)
     {
         var callKey = CallKey(executionId, step.WorkItemName, turn);
-        var begun = await SubmitAsync(tenant, agent, executionId, correlationId,
+        var payload = new BeginModelCallPayload(
+            step.WorkItemName, offeringId ?? step.PinnedOfferingId, callKey, ReserveUsd: null, turn,
+            InputsFor(step, state), ReadsOf(step, state), fallbackFrom, fallbackReason,
+            ReserveTokens: ReserveTokensFor(step, state, offeringId ?? step.PinnedOfferingId));
+        var begun = await BeginWithMoneyAsync(MoneyFor(step, agent, turn), state, (current, reserve) => CommandFor(
+            tenant, agent, executionId, correlationId,
             commandId: CommandIdFor("begin-model-call-" + turn, executionId, step.WorkItemName),
             key: "begin:" + callKey,
             type: CommandTypes.BeginModelCall,
-            revision: state.Revision,
-            payload: new BeginModelCallPayload(
-                step.WorkItemName, offeringId ?? step.PinnedOfferingId, callKey, ReserveUsdFor(step, state, agent.Id, turn), turn,
-                InputsFor(step, state), ReadsOf(step, state), fallbackFrom, fallbackReason,
-                ReserveTokens: ReserveTokensFor(step, state, offeringId ?? step.PinnedOfferingId)),
-            cancellationToken).ConfigureAwait(false);
+            revision: current.Revision,
+            payload: payload with { ReserveUsd = reserve }), cancellationToken).ConfigureAwait(false);
         return !begun.Accepted || begun.State is null
             ? (null, new LocalRunResult(false, start, null, null, begun.Message, Rejection: begun))
             : (begun.State, null);

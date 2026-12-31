@@ -425,7 +425,9 @@ public sealed record ExecutionState(
     /// Money already committed toward the budget: settled costs, the current open reservation, and
     /// nothing for earlier open turns abandoned after a transport failure (ADR-0048).
     /// </summary>
-    public decimal MoneyCommitted()
+    /// <param name="beginning">The work item whose call is about to begin, or null. The failed turn that this call replaces counts as abandoned already.</param>
+    /// <param name="turn">The turn that <paramref name="beginning"/> begins.</param>
+    public decimal MoneyCommitted(string? beginning = null, int turn = 0)
     {
         var latestTurn = ModelCalls
             .GroupBy(call => call.WorkItemName, StringComparer.Ordinal)
@@ -440,7 +442,7 @@ public sealed record ExecutionState(
             if (call.Content is null
                 && call.FailedAttempts > 0
                 && latestTurn.TryGetValue(call.WorkItemName, out var latest)
-                && call.Turn < latest)
+                && call.Turn < (call.WorkItemName == beginning ? Math.Max(latest, turn) : latest))
             {
                 return 0m;
             }
@@ -448,6 +450,17 @@ public sealed record ExecutionState(
             return call.ReservedUsd ?? 0m;
         }) + (ExternalDelegations ?? []).Sum(delegation => delegation.ReservedUsd);
     }
+
+    /// <summary>
+    /// What the dearest answered call of one principal in this execution counts for, or 0 without any (ADR-0069). One without a reported cost
+    /// counts at its reservation. With <paramref name="offering"/>, only calls to that offering are compared.
+    /// </summary>
+    public decimal DearestModelCall(PrincipalId caller, string? offering = null) =>
+        ModelCalls
+            .Where(call => call.Content is not null && call.RequestedBy == caller && (offering is null || call.OfferingId == offering))
+            .Select(call => call.ActualUsd ?? call.ReservedUsd ?? 0m)
+            .DefaultIfEmpty(0m)
+            .Max();
 
     /// <summary>
     /// Model spend already charged to one agent on one work item, as of admitting <paramref name="nextTurn"/>.

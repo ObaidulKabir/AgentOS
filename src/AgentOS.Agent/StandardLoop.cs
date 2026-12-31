@@ -17,6 +17,8 @@ namespace AgentOS.Agent;
 /// The assignee's spend limit on this work item (ADR-0067). Each of its calls then reserves <paramref name="ReserveUsd"/> or what is left of
 /// the limit, whichever is less. Null when there is no limit, or when the reservation was given explicitly. Gate judges are not affected.
 /// </param>
+/// <param name="MoneyLimitUsd">The application's money limit (ADR-0069), which bounds what each call reserves, judges included. Null when there is none, or when the reservation was given explicitly.</param>
+/// <param name="Running">The other work of this run, whose calls may give money back. Without it, no call waits.</param>
 public sealed record WorkStep(
     string ApplicationName,
     string WorkItemName,
@@ -37,7 +39,9 @@ public sealed record WorkStep(
     IReadOnlyList<RunnableCommand>? Commands = null,
     bool WithApplicationInput = false,
     DeclaredAnswer? Result = null,
-    decimal? AgentLimitUsd = null);
+    decimal? AgentLimitUsd = null,
+    decimal? MoneyLimitUsd = null,
+    RunningWork? Running = null);
 
 /// <summary>
 /// The command that opens the execution. Every run re-sends it with the same key, which the
@@ -419,46 +423,24 @@ public sealed partial class StandardLoop
         CancellationToken cancellationToken)
     {
         var callKey = "model:" + executionId.Value + ":" + step.WorkItemName + ":turn:" + turn;
-        var begun = await SubmitAsync(tenant, issuer, executionId, correlationId,
+        var payload = new BeginModelCallPayload(
+            step.WorkItemName, offeringId, callKey, ReserveUsd: null, turn,
+            Inputs: step.Inputs, Reads: ReadsOf(step, state),
+            FallbackFrom: fallbackFrom, FallbackReason: fallbackReason,
+            ReserveTokens: ReserveTokensFor(step, state, offeringId));
+        var begun = await BeginWithMoneyAsync(MoneyFor(step, issuer, turn), state, (current, reserve) => CommandFor(
+            tenant, issuer, executionId, correlationId,
             commandId: CommandIdFor("begin-model-call-" + turn, executionId, step.WorkItemName),
             key: "begin:" + callKey,
             type: CommandTypes.BeginModelCall,
-            revision: state.Revision,
-            payload: new BeginModelCallPayload(
-                step.WorkItemName, offeringId, callKey, ReserveUsdFor(step, state, issuer.Id, turn), turn,
-                Inputs: step.Inputs, Reads: ReadsOf(step, state),
-                FallbackFrom: fallbackFrom, FallbackReason: fallbackReason,
-                ReserveTokens: ReserveTokensFor(step, state, offeringId)),
-            cancellationToken).ConfigureAwait(false);
+            revision: current.Revision,
+            payload: payload with { ReserveUsd = reserve }), cancellationToken).ConfigureAwait(false);
         if (!begun.Accepted || begun.State is null)
         {
             return (null, new LocalRunResult(false, start, null, null, begun.Message, Rejection: begun));
         }
 
         return (begun.State, null);
-    }
-
-    /// <summary>
-    /// The money to reserve for the agent's next call, worked out from the journal alone, so a host that takes the run over gets the same
-    /// amount. When less is left of the agent's limit than its dearest call here has cost, this asks for that cost. It does not fit, so
-    /// admission refuses the call and records why (ADR-0067).
-    /// </summary>
-    private static decimal? ReserveUsdFor(WorkStep step, ExecutionState state, PrincipalId agent, int turn)
-    {
-        if (step.AgentLimitUsd is not { } limit)
-        {
-            return step.ReserveUsd;
-        }
-
-        var usual = Math.Min(limit, step.ReserveUsd ?? limit);
-        if (state.AssignmentSpend(step.WorkItemName, agent, turn) is not { } spend)
-        {
-            // Earlier spend is unknown. Admission refuses the call for that reason, whatever it reserves.
-            return usual;
-        }
-
-        var left = limit - spend.Committed;
-        return left < spend.Dearest ? spend.Dearest : Math.Min(usual, left);
     }
 
     /// <summary>
@@ -528,7 +510,19 @@ public sealed partial class StandardLoop
         long? revision,
         CommandPayload payload,
         CancellationToken cancellationToken) =>
-        _sender.SendAsync(new CommandEnvelope(
+        _sender.SendAsync(CommandFor(tenant, issuer, executionId, correlationId, commandId, key, type, revision, payload), cancellationToken);
+
+    private static CommandEnvelope CommandFor(
+        TenantId tenant,
+        Principal issuer,
+        ExecutionId executionId,
+        CorrelationId correlationId,
+        string commandId,
+        string key,
+        string type,
+        long? revision,
+        CommandPayload payload) =>
+        new(
             new CommandId(commandId),
             key,
             type,
@@ -540,5 +534,5 @@ public sealed partial class StandardLoop
             executionId,
             correlationId,
             null,
-            payload), cancellationToken);
+            payload);
 }

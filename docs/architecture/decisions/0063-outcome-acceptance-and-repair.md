@@ -124,7 +124,7 @@ Points 16 to 23 set the direction. They are confirmed in a record of their own b
 - A completed execution says whether its result was accepted, only finished, or not judged at all.
 - Applications without an outcome contract run as before and now show `NotEvaluated`.
 - A module whose `outcome` names no work item stops compiling.
-- Judging costs money and time. The judge's calls count when a money limit is split into equal reservations, as they do for a gate.
+- Judging costs money and time. The judge's calls count when a money limit is split into equal reservations, as they do for a gate. Since [ADR-0069](0069-money-left-and-waiting.md), a call reserves less than its share when less is left.
 - A mandatory model criterion on an outcome needs a calibration record of at least 0.8 (ADR-0044), as on a work item.
 - The compiled module gains a field. The canonical JSON writes empty fields, so this one must be left out when absent. Otherwise every existing package would change its identity (ADR-0045).
 - The kernel gains commands, events and a table. The migration number is set when it is built.

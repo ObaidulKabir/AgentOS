@@ -324,6 +324,21 @@ public sealed class LocalWorkRunner
             }
         }
 
+        // Every item counts as running from here on, so none is overlooked because its task has not started yet.
+        var running = new RunningWork(plan.Select(item => item.WorkItemName));
+        async Task<LocalRunResult> RunItemAsync(PlannedWork item, IReadOnlyList<(string Name, Task<LocalRunResult> Run)> dependencies, string? spaceName)
+        {
+            try
+            {
+                return await RunWhenReadyAsync(
+                    tenant, issuer, executionId, correlationId, item, dependencies, start, defined, opening, dispatcher, selection, running, cancellationToken, spaceName).ConfigureAwait(false);
+            }
+            finally
+            {
+                running.Ended(item.WorkItemName);
+            }
+        }
+
         var runs = new Dictionary<string, Task<LocalRunResult>>(StringComparer.Ordinal);
         foreach (var item in plan)
         {
@@ -331,9 +346,7 @@ public sealed class LocalWorkRunner
             var spaceName = (spaces ?? []).FirstOrDefault(space => space.Members.Contains(item.Assignee))?.Name;
 
             // Task.Run so a root item does not run to completion here before its siblings start.
-            runs[item.WorkItemName] = Task.Run(
-                () => RunWhenReadyAsync(tenant, issuer, executionId, correlationId, item, dependencies, start, defined, opening, dispatcher, selection, cancellationToken, spaceName),
-                cancellationToken);
+            runs[item.WorkItemName] = Task.Run(() => RunItemAsync(item, dependencies, spaceName), cancellationToken);
         }
 
         var results = await Task.WhenAll(plan.Select(item => runs[item.WorkItemName])).ConfigureAwait(false);
@@ -511,6 +524,7 @@ public sealed class LocalWorkRunner
         ExecutionStart? opening,
         ReactionDispatcher? dispatcher,
         ModelSelection? selection,
+        RunningWork running,
         CancellationToken cancellationToken,
         string? spaceName = null)
     {
@@ -598,7 +612,9 @@ public sealed class LocalWorkRunner
             _sandbox is null ? null : item.Commands,
             workInput.WithApplicationInput,
             item.Result,
-            item.AgentLimitUsd);
+            item.AgentLimitUsd,
+            item.MoneyLimitUsd,
+            running);
         var ran = await RunWithSplitsAsync(tenant, issuer, executionId, correlationId, workStep, workInput.Text, opening, cancellationToken).ConfigureAwait(false);
         return await ReactAsync(tenant, issuer, executionId, correlationId, ran, dispatcher, cancellationToken).ConfigureAwait(false);
     }
@@ -727,7 +743,9 @@ public sealed class LocalWorkRunner
             OutputLimits: parent.OutputLimits,
             Commands: parent.Commands,
             WithApplicationInput: split.After.Count == 0 && parent.WithApplicationInput,
-            AgentLimitUsd: parent.AgentLimitUsd), text);
+            AgentLimitUsd: parent.AgentLimitUsd,
+            MoneyLimitUsd: parent.MoneyLimitUsd,
+            Running: parent.Running), text);
     }
 
     /// <summary>The versions a step pinned when it began, by work item name (ADR-0041 decision 4).</summary>
@@ -835,6 +853,7 @@ public sealed class LocalWorkRunner
 /// <param name="Result">How the item's answer is checked against its declared type (ADR-0065), or null for plain text.</param>
 /// <param name="InputTypes">The declared types of the results its arguments can read a field of, by work item name.</param>
 /// <param name="AgentLimitUsd">The assignee's spend limit on the item, which bounds what its calls reserve (ADR-0067). Null when there is none, or when <paramref name="ReserveUsd"/> was given explicitly. Judges are not affected.</param>
+/// <param name="MoneyLimitUsd">The application's money limit, which bounds what every call reserves, judges included (ADR-0069). Null when there is none, or when <paramref name="ReserveUsd"/> was given explicitly.</param>
 public sealed record PlannedWork(
     string ApplicationName,
     string WorkItemName,
@@ -857,7 +876,8 @@ public sealed record PlannedWork(
     IReadOnlyList<string>? TextInputs = null,
     DeclaredAnswer? Result = null,
     IReadOnlyDictionary<string, IDeclaredResult>? InputTypes = null,
-    decimal? AgentLimitUsd = null);
+    decimal? AgentLimitUsd = null,
+    decimal? MoneyLimitUsd = null);
 
 /// <summary>Choose each work item's offering from <paramref name="Catalog"/> instead of pinning one.</summary>
 public sealed record ModelSelection(AgentOS.Resources.OfferingCatalog Catalog, ModelNeeds Needs);

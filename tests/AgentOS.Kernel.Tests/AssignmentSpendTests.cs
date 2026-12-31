@@ -129,6 +129,11 @@ public class AssignmentSpendTests
 
         Assert.Equal((1.0m, 0.6m), state.AssignmentSpend("brief", Agent, 4));
         Assert.Equal((0m, 0m), state.AssignmentSpend("notes", Agent, 1));
+        // Across the execution, only answered calls are compared: an open one has no cost yet.
+        Assert.Equal((0.6m, 1.9m, 0m), (state.DearestModelCall(Agent), state.DearestModelCall(Other, "pinned"), state.DearestModelCall(Agent, "judge")));
+        // The failed turn that a new one replaces gives its reservation back.
+        var failed = state with { ModelCalls = [Call(1, null, 0.9m, null, failed: 1)] };
+        Assert.Equal((0.9m, 0.9m, 0m), (failed.MoneyCommitted(), failed.MoneyCommitted("notes", 2), failed.MoneyCommitted("brief", 2)));
         Assert.Null((state with { ModelCalls = [.. state.ModelCalls, Call(5, "d", null, null)] }).AssignmentSpend("brief", Agent, 6));
     }
 

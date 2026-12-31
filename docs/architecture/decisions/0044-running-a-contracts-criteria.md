@@ -59,7 +59,7 @@ The proposed answers to the open questions were accepted: built-in deterministic
 5. **A contract's `retry max N` adds N evaluations** of an `Inconclusive` criterion to the one retry every gate gets.
 6. **Judges.** A run with model selection chooses judges from its selection catalog plus any offering the quality setup adds; a pinned run uses the setup's offerings.
 7. **Criterion names** are the evaluator's name, with `#2` and so on when a contract uses one evaluator twice.
-8. **Budget share.** When a deployment splits its money limit into equal reservations, a gate's model evaluations count as calls, since they are charged to the gated work item.
+8. **Budget share.** When a deployment splits its money limit into equal reservations, a gate's model evaluations count as calls, since they are charged to the gated work item. Since [ADR-0069](0069-money-left-and-waiting.md), a call reserves less than its share when less is left.
 9. **Inputs.** The quality setup is one JSON file with `evaluators`, `calibration` and `offerings`; `aos run --local --quality <file>` reads it, and `--recording <offering>=<file>` gives a judge offering its own recorded answer.
 10. **`request human review`** is reported as not run, like `escalate model`.
 
