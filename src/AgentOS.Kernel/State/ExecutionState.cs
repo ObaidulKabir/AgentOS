@@ -428,7 +428,9 @@ public sealed record ExecutionState(
     /// Money already committed toward the budget: settled costs, the current open reservation, and
     /// nothing for earlier open turns abandoned after a transport failure (ADR-0048).
     /// </summary>
-    public decimal MoneyCommitted()
+    /// <param name="beginning">The work item whose call is about to begin, or null. The failed turn that this call replaces counts as abandoned already.</param>
+    /// <param name="turn">The turn that <paramref name="beginning"/> begins.</param>
+    public decimal MoneyCommitted(string? beginning = null, int turn = 0)
     {
         var latestTurn = ModelCalls
             .GroupBy(call => call.WorkItemName, StringComparer.Ordinal)
@@ -443,7 +445,7 @@ public sealed record ExecutionState(
             if (call.Content is null
                 && call.FailedAttempts > 0
                 && latestTurn.TryGetValue(call.WorkItemName, out var latest)
-                && call.Turn < latest)
+                && call.Turn < (call.WorkItemName == beginning ? Math.Max(latest, turn) : latest))
             {
                 return 0m;
             }
@@ -453,13 +455,32 @@ public sealed record ExecutionState(
     }
 
     /// <summary>
+    /// What the dearest answered call of one principal in this execution counts for, or 0 without any (ADR-0069). One without a reported cost
+    /// counts at its reservation. With <paramref name="offering"/>, only calls to that offering are compared.
+    /// </summary>
+    public decimal DearestModelCall(PrincipalId caller, string? offering = null) =>
+        ModelCalls
+            .Where(call => call.Content is not null && call.RequestedBy == caller && (offering is null || call.OfferingId == offering))
+            .Select(call => call.ActualUsd ?? call.ReservedUsd ?? 0m)
+            .DefaultIfEmpty(0m)
+            .Max();
+
+    /// <summary>
     /// Model spend already charged to one agent on one work item, as of admitting <paramref name="nextTurn"/>.
     /// A failed turn being replaced releases its reservation on commit. Unknown legacy cost or attribution
     /// is not treated as free.
     /// </summary>
-    public decimal? AssignmentMoneyCommitted(string workItemName, PrincipalId agent, int nextTurn)
+    public decimal? AssignmentMoneyCommitted(string workItemName, PrincipalId agent, int nextTurn) =>
+        AssignmentSpend(workItemName, agent, nextTurn)?.Committed;
+
+    /// <summary>
+    /// What <see cref="AssignmentMoneyCommitted"/> counts, with the dearest of those calls. A call without a known cost
+    /// counts at its reservation in both.
+    /// </summary>
+    public (decimal Committed, decimal Dearest)? AssignmentSpend(string workItemName, PrincipalId agent, int nextTurn)
     {
         decimal total = 0;
+        decimal dearest = 0;
         foreach (var call in ModelCalls)
         {
             if (call.WorkItemName != workItemName || (call.RequestedBy is { } caller && caller != agent))
@@ -484,9 +505,10 @@ public sealed record ExecutionState(
             }
 
             total += cost.Value;
+            dearest = Math.Max(dearest, cost.Value);
         }
 
-        return total;
+        return (total, dearest);
     }
 
     /// <summary>

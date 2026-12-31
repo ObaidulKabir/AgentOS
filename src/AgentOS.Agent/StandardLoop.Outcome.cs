@@ -45,7 +45,7 @@ public sealed partial class StandardLoop
         var work = new JudgedWork(
             JudgedWork.Outcome, artifact.WorkItemName, artifact.Version, artifact.Content, artifact.OfferingId, contract,
             state.Steps.FirstOrDefault(step => step.WorkItemName == artifact.WorkItemName)?.Inputs, check.ReserveUsd, check.OutputLimits,
-            artifact.Format == ArtifactFormats.Json ? contract.Subject : null);
+            artifact.Format == ArtifactFormats.Json ? contract.Subject : null, check.MoneyLimitUsd);
         var results = new List<OutcomeCriterionResult>();
         foreach (var mandatory in new[] { true, false })
         {

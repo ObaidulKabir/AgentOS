@@ -22,6 +22,9 @@
     <Compile Include="..\CalibrationFixture.cs" Link="CalibrationFixture.cs" />
     <Compile Include="..\TypedAnswers.cs" Link="TypedAnswers.cs" />
     <Compile Include="..\TypedResultScenarios.cs" Link="TypedResultScenarios.cs" />
+    <Compile Include="..\AssignmentSpendScenarios.cs" Link="AssignmentSpendScenarios.cs" />
+    <Compile Include="..\MoneyBudgetScenarios.cs" Link="MoneyBudgetScenarios.cs" />
+    <Compile Include="..\StoppingStore.cs" Link="StoppingStore.cs" />
     <Compile Include="..\ToolApprovalScenarios.cs" Link="ToolApprovalScenarios.cs" />
     <Compile Include="..\OutcomeJudgeScenarios.cs" Link="OutcomeJudgeScenarios.cs" />
     <ProjectReference Include="..\..\src\AgentOS.Gateways\AgentOS.Gateways.csproj" />

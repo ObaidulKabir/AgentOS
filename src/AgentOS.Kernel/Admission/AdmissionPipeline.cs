@@ -389,7 +389,7 @@ public sealed class AdmissionPipeline
         if (command.Type == CommandTypes.BeginModelCall && _catalog.HasMoneyLimit)
         {
             var reservation = (BeginModelCallPayload)command.Payload;
-            var committed = visible?.MoneyCommitted() ?? 0m;
+            var committed = visible?.MoneyCommitted(reservation.WorkItemName, reservation.Turn) ?? 0m;
             switch (_catalog.ReserveMoney(committed, reservation.ReserveUsd))
             {
                 case ModelCallBudgetDecision.Unevaluable:

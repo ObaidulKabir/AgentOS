@@ -32,7 +32,8 @@ public sealed partial class StandardLoop
     /// <param name="Type">The declared type that <paramref name="Content"/> was checked against and is written in, or null for text.</param>
     private sealed record JudgedWork(
         string Kind, string WorkItemName, int Number, string Content, string OfferingId, GateDefinition Contract,
-        IReadOnlyList<ArtifactReference>? Read, decimal? ReserveUsd, IReadOnlyDictionary<string, long>? OutputLimits, IDeclaredResult? Type = null)
+        IReadOnlyList<ArtifactReference>? Read, decimal? ReserveUsd, IReadOnlyDictionary<string, long>? OutputLimits, IDeclaredResult? Type = null,
+        decimal? MoneyLimitUsd = null, RunningWork? Running = null)
     {
         public const string Gate = "gate";
         public const string Outcome = "outcome";
@@ -137,7 +138,7 @@ public sealed partial class StandardLoop
         var type = step.Result is { Type: { IsJson: true } declared } ? declared : null;
         var work = new JudgedWork(
             JudgedWork.Gate, step.WorkItemName, draft.Turn, step.Result?.Type.Check(draft.Content!).Published ?? draft.Content!, draft.OfferingId, step.Gate!,
-            step.Inputs, step.ReserveUsd, step.OutputLimits, type);
+            step.Inputs, step.ReserveUsd, step.OutputLimits, type, step.MoneyLimitUsd, step.Running);
         var (judged, result, failed) = await EvaluateAsync(start, tenant, engine, executionId, correlationId, work, state, criterion, cancellationToken).ConfigureAwait(false);
         if (failed is not null)
         {
@@ -359,14 +360,16 @@ public sealed partial class StandardLoop
             }
 
             var callKey = CallKey(executionId, key, attempt);
-            var begun = await SubmitAsync(tenant, engine, executionId, correlationId,
+            var payload = new BeginModelCallPayload(key, judge.Id, callKey, ReserveUsd: null, attempt, references,
+                ReserveTokens: ReserveTokensFor(work.OutputLimits, judge.Id, JudgeInstruction(model.Rubric) + "\n" + JudgeInput(subject, inputs)));
+            var money = new CallMoney(key, attempt, engine.Id, judge.Id, work.ReserveUsd, work.MoneyLimitUsd, AgentLimit: null, work.Running);
+            var begun = await BeginWithMoneyAsync(money, state, (current, reserve) => CommandFor(
+                tenant, engine, executionId, correlationId,
                 commandId: CommandId("begin"),
                 key: "begin:" + callKey,
                 type: CommandTypes.BeginModelCall,
-                revision: state.Revision,
-                payload: new BeginModelCallPayload(key, judge.Id, callKey, work.ReserveUsd, attempt, references,
-                    ReserveTokens: ReserveTokensFor(work.OutputLimits, judge.Id, JudgeInstruction(model.Rubric) + "\n" + JudgeInput(subject, inputs))),
-                cancellationToken).ConfigureAwait(false);
+                revision: current.Revision,
+                payload: payload with { ReserveUsd = reserve }), cancellationToken).ConfigureAwait(false);
             if (!begun.Accepted || begun.State is null)
             {
                 return (null, null, false, new LocalRunResult(false, start, null, null, begun.Message, Rejection: begun));

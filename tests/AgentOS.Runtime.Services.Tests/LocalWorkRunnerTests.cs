@@ -300,8 +300,8 @@ public class LocalWorkRunnerTests
         Assert.Equal(TimeSpan.FromMinutes(30), deployment.WallTime);
         // Two work items and the gate's one model evaluation share the 10 USD limit.
         Assert.Equal(3.33m, deployment.PlanWith("pinned-1")[0].ReserveUsd);
-        Assert.Equal(2m, deployment.PlanWith("pinned-1")[0].AgentReserveUsd);
-        Assert.Equal(3m, deployment.PlanWith("pinned-1")[1].AgentReserveUsd);
+        Assert.Equal(2m, deployment.PlanWith("pinned-1")[0].AgentLimitUsd);
+        Assert.Equal(3m, deployment.PlanWith("pinned-1")[1].AgentLimitUsd);
 
         var gateway = new RecordingGateway();
         var store = new InMemoryExecutionStore();
@@ -715,7 +715,7 @@ public class LocalWorkRunnerTests
         var deployment = Summarizer("allow call", "allow publish", "allow spend <= 0.50 USD per assignment");
         var gateway = new RecordingGateway();
         var runner = new LocalWorkRunner(new AdmissionPipeline(new InMemoryExecutionStore(), deployment.Catalog), gateway);
-        Assert.Equal(0.50m, Assert.Single(deployment.PlanWith("pinned-1")).AgentReserveUsd);
+        Assert.Equal(0.50m, Assert.Single(deployment.PlanWith("pinned-1")).AgentLimitUsd);
 
         var result = await runner.RunPlanAsync(
             deployment.Tenant, deployment.Host, new ExecutionId("explicit-spend"), new CorrelationId("corr"),
