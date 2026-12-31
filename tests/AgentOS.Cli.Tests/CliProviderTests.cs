@@ -43,7 +43,7 @@ public class CliProviderTests
 
             Assert.True(exitCode == 0, stderr);
             Assert.Equal(2, stdout.Split("answer from local-model").Length - 1);
-            Assert.Contains("event 22 Execution.Completed", stdout);
+            Assert.Contains("event 24 Execution.Completed", stdout);
             Assert.Equal(ExecutionPhase.Completed, (await store.FindExecutionAsync(new ExecutionId("via-provider")))!.Phase);
             // Two producer calls, and the gate's judge on its own offering and model.
             Assert.Equal(3, provider.Requests.Count);
@@ -73,7 +73,10 @@ public class CliProviderTests
         Assert.Equal(1, exitCode);
         Assert.Empty(stdout);
         Assert.Contains("event 1 Execution.", stderr);
-        Assert.Contains("aos: work 'gather' finished:" + Environment.NewLine + "answer from local-model [c1].", stderr);
+        // As text a person can read, not as the JSON that was published.
+        Assert.Contains("aos: work 'gather' finished:" + Environment.NewLine + "# topic\nEU payments", stderr);
+        Assert.Contains("answer from local-model [c1].", stderr);
+        Assert.DoesNotContain("\"claims\"", stderr);
         Assert.Contains("aos: work 'compose' did not finish", stderr);
         Assert.Contains("its last model call failed 1 time: Offering 'brief' failed: the provider answered 402: Out of credits.", stderr);
         Assert.Contains("aos: cost so far: 0.006 USD for 1 answered model call; 1 failed attempt not included", stderr);
@@ -91,7 +94,8 @@ public class CliProviderTests
         Assert.Equal(1, exitCode);
         Assert.Contains("aos: work 'compose' did not finish", stderr);
         Assert.Contains("aos: quality check 'Consistency': Failed", stderr);
-        Assert.Contains("aos: last draft of 'compose', not published:" + Environment.NewLine + "answer from local-model [c1].", stderr);
+        Assert.Contains("aos: last draft of 'compose', not published:", stderr);
+        Assert.Contains("answer from local-model [c1].", stderr[stderr.IndexOf("aos: last draft", StringComparison.Ordinal)..]);
     }
 
     private static async Task<(int ExitCode, string Stdout, string Stderr)> RunMarketBrief(LocalProvider provider)
@@ -297,7 +301,7 @@ public class CliProviderTests
                 // The judge model answers as an evaluator; any other model writes a cited answer.
                 var content = model == "judge-model"
                     ? JsonSerializer.Serialize(new { score = _judgeScore, confidence = 0.9, rationale = "Judged." })
-                    : "answer from " + model + " [c1].";
+                    : AgentOS.Tests.TypedAnswers.Both("answer from " + model + " [c1].");
                 var answer = Encoding.UTF8.GetBytes(JsonSerializer.Serialize(new
                 {
                     choices = new[] { new { message = new { role = "assistant", content } } },

@@ -7,6 +7,7 @@ using AgentOS.Kernel.Admission;
 using AgentOS.Kernel.State;
 using AgentOS.Resources;
 using AgentOS.Runtime.Services;
+using AgentOS.Tests;
 using Microsoft.AspNetCore.Builder;
 
 namespace AgentOS.Api.Tests;
@@ -15,9 +16,9 @@ namespace AgentOS.Api.Tests;
 public class ExplanationApiTests
 {
     private const string Topic = "EU instant payments";
-    private const string Findings = "Instant payments became mandatory [c1]. The deadline is October [c2].";
-    private const string Uncited = "# Brief\nInstant payments became mandatory [c1]. The deadline is October.";
-    private const string Cited = "# Brief\nInstant payments became mandatory [c1]. The deadline is October [c2].";
+    private static readonly string Findings = TypedAnswers.Findings("Instant payments became mandatory.", "The deadline is October.");
+    private static readonly string Uncited = TypedAnswers.Brief("Instant payments became mandatory [c1]. The deadline is October.");
+    private static readonly string Cited = TypedAnswers.Brief("Instant payments became mandatory [c1]. The deadline is October [c2].");
     private const string Judgement = """{"score": 0.9, "confidence": 0.9, "rationale": "Both sentences follow from the findings."}""";
 
     private static readonly TenantId Acme = new("acme");
@@ -44,24 +45,46 @@ public class ExplanationApiTests
             ["BeginModelCall", "CompleteModelCall", "BeginModelCall", "CompleteModelCall", "PublishArtifact"],
             commands.Where(command => command.GetProperty("issuer").GetString() == "Writer").Select(command => command.GetProperty("command").GetString()));
         Assert.Equal(
-            ["RecordQualityVerdict", "RecordGateVerdict", "RecordQualityVerdict", "BeginModelCall", "CompleteModelCall", "RecordQualityVerdict", "RecordQualityVerdict", "RecordGateVerdict"],
+            [
+                // Each draft's declared type is checked first.
+                "RecordQualityVerdict", "RecordQualityVerdict", "RecordGateVerdict",
+                "RecordQualityVerdict", "RecordQualityVerdict", "BeginModelCall", "CompleteModelCall", "RecordQualityVerdict", "RecordQualityVerdict", "RecordGateVerdict",
+            ],
             commands.Where(command => command.GetProperty("issuer").GetString() == "aos-quality").Select(command => command.GetProperty("command").GetString()));
 
         var gates = compose.GetProperty("gates").EnumerateArray().ToArray();
         Assert.Equal(["Failed", "Passed"], gates.Select(gate => gate.GetProperty("outcome").GetString()));
         Assert.Equal("CitationCoverage", Assert.Single(gates[0].GetProperty("notPassed").EnumerateArray()).GetString());
-        var coverage = Assert.Single(gates[0].GetProperty("criteria").EnumerateArray());
+        // The type was checked before the contract's first criterion.
+        Assert.Equal([("declared-type", "Passed"), ("CitationCoverage", "Failed")],
+            gates[0].GetProperty("criteria").EnumerateArray().Select(criterion => (criterion.GetProperty("criterion").GetString(), criterion.GetProperty("outcome").GetString())));
+        var coverage = gates[0].GetProperty("criteria")[1];
         Assert.Equal(0.5m, coverage.GetProperty("score").GetDecimal());
         Assert.Equal("1 of 2 factual sentences cite a valid finding id.", coverage.GetProperty("rationale").GetString());
         // The evidence points into the draft instead of quoting it.
         var evidence = coverage.GetProperty("evidence").EnumerateArray().ToArray();
         Assert.Equal(JsonValueKind.Null, evidence[0].GetProperty("text").ValueKind);
         Assert.Equal("The deadline is October.", Uncited.Substring(evidence[0].GetProperty("draftStart").GetInt32(), evidence[0].GetProperty("length").GetInt32()));
-        Assert.Equal("Valid finding ids: c1, c2", evidence[1].GetProperty("text").GetString());
+        Assert.Equal("Valid finding ids: c1, c2, c3", evidence[1].GetProperty("text").GetString());
         // The judge's score, offering and call are shown; what it wrote is not.
         var judged = gates[1].GetProperty("criteria").EnumerateArray().Single(criterion => criterion.GetProperty("criterion").GetString() == "Consistency");
         Assert.Equal((0.9m, true), (judged.GetProperty("score").GetDecimal(), judged.GetProperty("rationaleWithheld").GetBoolean()));
         Assert.Equal("judge-1", Assert.Single(judged.GetProperty("evaluations").EnumerateArray()).GetProperty("offering").GetString());
+    }
+
+    [Fact]
+    public async Task AnAnswerThatDidNotFitItsTypeIsExplainedWithoutTheModelsWords()
+    {
+        await using var api = await ExplainedRun.Start(Scripts("""{"title": ["a private remark"], "private name": 1}""", Cited));
+
+        var compose = await api.ExplainAsync("compose");
+
+        Assert.DoesNotContain("private", compose.ToString(), StringComparison.Ordinal);
+        var check = compose.GetProperty("gates")[0].GetProperty("criteria")[0];
+        Assert.Equal(("declared-type", "Failed", true), (check.GetProperty("criterion").GetString(), check.GetProperty("outcome").GetString(), check.GetProperty("mandatory").GetBoolean()));
+        // Each problem is counted, and its words, which repeat the answer, are not shown.
+        Assert.NotEmpty(check.GetProperty("evidence").EnumerateArray());
+        Assert.All(check.GetProperty("evidence").EnumerateArray(), item => Assert.Equal(JsonValueKind.Null, item.GetProperty("text").ValueKind));
     }
 
     [Fact]

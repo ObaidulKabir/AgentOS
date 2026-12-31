@@ -857,16 +857,9 @@ public sealed class AdmissionPipeline
                 command.Tenant,
                 command.ExecutionId,
                 record,
-                EventFor(command, EventTypes.ArtifactPublished, JsonSerializer.Serialize(new
-                {
-                    workItemName = publish.WorkItemName,
-                    artifactType = publish.ArtifactType,
-                    offeringId = publish.OfferingId,
-                    content = publish.Content,
-                    version = publish.Version,
-                })),
+                EventFor(command, EventTypes.ArtifactPublished, ArtifactPublishedEvent(publish)),
                 command.ExpectedRevision ?? throw new InvalidOperationException("State stage requires a revision."),
-                new PublishedArtifact(publish.WorkItemName, publish.ArtifactType, publish.OfferingId, publish.Content, publish.Version)),
+                new PublishedArtifact(publish.WorkItemName, publish.ArtifactType, publish.OfferingId, publish.Content, publish.Version, Format: publish.Format)),
             CompleteExecutionPayload => new ApplyTransitionCommit(
                 command.Tenant,
                 command.ExecutionId,
@@ -1457,6 +1450,12 @@ public sealed class AdmissionPipeline
                     && (allocate.OfferingId is null || CheckText(allocate.OfferingId, "offering-id", "Offering id", MaxNameLength, out problem))
                     && CheckText(allocate.Explanation, "explanation", "Allocation record", MaxPayloadChars, out problem);
             case CommandTypes.PublishArtifact when command.Payload is PublishArtifactPayload publish:
+                if (publish.Format is not (null or ArtifactFormats.Json))
+                {
+                    problem = new CheckProblem("format", "An artifact's format is 'json', or left out for text.");
+                    return false;
+                }
+
                 return CheckText(publish.WorkItemName, "work-item-name", "Work item name", MaxNameLength, out problem)
                     && CheckText(publish.ArtifactType, "artifact-type", "Artifact type", MaxNameLength, out problem)
                     && CheckText(publish.OfferingId, "offering-id", "Offering id", MaxNameLength, out problem)
@@ -3334,13 +3333,44 @@ public sealed class AdmissionPipeline
     }
 
     /// <summary>
-    /// The step's start. It says when the step reads the application's input beside its pinned versions, so a resumed run knows
-    /// (ADR-0041). A step that began before steps recorded this read its versions alone.
+    /// The step's start. It says when the step reads the application's input beside its pinned versions (ADR-0041), and when its answer
+    /// is checked against its declared type (ADR-0065), so a resumed run knows. A step that began before steps recorded these read its
+    /// versions alone and is not checked.
     /// </summary>
-    private static string StepStartedEvent(BeginStepPayload step) =>
-        step.WithApplicationInput
-            ? JsonSerializer.Serialize(new { workItemName = step.WorkItemName, stepNumber = step.StepNumber, withApplicationInput = true })
-            : JsonSerializer.Serialize(new { workItemName = step.WorkItemName, stepNumber = step.StepNumber });
+    private static string StepStartedEvent(BeginStepPayload step)
+    {
+        var started = new Dictionary<string, object> { ["workItemName"] = step.WorkItemName, ["stepNumber"] = step.StepNumber };
+        if (step.WithApplicationInput)
+        {
+            started["withApplicationInput"] = true;
+        }
+
+        if (step.ChecksResult)
+        {
+            started["checksResult"] = true;
+        }
+
+        return JsonSerializer.Serialize(started);
+    }
+
+    /// <summary>A published artifact. The format is named only when there is one, so the event of a text artifact is as it always was.</summary>
+    private static string ArtifactPublishedEvent(PublishArtifactPayload publish)
+    {
+        var published = new Dictionary<string, object>
+        {
+            ["workItemName"] = publish.WorkItemName,
+            ["artifactType"] = publish.ArtifactType,
+            ["offeringId"] = publish.OfferingId,
+            ["content"] = publish.Content,
+            ["version"] = publish.Version,
+        };
+        if (publish.Format is { } format)
+        {
+            published["format"] = format;
+        }
+
+        return JsonSerializer.Serialize(published);
+    }
 
     private PendingEvent EventFor(CommandEnvelope command, string type, string payloadJson)
     {

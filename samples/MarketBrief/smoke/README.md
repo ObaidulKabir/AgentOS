@@ -9,7 +9,7 @@ the first run of AgentOS outside recorded answers, so its purpose is to find wha
 The application caps spend at 10 USD. Every model call reserves its share before it is sent and is charged its real cost
 afterwards, computed from the token prices in your providers file. A call that would pass the cap is refused before it is
 sent. A run makes at least three calls (research, the brief and its judge), one more for each round of searches, and up to two
-revisions with their judging.
+revisions with their judging. An answer that does not fit its type adds a call, at most two for each step.
 What that costs depends on your models' prices and the length of the brief; the cap bounds it.
 
 ## Before you start
@@ -76,7 +76,9 @@ The run prints each admitted event in order. A healthy run shows the research st
 
 - `Capability.InvocationRecorded` and `Capability.InvocationCompleted` for each search. If there are none, the Researcher did
   not search and its findings come from the model's memory.
-- `Quality.VerdictRecorded` for `CitationCoverage`: every factual sentence of the brief cites a finding such as `[c1]`.
+- `Quality.VerdictRecorded` for `declared-type`, once for the research and once for the brief: the answer has the fields its type
+  declares. An answer that does not is asked for again, at most twice for each step.
+- `Quality.VerdictRecorded` for `CitationCoverage`: every factual sentence of the brief's sections cites a finding such as `[c1]`.
 - `ModelCall.IntentRecorded` and `ModelCall.Completed` for the judge, then `Quality.VerdictRecorded` for `Consistency`.
 - `Quality.VerdictRecorded` for `Readability`, which is advisory.
 - `Quality.GateDecided`, then `Artifact.Published`, `Step.Completed` and `Execution.Completed`.

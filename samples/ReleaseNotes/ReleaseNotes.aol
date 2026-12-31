@@ -5,7 +5,7 @@
 module demo.release.notes
 
 type Change {
-  id: Text where size(id) >= 1
+  id: Text where startsWith(id, "[")
   statement: Text where size(statement) >= 1
 }
 
@@ -28,7 +28,7 @@ capability WriteNotes(selection: SelectedChanges) -> Notes {
 agent Editor {
   role """
     You are given a list of changes to a product. Each one has an id, such as [c1].
-    Select the changes that customers will notice, one on each line, and copy each id exactly.
+    Select the changes that customers will notice, and copy each id exactly, with its brackets.
     Never add a change that is not in the list.
     """
   provides SelectChanges

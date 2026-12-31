@@ -47,7 +47,7 @@ public class OutcomeEndingsTests
         var file = folder.Write("App.aol", source);
         // Without an answer for the writer, the run stops and leaves the execution open.
         var turns = ending is "cancelled" or "deadline passed"
-            ? folder.Write("turns.json", """{ "workItems": { "select": [ { "content": "[c1] CSV exports keep the column order." } ] } }""")
+            ? folder.Write("turns.json", """{ "workItems": { "select": [ { "content": "{\"changes\": [{\"id\": \"[c1]\", \"statement\": \"CSV exports keep the column order.\"}]}" } ] } }""")
             : SamplePath("run", ending == "failed" ? "recorded-turns-invented-change.json" : "recorded-turns.json");
         string[] args =
         [

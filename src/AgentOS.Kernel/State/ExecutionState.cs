@@ -7,7 +7,9 @@ namespace AgentOS.Kernel.State;
 /// One immutable version of a work item's artifact (ADR-0041). <see cref="ContentHash"/> is the SHA-256 of the content
 /// unless a stored hash is given, which is then checked by <see cref="ArtifactHash.Verify"/> before the content is used.
 /// </summary>
-public sealed record PublishedArtifact(string WorkItemName, string ArtifactType, string OfferingId, string Content, int Version = 1, string? Hash = null)
+/// <param name="Format"><see cref="ArtifactFormats.Json"/> when the content fits its declared type and is JSON (ADR-0065), else null.</param>
+public sealed record PublishedArtifact(
+    string WorkItemName, string ArtifactType, string OfferingId, string Content, int Version = 1, string? Hash = null, string? Format = null)
 {
     public string ContentHash { get; } = Hash ?? ArtifactHash.Of(Content);
 }

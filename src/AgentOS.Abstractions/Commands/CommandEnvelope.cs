@@ -1,3 +1,5 @@
+using System.Text.Json.Serialization;
+
 namespace AgentOS.Abstractions;
 
 /// <summary>Who issued a command. All four origins go through the same admission pipeline (ADR-0004).</summary>
@@ -136,7 +138,20 @@ public sealed record CancelExecutionPayload(string Reason) : CommandPayload;
 /// Publishes the output of one work item. The offering id is the pinned model that produced
 /// <see cref="Content"/>; admission records it and does not call the model itself.
 /// </summary>
-public sealed record PublishArtifactPayload(string WorkItemName, string ArtifactType, string OfferingId, string Content, int Version = 1) : CommandPayload;
+/// <param name="Format">
+/// <see cref="ArtifactFormats.Json"/> when the content was checked against its declared type and is written as JSON (ADR-0065), else null.
+/// Left out of the stored command when null, so a command parked before this existed keeps its hash.
+/// </param>
+public sealed record PublishArtifactPayload(
+    string WorkItemName, string ArtifactType, string OfferingId, string Content, int Version = 1,
+    [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] string? Format = null) : CommandPayload;
+
+/// <summary>How an artifact's content is written, when it is more than text (ADR-0065, point 8).</summary>
+public static class ArtifactFormats
+{
+    /// <summary>JSON that fits the artifact's declared type.</summary>
+    public const string Json = "json";
+}
 
 /// <summary>
 /// Records that a model call is about to be sent. The call itself happens only after this commits (ADR-0014).
@@ -383,8 +398,13 @@ public sealed record CompleteCommandRunPayload(
 /// <param name="WithApplicationInput">
 /// True when the step reads the application's input beside the versions it pins. A step that pins nothing reads only that input.
 /// </param>
+/// <param name="ChecksResult">
+/// True when the step's answer is checked against its declared type before it is published (ADR-0065). A step that began before this
+/// was recorded is finished without the check.
+/// </param>
 public sealed record BeginStepPayload(
-    string WorkItemName, int StepNumber, IReadOnlyList<ArtifactReference>? Inputs = null, string? Agent = null, bool WithApplicationInput = false) : CommandPayload;
+    string WorkItemName, int StepNumber, IReadOnlyList<ArtifactReference>? Inputs = null, string? Agent = null, bool WithApplicationInput = false,
+    [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingDefault)] bool ChecksResult = false) : CommandPayload;
 
 /// <summary>Closes an open step after its artifact has been published. A repair's artifact is the next version of its target's (ADR-0063).</summary>
 public sealed record CompleteStepPayload(string WorkItemName) : CommandPayload;

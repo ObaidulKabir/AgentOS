@@ -577,6 +577,7 @@ An **Artifact** is a logical information product (e.g. "the market report of exe
 |---|---|
 | `type` | `ArtifactType` (schema, media type, validation rules) |
 | `contentRef` | Content address (hash) in object storage; small structured content MAY be inline |
+| `format` | `json` when the content was checked against its declared type ([ADR-0065](decisions/0065-typed-results.md)); absent for text |
 | `producer` | Agent, instance, work item and capability that produced it |
 | `inputs` | Artifact versions and context used (lineage) |
 | `qualityStatus` | `Unevaluated` \| `Passed` \| `Failed` \| `Waived` |

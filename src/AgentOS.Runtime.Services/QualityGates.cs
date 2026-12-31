@@ -28,11 +28,12 @@ public static partial class QualityGates
 
     /// <summary>The gate of each gated work item, and the outcome the application's run must reach, if its objective declares one.</summary>
     public static (IReadOnlyDictionary<string, GateDefinition> Gates, OutcomeCheck? Outcome) Build(
-        CompiledModule compiled, IReadOnlyList<DeclaredWorkItem> plan, QualitySetup setup, List<string> warnings)
+        CompiledModule compiled, IReadOnlyList<DeclaredWorkItem> plan, QualitySetup setup, IReadOnlyDictionary<string, DeclaredResult> results, List<string> warnings)
     {
         ArgumentNullException.ThrowIfNull(compiled);
         ArgumentNullException.ThrowIfNull(plan);
         ArgumentNullException.ThrowIfNull(setup);
+        ArgumentNullException.ThrowIfNull(results);
         var contracts = compiled.Nodes.OfType<ContractCsm>().ToDictionary(contract => contract.Name, StringComparer.Ordinal);
         var evaluators = compiled.Nodes.OfType<EvaluatorCsm>().ToDictionary(evaluator => evaluator.Name, StringComparer.Ordinal);
         var application = compiled.Nodes.OfType<ApplicationVersionCsm>().FirstOrDefault(app => app.Name == plan.FirstOrDefault()?.ApplicationName);
@@ -58,23 +59,27 @@ public static partial class QualityGates
                     + "so a criterion that reads it is Inconclusive");
             }
 
-            gates[item.WorkItemName] = Contract(contract, values, input, evaluators, setup, where, warnings, repairs: true);
+            gates[item.WorkItemName] = Contract(contract, values, input, evaluators, setup, results, item.WorkItemName, where, warnings, repairs: true);
         }
 
-        return (gates, application is null ? null : Outcome(application, compiled.Nodes.OfType<CapabilityCsm>().ToArray(), contracts, evaluators, setup, input, warnings));
+        return (gates, application is null ? null : Outcome(application, compiled.Nodes.OfType<CapabilityCsm>().ToArray(), contracts, evaluators, setup, results, input, warnings));
     }
 
+    /// <param name="results">The declared type of each checked work item, whose fields a criterion can name.</param>
+    /// <param name="judged">The work item whose result the contract judges.</param>
     /// <param name="repairs">True for a gate, which revises its own draft. A rejected outcome is not repaired yet, so its steps are reported.</param>
     private static GateDefinition Contract(
         ContractCsm contract, IReadOnlyList<Expr> values, string? input, IReadOnlyDictionary<string, EvaluatorCsm> evaluators, QualitySetup setup,
-        string where, List<string> warnings, bool repairs)
+        IReadOnlyDictionary<string, DeclaredResult> results, string judged, string where, List<string> warnings, bool repairs)
     {
         var arguments = contract.Parameters
             .Zip(values, (parameter, value) => ContractReferences.IsExecutionInput(value, input)
                 ? new GateArgument(parameter.Name, null) { ReadsExecutionInput = true }
-                : new GateArgument(parameter.Name, ContractReferences.WorkOutput(value)))
+                : new GateArgument(parameter.Name, ContractReferences.WorkOutput(value)) { Type = ContractReferences.WorkOutput(value) is { } work ? results.GetValueOrDefault(work) : null })
             .ToArray();
-        var parameters = contract.Parameters.Select(parameter => parameter.Name).ToHashSet(StringComparer.Ordinal);
+        // What a criterion can name, each with its declared type when that has fields.
+        var parameters = arguments.ToDictionary(argument => argument.Parameter, argument => argument.Type as DeclaredResult, StringComparer.Ordinal);
+        parameters["subject"] = results.GetValueOrDefault(judged);
         var names = new HashSet<string>(StringComparer.Ordinal);
         var criteria = contract.Criteria
             .Select(criterion => Criterion(criterion, evaluators, parameters, setup, names, where, warnings))
@@ -99,7 +104,7 @@ public static partial class QualityGates
             criteria,
             !repairs || revise is null ? 0 : revise.MaxAttempts ?? 1,
             1 + (retry is null ? 0 : retry.MaxAttempts ?? 1),
-            setup.Offerings);
+            setup.Offerings) { Subject = results.GetValueOrDefault(judged) };
     }
 
     /// <summary>
@@ -109,7 +114,7 @@ public static partial class QualityGates
     /// </summary>
     private static OutcomeCheck? Outcome(
         ApplicationVersionCsm application, IReadOnlyList<CapabilityCsm> capabilities, IReadOnlyDictionary<string, ContractCsm> contracts,
-        IReadOnlyDictionary<string, EvaluatorCsm> evaluators, QualitySetup setup, string? input, List<string> warnings)
+        IReadOnlyDictionary<string, EvaluatorCsm> evaluators, QualitySetup setup, IReadOnlyDictionary<string, DeclaredResult> results, string? input, List<string> warnings)
     {
         var running = application.Objectives.FirstOrDefault(objective => objective.Kind == "Achievement");
         OutcomeCheck? outcome = null;
@@ -150,7 +155,7 @@ public static partial class QualityGates
 
             if (objective != running) continue;
             var where = $"contract '{name}' of {owner}";
-            var check = Contract(contract, values, input, evaluators, setup, where, warnings, repairs: false);
+            var check = Contract(contract, values, input, evaluators, setup, results, work.Name, where, warnings, repairs: false);
             if (check.Criteria.Any(criterion => criterion.Mandatory && !CanDecide(criterion)))
                 warnings.Add($"{where}: a mandatory criterion cannot be decided, so no execution can complete until it can");
             if (!check.Criteria.Any(criterion => criterion.Mandatory))
@@ -201,7 +206,7 @@ public static partial class QualityGates
     private static GateCriterion Criterion(
         CsmCriterion criterion,
         IReadOnlyDictionary<string, EvaluatorCsm> evaluators,
-        IReadOnlySet<string> parameters,
+        IReadOnlyDictionary<string, DeclaredResult?> parameters,
         QualitySetup setup,
         HashSet<string> names,
         string where,
@@ -227,10 +232,18 @@ public static partial class QualityGates
                 char.ToUpperInvariant(reason[0]) + reason[1..] + ".");
         }
 
-        var stray = arguments.FirstOrDefault(argument => argument != "subject" && !parameters.Contains(argument));
-        if (stray is not null)
+        foreach (var argument in arguments)
         {
-            return Unrunnable($"'{stray}' is neither the subject nor a parameter of the contract");
+            var path = argument.Split('.');
+            if (!parameters.TryGetValue(path[0], out var type))
+            {
+                return Unrunnable($"'{argument}' is neither the subject nor a parameter of the contract");
+            }
+
+            if (path.Length > 1 && type?.HasField(path[1..]) != true)
+            {
+                return Unrunnable($"'{argument}' names no field that can be read");
+            }
         }
 
         if (!evaluators.TryGetValue(evaluatorName, out var evaluator))

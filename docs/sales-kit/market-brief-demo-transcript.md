@@ -2,6 +2,8 @@
 
 Captured from the scripted single-machine HTTPS demo (`infra/compose.yaml` + `infra/compose.demo.yaml` + `infra/demo/demo.sh`) using the development identity provider and recorded model answers. No live API keys, bearer tokens, or personal details are present.
 
+It was captured before answers were checked against their declared type (ADR-0065). The same demo now lists two more `Quality.VerdictRecorded` events, one for each of the two answers.
+
 Playable terminal recording: [market-brief-demo-recording.cast](market-brief-demo-recording.cast) (asciinema v2 format — play with `asciinema play docs/sales-kit/market-brief-demo-recording.cast`).
 
 ```text

@@ -12,6 +12,8 @@ Label a gold set against the same rubric and decision rule the application uses.
 ]
 ```
 
+When the contract judges a typed result, write the subject as the gate sends it: text with a `# name` heading for each field, and only the field itself when the criterion names one, such as `subject.sections`. `aos run` prints a published result in the same form.
+
 Use distinct cases. With the 95% Wilson lower bound and a minimum agreement of 0.8, a set needs at least 16 cases even if every answer agrees. Include both acceptable and unacceptable drafts representative of the intended workflow. An inconclusive response counts as a disagreement.
 
 ```sh

@@ -10,6 +10,9 @@ An editor selects the changes that customers will notice. A writer writes the no
 | `FollowsTheSelection` | The writer's draft, before it is published | The editor's selection | The writer revises once |
 | `MatchesTheChanges` | The outcome, after the last work item | The original list of changes | The execution ends as `Failed`, with acceptance `Rejected` |
 
+Both answers must fit their declared types first: the editor's is a list of changes, each with an id and a statement. That check
+proves the shape of an answer, not that it is true, so the contracts are still needed.
+
 The writer sees only the selection. If the editor invents a change, the writer follows it correctly and the first contract
 passes. Only the comparison with the original list finds the mistake.
 

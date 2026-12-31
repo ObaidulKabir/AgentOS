@@ -8,6 +8,7 @@ using AgentOS.Gateways.Sandbox;
 using AgentOS.Kernel.Admission;
 using AgentOS.Kernel.State;
 using AgentOS.Language.Diagnostics;
+using AgentOS.Language.Semantics;
 using AgentOS.Language.Syntax;
 
 namespace AgentOS.Runtime.Services;
@@ -552,6 +553,11 @@ public sealed class LocalWorkRunner
         {
             return await RecordIntegrityFailureAsync(tenant, issuer, executionId, correlationId, latest, integrity, cancellationToken).ConfigureAwait(false);
         }
+        catch (UnreadableFieldException unreadable)
+        {
+            // A published result never changes, so no later run could read the field either.
+            return new LocalRunResult(false, start, null, null, StandardLoop.Shorten(unreadable.Message), latest, Infeasible: true);
+        }
 
         // A journaled call keeps the offering it was sent to; a profile changes only work not started yet (ADR-0029).
         var offering = latest.ModelCallOf(item.WorkItemName)?.OfferingId
@@ -590,7 +596,8 @@ public sealed class LocalWorkRunner
             item.OutputLimits,
             item.MayAsk,
             _sandbox is null ? null : item.Commands,
-            workInput.WithApplicationInput);
+            workInput.WithApplicationInput,
+            item.Result);
         var ran = await RunWithSplitsAsync(tenant, issuer, executionId, correlationId, workStep, workInput.Text, opening, cancellationToken).ConfigureAwait(false);
         return await ReactAsync(tenant, issuer, executionId, correlationId, ran, dispatcher, cancellationToken).ConfigureAwait(false);
     }
@@ -823,6 +830,8 @@ public sealed class LocalWorkRunner
 /// </param>
 /// <param name="Parameters">The capability's parameter names, in the order of <paramref name="ArgumentSources"/>; they label the item's inputs when it has several.</param>
 /// <param name="TextInputs">The application inputs that stand for the execution's input text.</param>
+/// <param name="Result">How the item's answer is checked against its declared type (ADR-0065), or null for plain text.</param>
+/// <param name="InputTypes">The declared types of the results its arguments can read a field of, by work item name.</param>
 public sealed record PlannedWork(
     string ApplicationName,
     string WorkItemName,
@@ -842,7 +851,9 @@ public sealed record PlannedWork(
     bool MayAsk = false,
     IReadOnlyList<RunnableCommand>? Commands = null,
     IReadOnlyList<string>? Parameters = null,
-    IReadOnlyList<string>? TextInputs = null);
+    IReadOnlyList<string>? TextInputs = null,
+    DeclaredAnswer? Result = null,
+    IReadOnlyDictionary<string, IDeclaredResult>? InputTypes = null);
 
 /// <summary>Choose each work item's offering from <paramref name="Catalog"/> instead of pinning one.</summary>
 public sealed record ModelSelection(AgentOS.Resources.OfferingCatalog Catalog, ModelNeeds Needs);
@@ -858,7 +869,7 @@ public sealed record WorkInput(
 
 /// <summary>
 /// The input of a work item: every artifact its arguments name, and the application's input when an argument names it, each once,
-/// in the order written. One input is sent as it is. Several are quoted as data, each under the capability's parameter it was
+/// in the order written. An argument can name one field of a checked result, such as <c>read.output.total</c> (ADR-0065). One input is sent as it is. Several are quoted as data, each under the capability's parameter it was
 /// passed for, as the quality engine quotes a judge's inputs. An item whose arguments name neither receives the application's input.
 /// </summary>
 public static class WorkInputs
@@ -882,23 +893,30 @@ public static class WorkInputs
         }
 
         return Resolve(
-            item.ArgumentSources, item.DependsOn, state.Input, pinned is null ? published : LocalWorkRunner.PinnedVersions(state, pinned), item.Parameters, textInputs);
+            item.ArgumentSources, item.DependsOn, state.Input, pinned is null ? published : LocalWorkRunner.PinnedVersions(state, pinned), item.Parameters, textInputs,
+            item.InputTypes, began: pinned is not null);
     }
 
     /// <param name="artifacts">The versions to read. A named artifact that is not among them is left out: a step reads only what it pinned.</param>
     /// <param name="parameters">The capability's parameter names, in the order of the arguments.</param>
     /// <param name="textInputs">The application inputs that stand for <paramref name="applicationInput"/>.</param>
+    /// <param name="types">The declared types of the artifacts, by work item name: an argument can name one field of such a result.</param>
+    /// <param name="began">True for a step that has begun. One that began before fields were read was given the whole result, and still is.</param>
+    /// <exception cref="UnreadableFieldException">An argument names a field of a result that was not checked against its declared type.</exception>
     public static WorkInput Resolve(
         IReadOnlyList<string> argumentSources,
         IReadOnlyList<string> dependsOn,
         string applicationInput,
         IReadOnlyDictionary<string, PublishedArtifact> artifacts,
         IReadOnlyList<string>? parameters = null,
-        IReadOnlyList<string>? textInputs = null)
+        IReadOnlyList<string>? textInputs = null,
+        IReadOnlyDictionary<string, IDeclaredResult>? types = null,
+        bool began = false)
     {
-        var inputs = new List<(PublishedArtifact? Artifact, List<string> Labels)>();
+        var inputs = new List<(PublishedArtifact? Artifact, string Field, string Text, List<string> Labels)>();
         for (var index = 0; index < argumentSources.Count; index++)
         {
+            var field = FieldOf(argumentSources[index]);
             var named = NamesIn(argumentSources[index])
                 .Where(name => dependsOn.Contains(name) ? artifacts.ContainsKey(name) : textInputs?.Contains(name) == true)
                 .Distinct().ToArray();
@@ -906,31 +924,62 @@ public static class WorkInputs
             {
                 var artifact = dependsOn.Contains(name) ? artifacts[name] : null;
                 var parameter = index < parameters?.Count ? parameters[index] : null;
-                var label = parameter is null ? name : named.Length == 1 ? parameter : parameter + ": " + name;
-                if (inputs.Find(input => input.Artifact == artifact).Labels is { } labels)
+                // A field is read from the whole version, which is what the step pins, so two fields of one result are two inputs.
+                var (text, read) = artifact is null
+                    ? (applicationInput, "")
+                    : Read(artifact, argumentSources[index], field is { } inside && inside.Work == name ? inside.Path : [], types?.GetValueOrDefault(name), began);
+                var label = parameter is null ? name + read : named.Length == 1 ? parameter : parameter + ": " + name;
+                if (inputs.Find(input => input.Artifact == artifact && input.Field == read).Labels is { } labels)
                 {
                     labels.Add(label);
                     continue;
                 }
 
-                if (artifact is not null)
-                {
-                    ArtifactHash.Verify(artifact);
-                }
-
-                inputs.Add((artifact, [label]));
+                inputs.Add((artifact, read, text, [label]));
             }
         }
 
-        var sources = inputs.Select(input => input.Artifact).OfType<PublishedArtifact>()
+        var sources = inputs.Select(input => input.Artifact).OfType<PublishedArtifact>().Distinct()
             .Select(artifact => new ArtifactReference(artifact.WorkItemName, artifact.Version, artifact.ContentHash)).ToArray();
         if (inputs.Count < 2)
         {
-            return new WorkInput(inputs is [{ Artifact: { } only }] ? only.Content : applicationInput, sources);
+            return new WorkInput(inputs is [var only] ? only.Text : applicationInput, sources);
         }
 
-        var parts = inputs.Select(input => (string.Join(", ", input.Labels), input.Artifact?.Content ?? applicationInput)).ToArray();
-        return new WorkInput(StandardLoop.SeveralInputs(parts), sources, parts, sources.Length < parts.Length);
+        var parts = inputs.Select(input => (string.Join(", ", input.Labels), input.Text)).ToArray();
+        return new WorkInput(StandardLoop.SeveralInputs(parts), sources, parts, inputs.Any(input => input.Artifact is null));
+    }
+
+    /// <summary>The text of a result, or of the one field of it that <paramref name="path"/> names, and that field's name after a dot.</summary>
+    private static (string Text, string Field) Read(PublishedArtifact artifact, string source, IReadOnlyList<string> path, IDeclaredResult? type, bool began)
+    {
+        ArtifactHash.Verify(artifact);
+        // A package built before the compiler checked fields can name one its type does not have. It is given the whole result, as it was.
+        if (path.Count == 0 || type is not DeclaredResult declared || !declared.HasField(path))
+        {
+            return (artifact.Content, "");
+        }
+
+        if (artifact.Format != ArtifactFormats.Json)
+        {
+            return began
+                ? (artifact.Content, "")
+                : throw new UnreadableFieldException(
+                    $"The argument '{source}' names a field, and the result of '{artifact.WorkItemName}' was published before results were checked against their type, so no field of it can be read. Start a new execution.");
+        }
+
+        return type.TryField(artifact.Content, path, readable: false, out var value)
+            ? (value ?? "null", "." + string.Join('.', path))
+            : throw new UnreadableFieldException(
+                $"The argument '{source}' names a field, and the result of '{artifact.WorkItemName}' was published for another version of the type {type.Name}. Start a new execution.");
+    }
+
+    /// <summary>The work item and the field that an argument such as <c>read.output.supplier.name</c> names, or null for anything else.</summary>
+    internal static (string Work, IReadOnlyList<string> Path)? FieldOf(string source)
+    {
+        var diagnostics = new DiagnosticBag();
+        var expression = Parser.ParseStandaloneExpression(source, diagnostics);
+        return !diagnostics.HasErrors && ContractReferences.WorkField(expression) is { Path.Count: > 0 } field ? field : null;
     }
 
     /// <summary>

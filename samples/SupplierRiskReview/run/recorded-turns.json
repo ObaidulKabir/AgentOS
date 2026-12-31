@@ -1,18 +1,48 @@
 {
   "workItems": {
     "identify": [
-      { "toolCalls": [ { "id": "call-1", "name": "LegalEntity", "arguments": "{\"lei\":\"EXAMPLE0000SUPPLIER1\"}" } ], "costUsd": 0.03 },
-      { "content": "[i1] The supplier's legal name is Northwind Components Ltd.\n[i2] Its entity status is ACTIVE.\n[i3] Its registration status is LAPSED.", "costUsd": 0.03 }
+      {
+        "toolCalls": [
+          {
+            "id": "call-1",
+            "name": "LegalEntity",
+            "arguments": "{\"lei\":\"EXAMPLE0000SUPPLIER1\"}"
+          }
+        ],
+        "costUsd": 0.03
+      },
+      {
+        "content": "{\"lei\": \"EXAMPLE0000SUPPLIER1\", \"facts\": [{\"id\": \"i1\", \"statement\": \"The supplier's legal name is Northwind Components Ltd.\", \"source\": \"https://registry.example.test/lei-records/EXAMPLE0000SUPPLIER1\"}, {\"id\": \"i2\", \"statement\": \"Its entity status is ACTIVE.\", \"source\": \"https://registry.example.test/lei-records/EXAMPLE0000SUPPLIER1\"}, {\"id\": \"i3\", \"statement\": \"Its registration status is LAPSED.\", \"source\": \"https://registry.example.test/lei-records/EXAMPLE0000SUPPLIER1\"}]}",
+        "costUsd": 0.03
+      }
     ],
     "trace": [
-      { "toolCalls": [ { "id": "call-1", "name": "UltimateParent", "arguments": "{\"lei\":\"EXAMPLE0000SUPPLIER1\"}" } ], "costUsd": 0.03 },
-      { "content": "[o1] The registry reports Northwind Holdings plc as the ultimate parent.\n[o2] The parent's entity status is ACTIVE.", "costUsd": 0.03 }
+      {
+        "toolCalls": [
+          {
+            "id": "call-1",
+            "name": "UltimateParent",
+            "arguments": "{\"lei\":\"EXAMPLE0000SUPPLIER1\"}"
+          }
+        ],
+        "costUsd": 0.03
+      },
+      {
+        "content": "{\"lei\": \"EXAMPLE0000SUPPLIER1\", \"facts\": [{\"id\": \"o1\", \"statement\": \"The registry reports Northwind Holdings plc as the ultimate parent.\", \"source\": \"https://registry.example.test/lei-records/EXAMPLE0000SUPPLIER1/ultimate-parent\"}, {\"id\": \"o2\", \"statement\": \"The parent's entity status is ACTIVE.\", \"source\": \"https://registry.example.test/lei-records/EXAMPLE0000SUPPLIER1/ultimate-parent\"}]}",
+        "costUsd": 0.03
+      }
     ],
     "rate": [
-      { "content": "# Identity\nThe supplier is Northwind Components Ltd, an active company [i1][i2].\n# Ownership\nIts ultimate parent is Northwind Holdings plc [o1][o2].\n# Risk rating\nMedium: the registration has lapsed [i3]. The findings do not show its finances.\n# Recommendation\nAsk for a renewed registration before signing.", "costUsd": 0.03 }
+      {
+        "content": "{\"identity\": \"The supplier is Northwind Components Ltd, an active company [i1][i2].\", \"ownership\": \"Its ultimate parent is Northwind Holdings plc [o1][o2].\", \"rating\": \"Medium\", \"reasons\": \"The registration has lapsed [i3]. The findings do not show its finances.\", \"recommendation\": \"Ask for a renewed registration before signing.\"}",
+        "costUsd": 0.03
+      }
     ],
     "rate#gate:Grounding:1": [
-      { "content": "{\"score\": 0.9, \"confidence\": 0.9, \"rationale\": \"The rating follows from the lapsed registration.\"}", "costUsd": 0.03 }
+      {
+        "content": "{\"score\": 0.9, \"confidence\": 0.9, \"rationale\": \"The rating follows from the lapsed registration.\"}",
+        "costUsd": 0.03
+      }
     ]
   }
 }

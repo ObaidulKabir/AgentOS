@@ -1,4 +1,5 @@
 using AgentOS.Language.Ast;
+using AgentOS.Language.Csm;
 using AgentOS.Language.Evaluation;
 
 namespace AgentOS.Language.Results;
@@ -50,11 +51,15 @@ internal sealed class CaseShape(string name, IReadOnlyList<FieldShape> fields)
     public IReadOnlyList<FieldShape> Fields { get; } = fields;
 }
 
-internal sealed class FieldShape(string name, Slot slot, string? defaultSource)
+internal sealed class FieldShape(string name, CsmTypeRef type, Slot slot, string? defaultSource)
 {
     private CheckedValue? _default;
 
     public string Name { get; } = name;
+
+    /// <summary>The type as the author wrote it, with its aliases not followed.</summary>
+    public CsmTypeRef Type { get; } = type;
+
     public Slot Slot { get; } = slot;
     public string? DefaultSource { get; } = defaultSource;
 

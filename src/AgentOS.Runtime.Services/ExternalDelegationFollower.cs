@@ -130,6 +130,10 @@ public sealed class ExternalDelegationFollower(
         {
             return await RecordAsync(step, "end", ExternalDelegationStatus.Failed, reason: integrity.Message, cancellationToken: cancellationToken).ConfigureAwait(false);
         }
+        catch (UnreadableFieldException unreadable)
+        {
+            return await RecordAsync(step, "end", ExternalDelegationStatus.Failed, reason: unreadable.Message, cancellationToken: cancellationToken).ConfigureAwait(false);
+        }
 
         var key = KeyOf(agent);
         AgentSendResult result;

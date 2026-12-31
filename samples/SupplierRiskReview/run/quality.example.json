@@ -1,6 +1,5 @@
 {
   "evaluators": {
-    "RequiredSections": { "builtin": "contains-all", "terms": ["Identity", "Ownership", "Risk rating", "Recommendation"] },
     "Brevity": { "builtin": "max-length", "chars": 3000 }
   },
   "calibration": {},

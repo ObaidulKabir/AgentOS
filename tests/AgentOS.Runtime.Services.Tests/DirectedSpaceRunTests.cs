@@ -5,6 +5,7 @@ using AgentOS.Gateways.Inference;
 using AgentOS.Kernel.Admission;
 using AgentOS.Kernel.State;
 using AgentOS.Runtime.Services;
+using AgentOS.Tests;
 
 namespace AgentOS.Runtime.Services.Tests;
 
@@ -25,9 +26,9 @@ public class DirectedSpaceRunTests
             ["gather"] =
             [
                 new TurnResponse(string.Empty, null, [new ToolCallRequest("post-1", "post", """{"to":"Writer","content":"Two sources agree."}""")]),
-                new TurnResponse(string.Empty, "Findings: two sources agree [c1].", []),
+                new TurnResponse(string.Empty, TypedAnswers.Findings("Two sources agree."), []),
             ],
-            ["compose"] = [new TurnResponse(string.Empty, "EU payments are regulated [c1].", [])],
+            ["compose"] = [new TurnResponse(string.Empty, TypedAnswers.Brief("EU payments are regulated [c1]."), [])],
             ["compose#gate:Consistency:1"] = [new TurnResponse(string.Empty, MarketBriefQuality.JudgeAnswer, [])],
         });
         var store = new InMemoryExecutionStore();

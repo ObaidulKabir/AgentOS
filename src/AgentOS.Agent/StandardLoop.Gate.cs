@@ -29,9 +29,10 @@ public sealed partial class StandardLoop
     /// <param name="Number">The draft's turn, or the version.</param>
     /// <param name="OfferingId">The offering that wrote the content; a judge must be independent of it.</param>
     /// <param name="Read">The versions the work item read, which the criteria read too (ADR-0041).</param>
+    /// <param name="Type">The declared type that <paramref name="Content"/> was checked against and is written in, or null for text.</param>
     private sealed record JudgedWork(
         string Kind, string WorkItemName, int Number, string Content, string OfferingId, GateDefinition Contract,
-        IReadOnlyList<ArtifactReference>? Read, decimal? ReserveUsd, IReadOnlyDictionary<string, long>? OutputLimits)
+        IReadOnlyList<ArtifactReference>? Read, decimal? ReserveUsd, IReadOnlyDictionary<string, long>? OutputLimits, IDeclaredResult? Type = null)
     {
         public const string Gate = "gate";
         public const string Outcome = "outcome";
@@ -132,8 +133,11 @@ public sealed partial class StandardLoop
             return (recorded, state, null);
         }
 
+        // The check came first, so an answer of a checked step fits, and is judged as it would be published.
+        var type = step.Result is { Type: { IsJson: true } declared } ? declared : null;
         var work = new JudgedWork(
-            JudgedWork.Gate, step.WorkItemName, draft.Turn, draft.Content!, draft.OfferingId, step.Gate!, step.Inputs, step.ReserveUsd, step.OutputLimits);
+            JudgedWork.Gate, step.WorkItemName, draft.Turn, step.Result?.Type.Check(draft.Content!).Published ?? draft.Content!, draft.OfferingId, step.Gate!,
+            step.Inputs, step.ReserveUsd, step.OutputLimits, type);
         var (judged, result, failed) = await EvaluateAsync(start, tenant, engine, executionId, correlationId, work, state, criterion, cancellationToken).ConfigureAwait(false);
         if (failed is not null)
         {
@@ -176,14 +180,14 @@ public sealed partial class StandardLoop
             return (state, Inconclusive(criterion.NotRunnable ?? "The criterion cannot run."), null);
         }
 
-        if (!TryInputs(work, state, criterion, out var inputs, out var references, out var missing))
+        if (!TrySubject(work, criterion, out var subject, out var unreadable) || !TryInputs(work, state, criterion, out var inputs, out var references, out unreadable))
         {
-            return (state, Inconclusive($"An input of the criterion is missing: '{missing}' has no published artifact."), null);
+            return (state, Inconclusive(unreadable!), null);
         }
 
         if (criterion.Evaluation is BuiltInEvaluation builtIn)
         {
-            var scored = builtIn.Implementation.Score(work.Content, inputs.Select(input => input.Text).ToArray(), builtIn.Settings);
+            var scored = builtIn.Implementation.Score(subject, inputs.Select(input => input.Text).ToArray(), builtIn.Settings);
             return (state, new CriterionResult(
                 criterion.Meets(scored.Score) ? QualityOutcomes.Passed : QualityOutcomes.Failed, scored.Score, null, scored.Rationale, scored.Evidence), null);
         }
@@ -191,7 +195,7 @@ public sealed partial class StandardLoop
         var model = (ModelEvaluation)criterion.Evaluation;
         for (var attempt = 1; ; attempt++)
         {
-            var judged = await JudgeAsync(start, tenant, engine, executionId, correlationId, work, state, criterion, model, inputs, references, attempt, cancellationToken).ConfigureAwait(false);
+            var judged = await JudgeAsync(start, tenant, engine, executionId, correlationId, work, state, criterion, model, subject, inputs, references, attempt, cancellationToken).ConfigureAwait(false);
             if (judged.Failed is not null)
             {
                 return (null, null, judged.Failed);
@@ -206,8 +210,35 @@ public sealed partial class StandardLoop
         }
     }
 
+
+    /// <summary>What a criterion judges, as readable text: the whole of a typed result, or the one field it names (ADR-0065, points 7 and 8).</summary>
+    private static bool TrySubject(JudgedWork work, GateCriterion criterion, out string subject, out string? problem) =>
+        TryRead(criterion.SubjectArgument, work.Content, work.Type, out subject, out problem);
+
+    /// <summary>Reads what an argument such as <c>findings</c> or <c>subject.sections</c> names from the content its first part stands for.</summary>
+    private static bool TryRead(string argument, string content, IDeclaredResult? type, out string text, out string? problem)
+    {
+        var path = argument.Split('.').Skip(1).ToArray();
+        problem = null;
+        if (path.Length == 0)
+        {
+            text = type is null ? content : type.ReadableText(content);
+            return true;
+        }
+
+        if (type is not null && type.TryField(content, path, readable: true, out var value))
+        {
+            text = value ?? "";
+            return true;
+        }
+
+        text = "";
+        problem = $"The criterion reads '{argument}', and what it reads from was not checked against a type with that field, so the field cannot be read.";
+        return false;
+    }
+
     /// <summary>
-    /// The texts of the criterion's arguments other than <c>subject</c>, in order. Artifacts use the version the step read
+    /// The texts of the criterion's arguments other than the subject, in order. Artifacts use the version the step read
     /// (ADR-0041), or the latest one when the step did not read that work item. Application input comes from execution state.
     /// </summary>
     private static bool TryInputs(
@@ -216,13 +247,27 @@ public sealed partial class StandardLoop
         GateCriterion criterion,
         out IReadOnlyList<(string Name, string Text)> inputs,
         out IReadOnlyList<ArtifactReference> references,
-        out string? missing)
+        out string? problem)
     {
         var texts = new List<(string, string)>();
         var refs = new List<ArtifactReference>();
-        missing = null;
-        foreach (var name in criterion.Arguments.Where(name => name != "subject"))
+        problem = null;
+        inputs = [];
+        references = [];
+        foreach (var written in criterion.InputArguments)
         {
+            var name = written.Split('.')[0];
+            if (name == GateCriterion.Subject)
+            {
+                if (!TryRead(written, work.Content, work.Type, out var part, out problem))
+                {
+                    return false;
+                }
+
+                texts.Add((written, part));
+                continue;
+            }
+
             var argument = work.Contract.Arguments.FirstOrDefault(argument => argument.Parameter == name);
             if (argument?.ReadsExecutionInput == true)
             {
@@ -237,13 +282,16 @@ public sealed partial class StandardLoop
                 : state.Artifacts.FirstOrDefault(candidate => candidate.WorkItemName == item && candidate.Version == read.Version);
             if (artifact is null)
             {
-                inputs = [];
-                references = [];
-                missing = item;
+                problem = $"An input of the criterion is missing: '{item}' has no published artifact.";
                 return false;
             }
 
-            texts.Add((name, artifact.Content));
+            if (!TryRead(written, artifact.Content, artifact.Format == ArtifactFormats.Json ? argument?.Type : null, out var text, out problem))
+            {
+                return false;
+            }
+
+            texts.Add((written, text));
             refs.Add(new ArtifactReference(artifact.WorkItemName, artifact.Version, artifact.ContentHash));
         }
 
@@ -267,6 +315,7 @@ public sealed partial class StandardLoop
         ExecutionState state,
         GateCriterion criterion,
         ModelEvaluation model,
+        string subject,
         IReadOnlyList<(string Name, string Text)> inputs,
         IReadOnlyList<ArtifactReference> references,
         int attempt,
@@ -316,7 +365,7 @@ public sealed partial class StandardLoop
                 type: CommandTypes.BeginModelCall,
                 revision: state.Revision,
                 payload: new BeginModelCallPayload(key, judge.Id, callKey, work.ReserveUsd, attempt, references,
-                    ReserveTokens: ReserveTokensFor(work.OutputLimits, judge.Id, JudgeInstruction(model.Rubric) + "\n" + JudgeInput(work.Content, inputs))),
+                    ReserveTokens: ReserveTokensFor(work.OutputLimits, judge.Id, JudgeInstruction(model.Rubric) + "\n" + JudgeInput(subject, inputs))),
                 cancellationToken).ConfigureAwait(false);
             if (!begun.Accepted || begun.State is null)
             {
@@ -338,7 +387,7 @@ public sealed partial class StandardLoop
             try
             {
                 answer = await _gateway.CompleteAsync(
-                    new InferenceRequest(journal.OfferingId, key, JudgeInstruction(model.Rubric), JudgeInput(work.Content, inputs), journal.IdempotencyKey),
+                    new InferenceRequest(journal.OfferingId, key, JudgeInstruction(model.Rubric), JudgeInput(subject, inputs), journal.IdempotencyKey),
                     cancellationToken).ConfigureAwait(false);
             }
             catch (InferenceException ex)

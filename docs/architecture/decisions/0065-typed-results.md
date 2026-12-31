@@ -2,7 +2,7 @@
 
 | Field | Value |
 |---|---|
-| Status | Accepted (2026-12-31), with the answers under "Questions decided". The first of the three build items is built: see "Built so far". No run uses it yet |
+| Status | Accepted (2026-12-31), with the answers under "Questions decided". Two of the three build items are built: see "Built so far". Using a provider's own structured output (point 6) is still to build |
 | Date | 2026-12-31 |
 | Affects | AOL §4.6 (work arguments), §5.1 (schemas out), §5.3 (refinements), §5.6 (conformance checks); Runtime §8.4 (reasoning loop), §9.2 (inference gateway); Domain Model §7.4 (artifacts) |
 | Builds on | [ADR-0012](0012-aol-nominal-type-system.md) (nominal types), [ADR-0014](0014-durable-steps-journal-and-reconciliation.md) (journal and resume), [ADR-0032](0032-remediation-feedback-as-untrusted-data.md) (feedback is data), [ADR-0035](0035-expression-language-cel.md) (expressions), [ADR-0044](0044-running-a-contracts-criteria.md) (gates and revisions), [ADR-0048](0048-transport-fallback-chain.md) (fallback) |
@@ -214,7 +214,9 @@ After item 2 every criterion is met. Item 3 only saves second tries.
 
 ## Built so far
 
-Build item 1, in `AgentOS.Language.Results`: `ResultType` gives the schema, the check and the readable text of a declared type. No run calls it, so nothing changes for an application.
+### Build item 1: the check
+
+In `AgentOS.Language.Results`: `ResultType` gives the schema, the check and the readable text of a declared type.
 
 Details that the points above leave open, as built:
 
@@ -231,7 +233,23 @@ Details that the points above leave open, as built:
 | Messages | Positions count from 0. At most ten undeclared fields are named, each once and without its position: `lines[].note` |
 | A default that does not fit its own type | No result type can be made, and the reason names the field |
 
-For build item 2: `ResultType.TryCreate` already gives a reason for a repeated field name, a `Ref`, a `Map` whose keys are not text, a type that is only another name for itself, and a default that does not fit. `aos check` can report these. It still has to look at the names and units inside a `where` rule.
+### Build item 2: in runs
+
+Every run now asks for the declared type, checks the answer and publishes only one that fits.
+
+| Subject | As built |
+|---|---|
+| Errors of `aos check` | AOL3049 a field that is not there; AOL3050 a field of the wrong type, or one that may be absent; AOL3051 an argument that works something out; AOL3052 a type no answer can have; AOL3053 a rule nothing can meet |
+| Which result types are refused | Those of capabilities that a work item calls. A tool may still return a `Ref`: its answer is not checked here |
+| Packages built before | They still run. A deployment warns when an answer cannot be checked, or when an argument names no field that can be read. The agent is then given the whole result, as before |
+| A field of a result from before the upgrade | It cannot be read, so the execution fails and asks for a new one. A step that had begun keeps the whole result it was given |
+| A type that changed while an execution ran | An accepted answer is not published for the changed type, and a field is not read from a result of another version of it. The run says so |
+| An absent optional field | Sent to a step as `null`, and to a judge as empty text |
+| Two fields of one result | Two inputs. The step still pins the whole version, once |
+| Readable text | `# name` above each field, and the text alone when a record has one field |
+| MarketBrief | `Claim` has a field `id`, which must begin with `[`, because the citation check finds ids in square brackets |
+
+The kernel knows nothing of AOL types. It stores the mark `json`, refuses any other, and records on the start of a step that its answer is checked. Without these values, stored commands and events are written as before, so an approval given before the upgrade still matches its command.
 
 ## Not included
 

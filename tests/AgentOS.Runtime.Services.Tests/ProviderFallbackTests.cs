@@ -76,7 +76,7 @@ public sealed class ProviderFallbackTests
             failOffering: "primary",
             failWith: new InferenceException("Offering 'primary' failed: the provider answered 503.", isTransportFailure: true),
             succeedOffering: "backup",
-            answer: "ok from backup");
+            answer: """{"body":"ok from backup"}""");
         var runner = new LocalWorkRunner(new AdmissionPipeline(store, deployment.Catalog), gateway);
         var executionId = new ExecutionId("exec-fallback-ac1");
 
@@ -87,7 +87,7 @@ public sealed class ProviderFallbackTests
 
         Assert.True(result.Completed, result.Failure);
         Assert.Equal(["primary", "backup"], gateway.Attempted.ToArray());
-        Assert.Equal("ok from backup", result.State!.LatestArtifact("compose")!.Content);
+        Assert.Equal("""{"body":"ok from backup"}""", result.State!.LatestArtifact("compose")!.Content);
 
         var events = await store.ExecutionEventsAsync(executionId);
         var intents = events.Where(e => e.Type == EventTypes.ModelCallIntentRecorded).ToList();

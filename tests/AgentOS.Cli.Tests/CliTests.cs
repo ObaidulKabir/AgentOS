@@ -523,7 +523,9 @@ public class CliTests
         Assert.DoesNotContain("run failed", stderr);
         Assert.Contains("work gather by Researcher", stdout);
         Assert.Contains("work compose by Writer", stdout);
-        Assert.Equal(2, stdout.Split("cited findings").Length - 1);
+        // Each result is printed as text, not as the JSON that was published.
+        Assert.Equal(2, stdout.Split("\ncited findings [c1].").Length - 1);
+        Assert.DoesNotContain("\"sections\"", stdout);
         Assert.EndsWith(string.Join(Environment.NewLine, "acceptance NotEvaluated", "outcome brief is compose version 1", ""), stdout, StringComparison.Ordinal);
         Assert.Contains("event 1 Execution.Started", stdout);
         // With no model price every reservation counts as spend, so the 80% warning is reached after the gate's judge.
@@ -531,8 +533,8 @@ public class CliTests
         Assert.Contains("Agent.ProfileSwitched", stdout);
         // The gate records each criterion, the judge's call and its verdict before the brief is published.
         Assert.Contains("Quality.GateDecided", stdout);
-        Assert.Contains("event 22 Execution.Completed", stdout);
-        Assert.DoesNotContain("event 23", stdout);
+        Assert.Contains("event 24 Execution.Completed", stdout);
+        Assert.DoesNotContain("event 25", stdout);
         Assert.Contains("remediation step 'escalate model' is not run yet", stderr);
         Assert.Contains("has no --profile-offering", stderr);
         Assert.Equal(ExecutionPhase.Completed, (await store.FindExecutionAsync(new ExecutionId("market-brief")))!.Phase);
@@ -675,7 +677,7 @@ public class CliTests
 
         public MarketBriefRun()
         {
-            File.WriteAllText(Recording, "cited findings [c1].");
+            File.WriteAllText(Recording, AgentOS.Tests.TypedAnswers.Both("cited findings [c1]."));
             // The gate runs for real: built-ins bound, Consistency calibrated, and a judge of another family.
             AgentOS.Tests.CalibrationFixture.WriteQuality(Quality, """
                 {

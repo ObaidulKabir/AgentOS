@@ -1,1 +1,34 @@
-cited findings [c1].
+{
+  "topic": "EU payments",
+  "claims": [
+    {
+      "id": "[c1]",
+      "statement": "Instant payments are mandatory for banks in the euro area.",
+      "sources": [
+        "https://example.com/a"
+      ],
+      "confidence": 0.9
+    },
+    {
+      "id": "[c2]",
+      "statement": "A transfer must arrive within ten seconds.",
+      "sources": [
+        "https://example.com/b"
+      ],
+      "confidence": 0.9
+    },
+    {
+      "id": "[c3]",
+      "statement": "Banks must check that the name belongs to the account.",
+      "sources": [
+        "https://example.com/c"
+      ],
+      "confidence": 0.9
+    }
+  ],
+  "title": "EU instant payments",
+  "sections": [
+    "Banks in the euro area must offer instant payments [c1]. A transfer arrives within ten seconds [c2].",
+    "The bank first checks the name of the account [c3]."
+  ]
+}

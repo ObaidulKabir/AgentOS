@@ -76,6 +76,26 @@ public static class ExprWalker
         return found;
     }
 
+    /// <summary>The expressions directly inside <paramref name="expr"/>.</summary>
+    public static IEnumerable<Expr> Children(Expr expr) => expr switch
+    {
+        MemberAccessExpr m => [m.Target],
+        IndexExpr ix => [ix.Target, ix.Index],
+        CallExpr c => [c.Callee, .. c.Arguments],
+        BinaryExpr b => [b.Left, b.Right],
+        UnaryExpr u => [u.Operand],
+        TernaryExpr t => [t.Condition, t.WhenTrue, t.WhenFalse],
+        CoalesceExpr co => [co.Left, co.Right],
+        RangeExpr r => [r.Low, r.High],
+        ListExpr l => l.Elements,
+        MapExpr mp => mp.Entries.SelectMany(entry => new[] { entry.Key, entry.Value }),
+        MatchExpr match => [match.Subject, .. match.Arms.Select(arm => arm.Body)],
+        _ => [],
+    };
+
+    /// <summary><paramref name="expr"/> and every expression inside it.</summary>
+    public static IEnumerable<Expr> All(Expr expr) => Children(expr).SelectMany(All).Prepend(expr);
+
     private static void Walk(Expr e, List<string> found)
     {
         switch (e)

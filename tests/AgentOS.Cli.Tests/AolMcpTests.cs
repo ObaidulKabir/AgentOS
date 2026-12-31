@@ -143,6 +143,21 @@ public sealed class AolMcpTests : IDisposable
     }
 
     [Fact]
+    public async Task CheckNamesTheWorkItemsWhoseAnswersMustFitAType()
+    {
+        var source = File.ReadAllText(Path.Combine(FindRepo(), "samples", "MarketBrief", "MarketBrief.aol"));
+        await using var client = await Connect();
+
+        var good = await Call(client, "aol_check", ("text", source));
+        var bad = await Call(client, "aol_check", ("text", source + "\ntype Broken { text: Txt }"));
+
+        Assert.True(good.GetProperty("passed").GetBoolean());
+        Assert.Equal([("gather", "ResearchFindings"), ("compose", "Brief")],
+            good.GetProperty("checkedWork").EnumerateArray().Select(item => (RequiredString(item, "workItem"), RequiredString(item, "type"))));
+        Assert.Empty(bad.GetProperty("checkedWork").EnumerateArray());
+    }
+
+    [Fact]
     public async Task Ac4_ReadOnlyToolsRejectOutsideSourcesAndFixtures()
     {
         var root = Directory.CreateDirectory(Path.Combine(_temp, "root")).FullName;

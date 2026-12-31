@@ -1,6 +1,8 @@
 using System.Globalization;
 using AgentOS.Abstractions;
+using AgentOS.Agent.Quality;
 using AgentOS.Kernel.State;
+using AgentOS.Runtime.Services;
 
 namespace AgentOS.Cli;
 
@@ -10,7 +12,7 @@ namespace AgentOS.Cli;
 /// </summary>
 internal static class RunProgress
 {
-    public static void Write(ExecutionState state, IReadOnlyList<EventEnvelope> events, TextWriter output)
+    public static void Write(ExecutionState state, IReadOnlyList<EventEnvelope> events, IReadOnlyDictionary<string, DeclaredResult> results, TextWriter output)
     {
         output.WriteLine($"aos: progress of execution {state.Id.Value} before it failed:");
         foreach (var happened in events)
@@ -22,19 +24,19 @@ internal static class RunProgress
 
         foreach (var name in state.Steps.Select(step => step.WorkItemName).Distinct(StringComparer.Ordinal))
         {
-            WriteWork(state, name, output);
+            WriteWork(state, name, results, output);
         }
 
         WriteCost(state, output);
         OutcomeLines.Write(state, output, "aos: ");
     }
 
-    private static void WriteWork(ExecutionState state, string name, TextWriter output)
+    private static void WriteWork(ExecutionState state, string name, IReadOnlyDictionary<string, DeclaredResult> results, TextWriter output)
     {
         if (state.LatestArtifact(name) is { } artifact)
         {
             output.WriteLine($"aos: work '{name}' finished:");
-            output.WriteLine(artifact.Content);
+            output.WriteLine(Cli.ReadableText(artifact, results));
             return;
         }
 
@@ -56,6 +58,15 @@ internal static class RunProgress
         {
             output.WriteLine($"aos: quality check '{verdict.Criterion}': {verdict.Outcome}"
                 + (string.IsNullOrWhiteSpace(verdict.Rationale) ? "" : $" ({verdict.Rationale})"));
+            if (verdict.Criterion != DeclaredAnswer.Criterion)
+            {
+                continue;
+            }
+
+            foreach (var problem in verdict.Evidence)
+            {
+                output.WriteLine($"aos:   {problem}");
+            }
         }
 
         output.WriteLine($"aos: last draft of '{name}', not published:");

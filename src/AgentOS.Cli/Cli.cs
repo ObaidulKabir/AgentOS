@@ -133,10 +133,31 @@ public static class Cli
         if (!TryReadSourceFile(args, stderr, out var path, out var source))
             return path is null ? 2 : 3;
 
-        var (diagnostics, _, _) = CheckSource(source!);
+        var (diagnostics, module, binder) = CheckSource(source!);
         PrintDiagnostics(diagnostics, path!, stdout);
+        if (CheckedWork(diagnostics, module, binder) is { Count: > 0 } work)
+        {
+            stdout.WriteLine($"aos: each answer of these work items is checked against its declared type before it is published: {string.Join(", ", work.Select(item => $"{item.WorkItem} ({item.Type})"))}");
+        }
+
         return diagnostics.HasErrors ? 1 : 0;
     }
+
+    /// <summary>The work items whose answers must fit a declared type (ADR-0065). Empty when the source has errors.</summary>
+    internal static IReadOnlyList<CheckedWorkItem> CheckedWork(DiagnosticBag diagnostics, ModuleFile? module, Binder? binder)
+    {
+        if (diagnostics.HasErrors || module is null || binder is null)
+        {
+            return [];
+        }
+
+        var compiled = Lowering.Lower(module, binder);
+        var plan = DeclaredWork.AchievementPlan(compiled) ?? [];
+        var results = DeclaredResult.Of(compiled, plan);
+        return plan.Where(item => results.ContainsKey(item.WorkItemName)).Select(item => new CheckedWorkItem(item.WorkItemName, results[item.WorkItemName].Name)).ToArray();
+    }
+
+    internal sealed record CheckedWorkItem(string WorkItem, string Type);
 
     private static int RunBuild(string[] args, TextWriter stdout, TextWriter stderr)
     {
@@ -791,7 +812,7 @@ public static class Cli
             state = await store.FindExecutionAsync(executionId, cancellationToken).ConfigureAwait(false) ?? state;
             if (state is not null && state.Tenant == deployment.Tenant)
             {
-                RunProgress.Write(state, await store.ExecutionEventsAsync(executionId, cancellationToken: cancellationToken).ConfigureAwait(false), stderr);
+                RunProgress.Write(state, await store.ExecutionEventsAsync(executionId, cancellationToken: cancellationToken).ConfigureAwait(false), deployment.Results, stderr);
             }
 
             stderr.WriteLine($"aos: run failed — {result.Failure}");
@@ -815,7 +836,7 @@ public static class Cli
 
             stdout.WriteLine($"work {item.WorkItemName} by {item.Assignee}");
             stdout.WriteLine($"offering {artifact.OfferingId}");
-            stdout.WriteLine(artifact.Content);
+            stdout.WriteLine(ReadableText(artifact, deployment.Results));
         }
         var events = await store.ExecutionEventsAsync(executionId, cancellationToken: cancellationToken).ConfigureAwait(false);
         CallTimes.Write(events, stderr);
@@ -827,6 +848,10 @@ public static class Cli
         OutcomeLines.Write(state, stdout);
         return 0;
     }
+
+    /// <summary>A published result for a person: one that is JSON is laid out as text.</summary>
+    internal static string ReadableText(PublishedArtifact artifact, IReadOnlyDictionary<string, DeclaredResult> results) =>
+        artifact.Format == ArtifactFormats.Json && results.TryGetValue(artifact.WorkItemName, out var type) ? type.ReadableText(artifact.Content) : artifact.Content;
 
     private static async Task<IExecutionStore?> OpenStoreAsync(TextWriter stderr, CancellationToken cancellationToken)
     {

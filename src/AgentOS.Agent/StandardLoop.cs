@@ -12,6 +12,7 @@ namespace AgentOS.Agent;
 /// Offerings to try, in order, after a transport failure on <see cref="PinnedOfferingId"/> (ADR-0048).
 /// </param>
 /// <param name="WithApplicationInput">True when <paramref name="InputText"/> holds the application's input beside the versions in <paramref name="Inputs"/>.</param>
+/// <param name="Result">How the final answer is checked against its declared type (ADR-0065). Null for a result that is plain text, which is published as it is.</param>
 public sealed record WorkStep(
     string ApplicationName,
     string WorkItemName,
@@ -30,7 +31,8 @@ public sealed record WorkStep(
     IReadOnlyDictionary<string, long>? OutputLimits = null,
     bool MayAsk = false,
     IReadOnlyList<RunnableCommand>? Commands = null,
-    bool WithApplicationInput = false);
+    bool WithApplicationInput = false,
+    DeclaredAnswer? Result = null);
 
 /// <summary>
 /// The command that opens the execution. Every run re-sends it with the same key, which the
@@ -189,6 +191,7 @@ public sealed partial class StandardLoop
             return new LocalRunResult(false, start, null, null, $"The execution is {state.Phase}.", state);
         }
 
+        step = await WithDeclaredTypeAsync(step, executionId, began: journalStep is not null, cancellationToken).ConfigureAwait(false);
         if (journalStep is null)
         {
             var opened = await SubmitAsync(tenant, issuer, executionId, correlationId,
@@ -196,7 +199,7 @@ public sealed partial class StandardLoop
                 key: "begin:step:" + executionId.Value + ":" + step.WorkItemName,
                 type: CommandTypes.BeginStep,
                 revision: state.Revision,
-                payload: new BeginStepPayload(step.WorkItemName, 1, step.Inputs, step.Assignee, step.WithApplicationInput),
+                payload: new BeginStepPayload(step.WorkItemName, 1, step.Inputs, step.Assignee, step.WithApplicationInput, ChecksResult: step.Result is not null),
                 cancellationToken).ConfigureAwait(false);
             if (!opened.Accepted || opened.State is null)
             {
@@ -217,27 +220,16 @@ public sealed partial class StandardLoop
         {
             var agent = new Principal(new PrincipalId(step.Assignee), CommandOrigin.Agent);
             // A step whose journal holds tool requests stays on the turn path, even when none of its tools is offered any more: a rule may
-            // have changed since, and those requests still need an answer.
-            var takesTurns = TakesTurns(step) || state.ModelCalls.Any(call => call.WorkItemName == step.WorkItemName && call.ToolRequests is { Count: > 0 });
+            // have changed since, and those requests still need an answer. So does a step with an answered call: what follows it is a check, a
+            // judgement or a new try, and a new try that a stopped run left open is sent with the conversation it belongs to.
+            var takesTurns = TakesTurns(step) || state.ModelCalls.Any(call => call.WorkItemName == step.WorkItemName && (call.Content is not null || call.ToolRequests is { Count: > 0 }));
             var (called, response, failed) = takesTurns
                 ? await CallTurnsAsync(start, tenant, agent, issuer, executionId, correlationId, step, state, cancellationToken).ConfigureAwait(false)
                 : await CallModelAsync(start, tenant, agent, executionId, correlationId, step, state, cancellationToken).ConfigureAwait(false);
-            // A gated plain draft is judged here; one that does not pass is revised on the turn path, which reads the journal (ADR-0044).
-            if (failed is null && called is not null && response is not null && step.Gate is not null && !takesTurns)
+            // A plain answer is checked, judged and asked again on the turn path, which reads it from the journal (ADR-0044, ADR-0065).
+            if (failed is null && called is not null && response is not null && (step.Gate is not null || step.Result is not null) && !takesTurns)
             {
-                var judged = await EvaluateGateAsync(start, tenant, executionId, correlationId, step, called, called.ModelCallOf(step.WorkItemName)!, cancellationToken).ConfigureAwait(false);
-                if (judged.Failed is not null)
-                {
-                    failed = judged.Failed;
-                }
-                else if (!judged.Verdict!.Passed)
-                {
-                    (called, response, failed) = await CallTurnsAsync(start, tenant, agent, issuer, executionId, correlationId, step, judged.State!, cancellationToken).ConfigureAwait(false);
-                }
-                else
-                {
-                    called = judged.State;
-                }
+                (called, response, failed) = await CallTurnsAsync(start, tenant, agent, issuer, executionId, correlationId, step, called!, cancellationToken).ConfigureAwait(false);
             }
 
             if (failed is not null || called is null || response is null)
@@ -246,14 +238,16 @@ public sealed partial class StandardLoop
             }
 
             state = called;
-            inference = response;
+            // The answer passed its check (CheckResultAsync), so checking it again gives what to publish: one fixed way of writing it, with the declared fields only.
+            inference = step.Result is null ? response : response with { Content = step.Result.Type.Check(response.Content).Published! };
             BeforePublish?.Invoke();
             publish = await SubmitAsync(tenant, agent, executionId, correlationId,
                 commandId: CommandIdFor("publish", executionId, step.WorkItemName),
                 key: "publish:" + executionId.Value + ":" + step.WorkItemName,
                 type: CommandTypes.PublishArtifact,
                 revision: state.Revision,
-                payload: new PublishArtifactPayload(step.WorkItemName, step.ArtifactType, inference.OfferingId, inference.Content),
+                payload: new PublishArtifactPayload(
+                    step.WorkItemName, step.ArtifactType, inference.OfferingId, inference.Content, Format: step.Result?.Type.IsJson == true ? ArtifactFormats.Json : null),
                 cancellationToken).ConfigureAwait(false);
             if (!publish.Accepted || publish.State is null)
             {
