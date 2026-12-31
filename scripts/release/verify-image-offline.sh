@@ -37,12 +37,21 @@ docker run -d --name "$PG_NAME" --network "$NET_NAME" \
   -e "POSTGRES_DB=agentos" \
   postgres:18-alpine >/dev/null
 
-for _ in $(seq 1 30); do
-  if docker exec "$PG_NAME" pg_isready -U postgres -d agentos >/dev/null 2>&1; then
+# Ask over TCP: on first start the image runs a temporary server that answers on the socket only,
+# so a socket check can pass before the network does and the migration then cannot connect.
+PG_READY=false
+for _ in $(seq 1 60); do
+  if docker exec "$PG_NAME" pg_isready -h 127.0.0.1 -U postgres -d agentos >/dev/null 2>&1; then
+    PG_READY=true
     break
   fi
   sleep 1
 done
+if [[ "$PG_READY" != "true" ]]; then
+  echo "verify-image-offline: PostgreSQL did not accept connections in time" >&2
+  docker logs "$PG_NAME" >&2 || true
+  exit 1
+fi
 
 CONN="Host=$PG_NAME;Port=5432;Username=postgres;Password=$PG_PASS;Database=agentos"
 
