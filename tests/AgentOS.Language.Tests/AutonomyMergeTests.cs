@@ -42,6 +42,25 @@ public class AutonomyMergeTests
     }
 
     [Fact]
+    public void TheSmallestAssignmentCapSurvivesCompositionAndAProfileCannotWidenIt()
+    {
+        var loose = Allow("spend <= 5 USD per assignment");
+        var tight = Allow("spend <= 1.25 USD per assignment");
+        Assert.Equal(tight, Assert.Single(AutonomyMerge.MergeMostRestrictive([[loose], [tight]])));
+        Assert.Equal(tight, Assert.Single(AutonomyMerge.MergeMostRestrictive([[tight], [loose]])));
+        Assert.Equal(loose, Assert.Single(AutonomyMerge.FindWideningRules([tight], [loose])).WideningRule);
+    }
+
+    [Fact]
+    public void AnUnreadableAssignmentCapIsNotDroppedInComposition()
+    {
+        var valid = Allow("spend <= 5 USD per assignment");
+        var invalid = Allow("spend <= 3 EUR per assignment");
+        Assert.Equal(invalid, Assert.Single(AutonomyMerge.MergeMostRestrictive([[valid], [invalid]])));
+        Assert.Equal(invalid, Assert.Single(AutonomyMerge.MergeMostRestrictive([[invalid], [valid]])));
+    }
+
+    [Fact]
     public void TheSoonestExplicitDeadlineForTheSameRoleSurvivesComposition()
     {
         var plain = Allow("ask by role editor");

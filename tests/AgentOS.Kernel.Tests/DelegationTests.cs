@@ -50,7 +50,12 @@ public class DelegationTests
         Assert.Equal(AdmissionStage.Autonomy, refused.DecidingStage);
         Assert.Equal("delegate-denied", refused.Rule);
         Assert.Empty((await store.FindExecutionAsync(Execution, CancellationToken.None))!.Delegations ?? []);
-        Assert.DoesNotContain((await store.ExecutionEventsAsync(Execution)).Select(recorded => recorded.Type), type => type == EventTypes.DelegationProposed);
+        var events = await store.ExecutionEventsAsync(Execution);
+        Assert.DoesNotContain(events, recorded => recorded.Type == EventTypes.DelegationProposed);
+        var rejection = Assert.Single(events, recorded => recorded.Type == EventTypes.CommandRejected);
+        using var payload = System.Text.Json.JsonDocument.Parse(rejection.PayloadJson);
+        Assert.Equal("Autonomy", payload.RootElement.GetProperty("stage").GetString());
+        Assert.Equal("delegate-denied", payload.RootElement.GetProperty("rule").GetString());
     }
 
     [Fact]

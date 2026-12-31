@@ -1,3 +1,5 @@
+using System.Globalization;
+
 namespace AgentOS.Language.Ast;
 
 /// <summary>
@@ -77,6 +79,21 @@ public static class AutonomyMerge
             : null;
     }
 
+    /// <summary>Reads an unconditional 'spend &lt;= N USD per assignment' action. Null is unreadable, not unlimited.</summary>
+    public static decimal? AssignmentSpendLimit(string action, bool conditional)
+    {
+        var words = action.Split(' ', StringSplitOptions.RemoveEmptyEntries);
+        return !conditional && words is ["spend", "<=", var amount, "USD", "per", "assignment"]
+            && decimal.TryParse(amount, NumberStyles.AllowDecimalPoint, CultureInfo.InvariantCulture, out var limit) && limit >= 0
+            ? limit
+            : null;
+    }
+
+    private static bool NarrowerAssignmentSpend(string key, AutonomyRule rule, AutonomyRule other) =>
+        key == "spend"
+        && AssignmentSpendLimit(other.Action, other.Where is not null) is { } current
+        && (AssignmentSpendLimit(rule.Action, rule.Where is not null) is not { } parsed || parsed < current);
+
     private static bool EarlierQuestionDeadline(AutonomyRule rule, AutonomyRule other, bool preferExplicit = false) =>
         Semantics.Checker.TryReadAskRule(rule.Action.Split(' ', StringSplitOptions.RemoveEmptyEntries), out var role, out var deadline)
         && deadline is { } earlier
@@ -103,6 +120,7 @@ public static class AutonomyMerge
                     || Restrictiveness(rule.Verdict) > Restrictiveness(existing.Verdict)
                     || (Restrictiveness(rule.Verdict) == Restrictiveness(existing.Verdict)
                         && ((DepthBound(rule) is { } narrower && DepthBound(existing) is { } current && narrower < current)
+                            || NarrowerAssignmentSpend(key, rule, existing)
                             || EarlierQuestionDeadline(rule, existing, preferExplicit: true))))
                     byKey[key] = rule;
             }
@@ -121,6 +139,7 @@ public static class AutonomyMerge
                 && (Restrictiveness(rule.Verdict) < Restrictiveness(baseRule.Verdict)
                     || (Restrictiveness(rule.Verdict) == Restrictiveness(baseRule.Verdict)
                         && ((DepthBound(rule) is { } wider && DepthBound(baseRule) is { } allowed && wider > allowed)
+                            || NarrowerAssignmentSpend(key, baseRule, rule)
                             || EarlierQuestionDeadline(baseRule, rule)))))
                 yield return (key, baseRule, rule);
         }

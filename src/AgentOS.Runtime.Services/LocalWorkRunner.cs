@@ -597,7 +597,8 @@ public sealed class LocalWorkRunner
             item.MayAsk,
             _sandbox is null ? null : item.Commands,
             workInput.WithApplicationInput,
-            item.Result);
+            item.Result,
+            item.AgentReserveUsd);
         var ran = await RunWithSplitsAsync(tenant, issuer, executionId, correlationId, workStep, workInput.Text, opening, cancellationToken).ConfigureAwait(false);
         return await ReactAsync(tenant, issuer, executionId, correlationId, ran, dispatcher, cancellationToken).ConfigureAwait(false);
     }
@@ -725,7 +726,8 @@ public sealed class LocalWorkRunner
             MayAsk: parent.MayAsk,
             OutputLimits: parent.OutputLimits,
             Commands: parent.Commands,
-            WithApplicationInput: split.After.Count == 0 && parent.WithApplicationInput), text);
+            WithApplicationInput: split.After.Count == 0 && parent.WithApplicationInput,
+            AgentReserveUsd: parent.AgentReserveUsd), text);
     }
 
     /// <summary>The versions a step pinned when it began, by work item name (ADR-0041 decision 4).</summary>
@@ -832,6 +834,7 @@ public sealed class LocalWorkRunner
 /// <param name="TextInputs">The application inputs that stand for the execution's input text.</param>
 /// <param name="Result">How the item's answer is checked against its declared type (ADR-0065), or null for plain text.</param>
 /// <param name="InputTypes">The declared types of the results its arguments can read a field of, by work item name.</param>
+/// <param name="AgentReserveUsd">Overrides the default reservation for the assignee's calls only. Judges still use the application's estimate.</param>
 public sealed record PlannedWork(
     string ApplicationName,
     string WorkItemName,
@@ -853,7 +856,8 @@ public sealed record PlannedWork(
     IReadOnlyList<string>? Parameters = null,
     IReadOnlyList<string>? TextInputs = null,
     DeclaredAnswer? Result = null,
-    IReadOnlyDictionary<string, IDeclaredResult>? InputTypes = null);
+    IReadOnlyDictionary<string, IDeclaredResult>? InputTypes = null,
+    decimal? AgentReserveUsd = null);
 
 /// <summary>Choose each work item's offering from <paramref name="Catalog"/> instead of pinning one.</summary>
 public sealed record ModelSelection(AgentOS.Resources.OfferingCatalog Catalog, ModelNeeds Needs);

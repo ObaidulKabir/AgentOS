@@ -294,11 +294,14 @@ public class LocalWorkRunnerTests
         Assert.Null(compiled.Error);
         var deployment = compiled.Deployment!;
         Assert.Equal(["gather", "compose"], deployment.Plan.Select(item => item.WorkItemName).ToArray());
+        Assert.DoesNotContain(deployment.Warnings, warning => warning.Contains("not enforced yet", StringComparison.Ordinal));
         Assert.DoesNotContain(deployment.Warnings, warning => warning.Contains("money <= 10 USD", StringComparison.Ordinal));
         Assert.DoesNotContain(deployment.Warnings, warning => warning.Contains("wallTime", StringComparison.Ordinal));
         Assert.Equal(TimeSpan.FromMinutes(30), deployment.WallTime);
         // Two work items and the gate's one model evaluation share the 10 USD limit.
         Assert.Equal(3.33m, deployment.PlanWith("pinned-1")[0].ReserveUsd);
+        Assert.Equal(2m, deployment.PlanWith("pinned-1")[0].AgentReserveUsd);
+        Assert.Equal(3m, deployment.PlanWith("pinned-1")[1].AgentReserveUsd);
 
         var gateway = new RecordingGateway();
         var store = new InMemoryExecutionStore();
@@ -314,6 +317,7 @@ public class LocalWorkRunnerTests
 
         Assert.True(result.Completed, result.Failure);
         Assert.Equal(ExecutionPhase.Completed, result.State!.Phase);
+        Assert.Equal(new decimal?[] { 2m, 3m, 3.33m }, result.State.ModelCalls.Select(call => call.ReservedUsd));
         Assert.Equal(["gather", "compose"], gateway.Requests.Select(request => request.WorkItemName).ToArray());
         Assert.Equal("EU payments", gateway.Requests[0].InputText);
         Assert.Contains("You research a market topic", gateway.Requests[0].Instruction);
@@ -674,7 +678,6 @@ public class LocalWorkRunnerTests
             [
                 "autonomy rule 'allow tools with effects read . *' of agent 'Summarizer' is not enforced yet: the kernel does not check effect classes yet, so a rule with an effect filter is not installed",
                 "autonomy rule 'deny message' of agent 'Summarizer' is not enforced yet: no admitted command is checked as 'coordination.message'",
-                "autonomy rule 'allow spend <= 2 USD per assignment' of agent 'Summarizer' is a spend limit for one agent, which is not enforced yet: only the application's money budget is",
                 "autonomy rule 'deny teleport' of agent 'Summarizer' names no known action and is ignored",
             ],
             deployment.Warnings);
@@ -683,6 +686,44 @@ public class LocalWorkRunnerTests
         Assert.Equal(AutonomyDecision.Allow, deployment.Catalog.AutonomyFor(agent, AdmissionActions.PublishArtifact));
         // A split with a depth is enforced now, with its depth as the limit (ADR-0043).
         Assert.Equal(1, deployment.Catalog.SplitDepthFor(agent));
+        Assert.Equal(2m, deployment.Catalog.AssignmentSpendHardLimit(agent));
+    }
+
+    [Theory]
+    [InlineData("allow spend <= 2 EUR per assignment")]
+    [InlineData("allow spend <= 2 USD")]
+    [InlineData("allow spend <= 2 USD per assignment where input == \"one\"")]
+    public async Task AnUnreadableSpendRuleStopsTheCallBeforeTheGateway(string rule)
+    {
+        var deployment = Summarizer("allow call", "allow publish", rule);
+        Assert.Contains(deployment.Warnings, warning => warning.Contains("unreadable assignment spend limit", StringComparison.Ordinal));
+        var gateway = new RecordingGateway();
+        var runner = new LocalWorkRunner(new AdmissionPipeline(new InMemoryExecutionStore(), deployment.Catalog), gateway);
+
+        var result = await runner.RunPlanAsync(
+            deployment.Tenant, deployment.Host, new ExecutionId("unreadable-spend"), new CorrelationId("corr"),
+            deployment.PlanWith("pinned-1", reserveUsd: 0.1m), "one");
+
+        Assert.Equal(AdmissionStage.Budget, result.Rejection?.DecidingStage);
+        Assert.Equal("assignment-spend-unevaluable", result.Rejection?.Rule);
+        Assert.Empty(gateway.Requests);
+    }
+
+    [Fact]
+    public async Task AnExplicitReservationAboveTheAssignmentLimitIsNotReduced()
+    {
+        var deployment = Summarizer("allow call", "allow publish", "allow spend <= 0.50 USD per assignment");
+        var gateway = new RecordingGateway();
+        var runner = new LocalWorkRunner(new AdmissionPipeline(new InMemoryExecutionStore(), deployment.Catalog), gateway);
+        Assert.Equal(0.50m, Assert.Single(deployment.PlanWith("pinned-1")).AgentReserveUsd);
+
+        var result = await runner.RunPlanAsync(
+            deployment.Tenant, deployment.Host, new ExecutionId("explicit-spend"), new CorrelationId("corr"),
+            deployment.PlanWith("pinned-1", reserveUsd: 0.51m), "one");
+
+        Assert.Equal(AdmissionStage.Budget, result.Rejection?.DecidingStage);
+        Assert.Equal("assignment-spend-exhausted", result.Rejection?.Rule);
+        Assert.Empty(gateway.Requests);
     }
 
     [Fact]

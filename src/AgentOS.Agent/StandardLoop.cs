@@ -13,6 +13,7 @@ namespace AgentOS.Agent;
 /// </param>
 /// <param name="WithApplicationInput">True when <paramref name="InputText"/> holds the application's input beside the versions in <paramref name="Inputs"/>.</param>
 /// <param name="Result">How the final answer is checked against its declared type (ADR-0065). Null for a result that is plain text, which is published as it is.</param>
+/// <param name="AgentReserveUsd">Overrides <paramref name="ReserveUsd"/> for the assignee's calls, not for gate judges.</param>
 public sealed record WorkStep(
     string ApplicationName,
     string WorkItemName,
@@ -32,7 +33,8 @@ public sealed record WorkStep(
     bool MayAsk = false,
     IReadOnlyList<RunnableCommand>? Commands = null,
     bool WithApplicationInput = false,
-    DeclaredAnswer? Result = null);
+    DeclaredAnswer? Result = null,
+    decimal? AgentReserveUsd = null);
 
 /// <summary>
 /// The command that opens the execution. Every run re-sends it with the same key, which the
@@ -420,7 +422,7 @@ public sealed partial class StandardLoop
             type: CommandTypes.BeginModelCall,
             revision: state.Revision,
             payload: new BeginModelCallPayload(
-                step.WorkItemName, offeringId, callKey, step.ReserveUsd, turn,
+                step.WorkItemName, offeringId, callKey, step.AgentReserveUsd ?? step.ReserveUsd, turn,
                 Inputs: step.Inputs, Reads: ReadsOf(step, state),
                 FallbackFrom: fallbackFrom, FallbackReason: fallbackReason,
                 ReserveTokens: ReserveTokensFor(step, state, offeringId)),

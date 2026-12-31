@@ -392,14 +392,16 @@ public sealed record ApplyTransitionCommit(
 /// Records a rejection. The event is appended to the execution only when
 /// <see cref="AppendToExecutionIfPresent"/> is set and the execution already belongs to this
 /// tenant. Unauthorized and malformed commands stay in the tenant log so they cannot advance
-/// an execution's revision.
+/// an execution's revision. When <see cref="ExpectedRevision"/> is supplied, a stale decision
+/// writes nothing and must be retried.
 /// </summary>
 public sealed record RecordRejectionCommit(
     TenantId Tenant,
     ExecutionId ExecutionId,
     IdempotencyRecord Idempotency,
     PendingEvent Event,
-    bool AppendToExecutionIfPresent) : CommitRequest(Tenant, ExecutionId, Idempotency, Event);
+    bool AppendToExecutionIfPresent,
+    long? ExpectedRevision = null) : CommitRequest(Tenant, ExecutionId, Idempotency, Event);
 
 public sealed record BudgetThresholdCommit(
     TenantId Tenant,

@@ -52,12 +52,14 @@ public sealed class ArtifactIntegrityException(PublishedArtifact artifact, strin
 /// Recovery reuses a recorded response and does not send the call again (ADR-0014).
 /// <see cref="FailedAttempts"/> counts attempts that failed, durably, so a call that keeps failing
 /// ends its execution instead of being retried on every resume; <see cref="LastFailure"/> says why.
+/// <see cref="RequestedBy"/> is the original caller, even if a different principal records the reply
+/// or the assignment changes hands. A legacy call may have no known caller.
 /// </summary>
 public sealed record ModelCallJournal(
     string WorkItemName, string OfferingId, string IdempotencyKey, string? Content, int FailedAttempts = 0, string? LastFailure = null,
     decimal? ReservedUsd = null, decimal? ActualUsd = null, int Turn = 1, IReadOnlyList<ModelToolRequest>? ToolRequests = null,
     IReadOnlyList<ArtifactReference>? Inputs = null, IReadOnlyList<InteractionReference>? Reads = null,
-    long? ReservedTokens = null, long? ActualTokens = null);
+    long? ReservedTokens = null, long? ActualTokens = null, PrincipalId? RequestedBy = null);
 
 /// <summary>
 /// A capability (tool) call for one work item. <see cref="Status"/> and <see cref="Body"/> are null until the
@@ -445,6 +447,43 @@ public sealed record ExecutionState(
 
             return call.ReservedUsd ?? 0m;
         }) + (ExternalDelegations ?? []).Sum(delegation => delegation.ReservedUsd);
+    }
+
+    /// <summary>
+    /// Model spend already charged to one agent on one work item, as of admitting <paramref name="nextTurn"/>.
+    /// A failed turn being replaced releases its reservation on commit. Unknown legacy cost or attribution
+    /// is not treated as free.
+    /// </summary>
+    public decimal? AssignmentMoneyCommitted(string workItemName, PrincipalId agent, int nextTurn)
+    {
+        decimal total = 0;
+        foreach (var call in ModelCalls)
+        {
+            if (call.WorkItemName != workItemName || (call.RequestedBy is { } caller && caller != agent))
+            {
+                continue;
+            }
+
+            if (call.ActualUsd is null && call.Content is null && call.FailedAttempts > 0 && call.Turn < nextTurn)
+            {
+                continue;
+            }
+
+            var cost = call.ActualUsd ?? call.ReservedUsd;
+            if (cost is null or < 0 || (call.RequestedBy is null && cost != 0))
+            {
+                return null;
+            }
+
+            if (cost.Value > decimal.MaxValue - total)
+            {
+                return null;
+            }
+
+            total += cost.Value;
+        }
+
+        return total;
     }
 
     /// <summary>

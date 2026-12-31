@@ -778,6 +778,115 @@ public class PostgresExecutionStoreTests : IAsyncLifetime
         var call = Assert.Single((await reopened.FindExecutionAsync(execution))!.ModelCalls);
         Assert.Equal(0.50m, call.ReservedUsd);
         Assert.Equal(0.000123m, call.ActualUsd);
+        Assert.Equal(Operator.Id, call.RequestedBy);
+    }
+
+    [Theory]
+    [InlineData(true, "assignment-spend-exhausted")]
+    [InlineData(false, "assignment-spend-unevaluable")]
+    public async Task LegacyCallSpendStillAppliesAfterMigration(bool hasIntent, string expectedRule)
+    {
+        var execution = new ExecutionId("legacy-spend");
+        var agent = new Principal(new PrincipalId("Writer"), CommandOrigin.Agent);
+        var grants = new Grant[] { new(Acme, Operator.Id, AdmissionActions.StartExecution), new(Acme, Operator.Id, AdmissionActions.ModelCall), new(Acme, agent.Id, AdmissionActions.ModelCall) };
+        var autonomy = new AutonomyConstraint[] { new(agent.Id, AdmissionActions.ModelCall, AutonomyVerdict.Allow) };
+
+        using (var store = new PostgresExecutionStore(ConnectionString))
+        {
+            var old = new AdmissionPipeline(store, new AdmissionCatalog([Operator.Id, agent.Id], grants, autonomy));
+            var started = await old.SubmitAsync(Start(execution));
+            var begun = await old.SubmitAsync(ExternalCommand(execution, "begin", started.State!.Revision, CommandTypes.BeginModelCall, agent,
+                new BeginModelCallPayload("summarize", "pinned-1", "model:legacy", 1.65m)));
+            Assert.True(begun.Accepted, begun.Message);
+            var completed = await old.SubmitAsync(ExternalCommand(execution, "complete", begun.State!.Revision, CommandTypes.CompleteModelCall, Operator,
+                new CompleteModelCallPayload("summarize", "pinned-1", "summary", 1.25m)));
+            Assert.True(completed.Accepted, completed.Message);
+        }
+
+        await using (var dataSource = Npgsql.NpgsqlDataSource.Create(ConnectionString))
+        {
+            await using var drop = dataSource.CreateCommand("alter table kernel.model_call drop column requested_by");
+            await drop.ExecuteNonQueryAsync();
+            if (!hasIntent)
+            {
+                await using var remove = dataSource.CreateCommand("delete from kernel.execution_event where type = 'ModelCall.IntentRecorded'");
+                await remove.ExecuteNonQueryAsync();
+            }
+        }
+
+        Assert.Equal(["0037_model_call_requester.sql"], await PostgresExecutionStore.ApplyMigrationsAsync(ConnectionString));
+        Assert.Empty(await PostgresExecutionStore.ApplyMigrationsAsync(ConnectionString));
+
+        using var reopened = await PostgresExecutionStore.OpenAsync(ConnectionString);
+        var restored = (await reopened.FindExecutionAsync(execution))!;
+        var oldCall = Assert.Single(restored.ModelCalls);
+        Assert.Equal(hasIntent ? agent.Id : (PrincipalId?)null, oldCall.RequestedBy);
+        Assert.Equal(1.25m, oldCall.ActualUsd);
+        var catalog = new AdmissionCatalog([Operator.Id, agent.Id], grants, autonomy, money: [new(20m)], assignmentSpend: [new(agent.Id, 2m)]);
+        var current = new AdmissionPipeline(reopened, catalog);
+
+        var rejected = await current.SubmitAsync(ExternalCommand(execution, "next", restored.Revision, CommandTypes.BeginModelCall, agent,
+            new BeginModelCallPayload("summarize", "pinned-1", "model:next", 0.76m, Turn: 2)));
+        Assert.Equal(AdmissionStage.Budget, rejected.DecidingStage);
+        Assert.Equal(expectedRule, rejected.Rule);
+        Assert.Single(rejected.State!.ModelCalls);
+    }
+
+    [Fact]
+    public async Task TwoHostsCannotReserveTheSameAssignmentTurnTwice()
+    {
+        var execution = new ExecutionId("concurrent-spend");
+        var catalog = new AdmissionCatalog([Operator.Id],
+            [new(Acme, Operator.Id, AdmissionActions.StartExecution), new(Acme, Operator.Id, AdmissionActions.ModelCall)],
+            money: [new(20m)], assignmentSpend: [new(Operator.Id, 2m)]);
+        using var store = new PostgresExecutionStore(ConnectionString);
+        using var secondStore = new PostgresExecutionStore(ConnectionString);
+        var firstHost = new AdmissionPipeline(store, catalog);
+        var secondHost = new AdmissionPipeline(secondStore, catalog);
+        var started = await firstHost.SubmitAsync(Start(execution));
+        var first = ModelCall(execution, "first", CommandTypes.BeginModelCall, started.State!.Revision,
+            new BeginModelCallPayload("summarize", "pinned-1", "model:first", 2m));
+        var second = ModelCall(execution, "second", CommandTypes.BeginModelCall, started.State.Revision,
+            new BeginModelCallPayload("summarize", "pinned-1", "model:second", 2m));
+        var results = await Task.WhenAll(firstHost.SubmitAsync(first), secondHost.SubmitAsync(second));
+        Assert.Single(results, result => result.Accepted);
+        Assert.Single(results, result => result.IsRetryableConflict);
+        var winner = results[0].Accepted ? first : second;
+        Assert.True((await secondHost.SubmitAsync(winner)).Duplicate);
+
+        var state = (await secondStore.FindExecutionAsync(execution))!;
+        var reserved = Assert.Single(state.ModelCalls);
+        Assert.Equal(2m, reserved.ReservedUsd);
+        Assert.Equal(Operator.Id, reserved.RequestedBy);
+        Assert.Single(await secondStore.ExecutionEventsAsync(execution), e => e.Type == EventTypes.ModelCallIntentRecorded);
+    }
+
+    [Fact]
+    public async Task AStaleAssignmentSpendRefusalDoesNotConsumeTheRetryKey()
+    {
+        var execution = new ExecutionId("concurrent-spend-refusal");
+        var catalog = new AdmissionCatalog([Operator.Id],
+            [new(Acme, Operator.Id, AdmissionActions.StartExecution), new(Acme, Operator.Id, AdmissionActions.ModelCall)],
+            assignmentSpend: [new(Operator.Id, 1m)]);
+        using var store = new PostgresExecutionStore(ConnectionString);
+        using var secondStore = new PostgresExecutionStore(ConnectionString);
+        var firstHost = new AdmissionPipeline(store, catalog);
+        var secondHost = new AdmissionPipeline(secondStore, catalog);
+        var started = await firstHost.SubmitAsync(Start(execution));
+        var first = ModelCall(execution, "first", CommandTypes.BeginModelCall, started.State!.Revision,
+            new BeginModelCallPayload("summarize", "pinned-1", "model:first", 2m));
+        var second = ModelCall(execution, "second", CommandTypes.BeginModelCall, started.State.Revision,
+            new BeginModelCallPayload("summarize", "pinned-1", "model:second", 2m));
+        var results = await Task.WhenAll(firstHost.SubmitAsync(first), secondHost.SubmitAsync(second));
+        Assert.Single(results, result => result.Rule == "assignment-spend-exhausted");
+        var stale = Assert.Single(results, result => result.IsRetryableConflict);
+        var retry = results[0] == stale ? first : second;
+        Assert.Null(await store.FindIdempotencyAsync(Acme, retry.IdempotencyKey));
+        Assert.Single(await store.ExecutionEventsAsync(execution), e => e.Type == EventTypes.CommandRejected);
+
+        var refused = await secondHost.SubmitAsync(retry with { ExpectedRevision = stale.State!.Revision });
+        Assert.Equal("assignment-spend-exhausted", refused.Rule);
+        Assert.Empty(refused.State!.ModelCalls);
     }
 
     [Fact]

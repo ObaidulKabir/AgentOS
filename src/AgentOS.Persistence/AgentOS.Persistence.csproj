@@ -111,6 +111,9 @@
     <EmbeddedResource Include="..\..\db\migrations\0036_artifact_format.sql">
       <LogicalName>AgentOS.Persistence.0036_artifact_format.sql</LogicalName>
     </EmbeddedResource>
+    <EmbeddedResource Include="..\..\db\migrations\0037_model_call_requester.sql">
+      <LogicalName>AgentOS.Persistence.0037_model_call_requester.sql</LogicalName>
+    </EmbeddedResource>
   </ItemGroup>
 
 </Project>

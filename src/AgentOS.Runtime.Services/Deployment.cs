@@ -11,6 +11,8 @@ using AgentOS.Language.Diagnostics;
 using AgentOS.Language.Semantics;
 using AgentOS.Language.Syntax;
 using AgentOS.Resources;
+using AutonomyMerge = AgentOS.Language.Ast.AutonomyMerge;
+using LanguageVerdict = AgentOS.Language.Ast.AutonomyVerdict;
 
 namespace AgentOS.Runtime.Services;
 
@@ -156,6 +158,7 @@ public sealed record Deployment(
         var capabilities = compiled.Nodes.OfType<CapabilityCsm>().Select(capability => capability.Name).ToHashSet(StringComparer.Ordinal);
         var approvalRules = new List<(string Rule, string Role)>();
         var autonomy = new List<AutonomyConstraint>();
+        var assignmentSpend = new List<AssignmentSpendRule>();
         foreach (var name in plan.Select(item => item.Assignee).Distinct())
         {
             var agent = new PrincipalId(name);
@@ -176,6 +179,18 @@ public sealed record Deployment(
             capabilities.UnionWith(definition?.Uses ?? []);
             foreach (var rule in definition?.EffectiveAutonomy ?? [])
             {
+                if (Enum.TryParse<LanguageVerdict>(rule.Verdict, out var ruleVerdict) && AutonomyMerge.ActionKey(ruleVerdict, rule.Action) == "spend")
+                {
+                    var limit = ruleVerdict == LanguageVerdict.Allow ? AutonomyMerge.AssignmentSpendLimit(rule.Action, rule.WhereSource is not null) : null;
+                    assignmentSpend.Add(new AssignmentSpendRule(agent, limit));
+                    if (limit is null)
+                    {
+                        warnings.Add($"agent '{name}' has an unreadable assignment spend limit '{rule.Action}'; its model calls are refused at the budget stage. Use 'allow spend <= N USD per assignment' without a condition.");
+                    }
+
+                    continue;
+                }
+
                 if (TryGovernedRule(rule.Verdict, rule.Action, rule.WhereSource, quoted => $"autonomy rule {quoted} of agent '{name}'", isPolicy: false, warnings, refused,
                     out var verdict, out var key, out var bound, out var role, out var askTimeout, out var approvalTimeout))
                 {
@@ -328,7 +343,7 @@ public sealed record Deployment(
             tenant,
             host,
             plan,
-            new AdmissionCatalog(known.Distinct(), grants, autonomy, policies, modelCalls, money, warnAt, profiles, tokens: tokens, commands: declaredCommands),
+            new AdmissionCatalog(known.Distinct(), grants, autonomy, policies, modelCalls, money, warnAt, profiles, tokens: tokens, commands: declaredCommands, assignmentSpend: assignmentSpend),
             warnings)
         {
             Reactions = reactions,
@@ -404,7 +419,7 @@ public sealed record Deployment(
     }
 
     /// <summary>The plan with one pinned offering for every model call (M1/M2: no model selection yet).</summary>
-    /// <param name="reserveUsd">The most each model call may cost, reserved before it is sent. When omitted and the application has a readable money limit, each call, counting the model evaluations of gates and of the outcome, reserves an equal share of that limit.</param>
+    /// <param name="reserveUsd">The requested reservation before a model call is sent. If omitted, use a share of the application's limit, also counting judges. An agent's default is at most its own readable assignment cap.</param>
     /// <param name="offerings">When present, each work item carries that catalog's fallback chains (ADR-0048).</param>
     public IReadOnlyList<PlannedWork> PlanWith(
         string pinnedOfferingId, decimal? reserveUsd = null, IReadOnlyDictionary<(string Agent, string Profile), string>? profileOfferings = null,
@@ -433,7 +448,10 @@ public sealed record Deployment(
             item.Parameters,
             item.TextInputs,
             types.TryGetValue(item.WorkItemName, out var type) ? new DeclaredAnswer(type, QualityGates.EnginePrincipal) : null,
-            types.Count > 0 ? types : null)).ToArray();
+            types.Count > 0 ? types : null,
+            AgentReserveUsd: reserveUsd is null && Catalog.AssignmentSpendHardLimit(new PrincipalId(item.Assignee)) is { } cap
+                ? Math.Min(cap, reserve ?? cap)
+                : null)).ToArray();
     }
 
     /// <summary>The outcome as a run checks it. Each judge call reserves what a work item's call does (see <see cref="PlanWith"/>).</summary>
@@ -558,7 +576,7 @@ public sealed record Deployment(
         switch (resolved.Enforcement)
         {
             case VerbEnforcement.Budget:
-                warnings.Add($"{rule} is a spend limit for one agent, which is not enforced yet: only the application's money budget is");
+                warnings.Add($"{rule} is not enforced yet: assignment spend limits belong in an agent's autonomy block");
                 return false;
             case VerbEnforcement.NotYet when verdict != AutonomyVerdict.Allow && resolved.Key == AdmissionActions.CapabilityInvoke:
                 refused.Add($"{rule} cannot be enforced, so it would not protect: {resolved.Limit}");

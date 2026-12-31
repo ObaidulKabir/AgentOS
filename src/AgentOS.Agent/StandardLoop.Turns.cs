@@ -233,7 +233,7 @@ public sealed partial class StandardLoop
             type: CommandTypes.BeginModelCall,
             revision: state.Revision,
             payload: new BeginModelCallPayload(
-                step.WorkItemName, offeringId ?? step.PinnedOfferingId, callKey, step.ReserveUsd, turn,
+                step.WorkItemName, offeringId ?? step.PinnedOfferingId, callKey, step.AgentReserveUsd ?? step.ReserveUsd, turn,
                 InputsFor(step, state), ReadsOf(step, state), fallbackFrom, fallbackReason,
                 ReserveTokens: ReserveTokensFor(step, state, offeringId ?? step.PinnedOfferingId)),
             cancellationToken).ConfigureAwait(false);
