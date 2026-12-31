@@ -48,6 +48,16 @@ public sealed record Deployment(
     /// <summary>The gate each gated work item runs, compiled from its <c>accept</c> (ADR-0044).</summary>
     public IReadOnlyDictionary<string, GateDefinition> Gates { get; init; } = new Dictionary<string, GateDefinition>();
 
+    /// <summary>
+    /// Effective model-call attempt limit for this deployment (ADR-0068): the application's declared
+    /// <c>attempts max N</c> (or <see cref="StandardLoop.DefaultMaxFailedAttempts"/> when undeclared),
+    /// lowered by any policy's <c>attempts max M</c>. A policy never raises the limit.
+    /// </summary>
+    public int MaxModelCallAttempts { get; init; } = StandardLoop.DefaultMaxFailedAttempts;
+
+    /// <summary>The effective declared attempt limit when the application or a policy declared one; null when undeclared.</summary>
+    public int? DeclaredMaxModelCallAttempts { get; init; }
+
     /// <summary>The declared type of each work item whose answer is checked before it is published (ADR-0065). One that returns text is not listed.</summary>
     public IReadOnlyDictionary<string, DeclaredResult> Results { get; init; } = new Dictionary<string, DeclaredResult>();
 
@@ -325,6 +335,7 @@ public sealed record Deployment(
 
         var spaces = compiled.Nodes.OfType<ApplicationVersionCsm>().FirstOrDefault()?.Spaces
             ?.Select(space => new SpaceDefinition(space.Name, space.Pattern, space.Members)).ToArray() ?? [];
+        var (maxModelCallAttempts, declaredMaxAttempts) = EffectiveAttemptsLimit(application);
         var declaredCommands = compiled.Nodes.OfType<CommandCsm>()
             .Select(cmd => new DeclaredCommand(
                 cmd.Name,
@@ -355,7 +366,30 @@ public sealed record Deployment(
             Results = results,
             Outcome = outcome,
             Commands = RunnableCommands(compiled, warnings),
+            MaxModelCallAttempts = maxModelCallAttempts,
+            DeclaredMaxModelCallAttempts = declaredMaxAttempts,
         };
+    }
+
+    private static (int Effective, int? Declared) EffectiveAttemptsLimit(ApplicationVersionCsm application)
+    {
+        var policyLimits = application.Policies
+            .Where(policy => policy.MaxModelCallAttempts is >= 1)
+            .Select(policy => policy.MaxModelCallAttempts!.Value)
+            .ToArray();
+        var hasDeclared = application.MaxModelCallAttempts is >= 1 || policyLimits.Length > 0;
+        var effective = application.MaxModelCallAttempts is >= 1
+            ? application.MaxModelCallAttempts.Value
+            : StandardLoop.DefaultMaxFailedAttempts;
+        foreach (var policyLimit in policyLimits)
+        {
+            if (policyLimit < effective)
+            {
+                effective = policyLimit;
+            }
+        }
+
+        return (effective, hasDeclared ? effective : null);
     }
 
     /// <summary>The declared commands with the limits they run under (ADR-0058, decisions 4 and 6). A limit the application leaves out gets a default.</summary>
@@ -451,12 +485,18 @@ public sealed record Deployment(
             types.Count > 0 ? types : null,
             AgentReserveUsd: reserveUsd is null && Catalog.AssignmentSpendHardLimit(new PrincipalId(item.Assignee)) is { } cap
                 ? Math.Min(cap, reserve ?? cap)
-                : null)).ToArray();
+                : null,
+            MaxFailedAttempts: DeclaredMaxModelCallAttempts)).ToArray();
     }
 
     /// <summary>The outcome as a run checks it. Each judge call reserves what a work item's call does (see <see cref="PlanWith"/>).</summary>
     public OutcomeCheck? OutcomeWith(decimal? reserveUsd = null, OfferingCatalog? offerings = null) =>
-        Outcome is null ? null : Outcome with { ReserveUsd = reserveUsd ?? ShareOfMoneyLimit(), OutputLimits = OutputLimitsOf(offerings) };
+        Outcome is null ? null : Outcome with
+        {
+            ReserveUsd = reserveUsd ?? ShareOfMoneyLimit(),
+            OutputLimits = OutputLimitsOf(offerings),
+            MaxFailedAttempts = DeclaredMaxModelCallAttempts,
+        };
 
     /// <summary>Maximum output tokens by offering id, from the offerings catalog.</summary>
     public static IReadOnlyDictionary<string, long>? OutputLimitsOf(OfferingCatalog? offerings)

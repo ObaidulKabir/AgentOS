@@ -308,6 +308,9 @@ public static class ModulePrinter
             sb.AppendLine("  }");
         }
 
+        if (app.AttemptsLimit is { } attemptsLimit)
+            sb.AppendLine($"  attempts max {attemptsLimit.MaxAttempts}");
+
         foreach (var s in app.Spaces)
         {
             sb.AppendLine($"  space {s.Name} {s.Pattern} {{");
@@ -344,6 +347,8 @@ public static class ModulePrinter
         foreach (var p in app.Policies)
         {
             sb.AppendLine($"  policy {p.Name} {{");
+            if (p.AttemptsLimit is { } policyAttempts)
+                sb.AppendLine($"    attempts max {policyAttempts.MaxAttempts}");
             PrintRules(sb, p.Rules, "    ");
             sb.AppendLine("  }");
         }

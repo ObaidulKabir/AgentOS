@@ -133,8 +133,11 @@ public sealed record CommandStmt(string Kind, IReadOnlyList<string> Args, TextSp
 /// <summary><c>on Event.Type [where expr] { commands }</c> (AOL §8).</summary>
 public sealed record ReactionDecl(string EventType, Expr? Where, IReadOnlyList<CommandStmt> Commands, TextSpan Span);
 
+/// <summary><c>attempts max N</c> inside an application or policy (ADR-0068). <see cref="MaxAttempts"/> is the total number of tries.</summary>
+public sealed record AttemptsLimitDecl(int MaxAttempts, TextSpan Span);
+
 /// <summary><c>policy name { allow|deny|require approval ... [where expr] }</c> (Domain Model §11.2).</summary>
-public sealed record PolicyDecl(string Name, IReadOnlyList<AutonomyRule> Rules, TextSpan Span);
+public sealed record PolicyDecl(string Name, IReadOnlyList<AutonomyRule> Rules, TextSpan Span, AttemptsLimitDecl? AttemptsLimit = null);
 
 public enum RequiresKind { Source, Role }
 
@@ -146,7 +149,8 @@ public sealed record ApplicationDecl(
     IReadOnlyList<ConfigDecl> Configs, BudgetDecl? Budget, IReadOnlyList<SpaceDecl> Spaces,
     IReadOnlyList<ObjectiveDecl> Objectives, IReadOnlyList<ReactionDecl> Reactions, IReadOnlyList<PolicyDecl> Policies,
     IReadOnlyList<RequiresDecl> Requires,
-    string? DocComment, TextSpan Span) : Declaration(DocComment, Span);
+    string? DocComment, TextSpan Span,
+    AttemptsLimitDecl? AttemptsLimit = null) : Declaration(DocComment, Span);
 
 /// <summary>Where an isolated workspace starts from (ADR-0058, decision 2): a git repo at a pinned commit, or a copied folder.</summary>
 public enum WorkspaceSourceKind { Git, Folder }

@@ -598,8 +598,91 @@ public sealed class Parser
         int start = Current.Span.Start;
         Expect(SyntaxKind.PolicyKeyword, "");
         string name = Expect(SyntaxKind.Identifier, "as policy name").Text;
-        var rules = ParseAutonomyBlock();
-        return new PolicyDecl(name, rules, SpanTo(start));
+        Expect(SyntaxKind.OpenBrace, "to start the policy body");
+        var rules = new List<AutonomyRule>();
+        AttemptsLimitDecl? attemptsLimit = null;
+        while (!Is(SyntaxKind.CloseBrace) && !Is(SyntaxKind.EndOfFile))
+        {
+            if (IsAttemptsLimitStart())
+            {
+                var parsed = ParseAttemptsLimit();
+                if (attemptsLimit is not null)
+                    _diagnostics.ReportError("AOL3055", $"Policy '{name}' declares 'attempts max' more than once", parsed.Span);
+                else
+                    attemptsLimit = parsed;
+            }
+            else if (Is(SyntaxKind.AllowKeyword) || Is(SyntaxKind.DenyKeyword)
+                     || (Is(SyntaxKind.RequireKeyword) && PeekAt(1).Kind == SyntaxKind.ApprovalKeyword))
+            {
+                rules.Add(ParseSingleAutonomyRule());
+            }
+            else
+            {
+                _diagnostics.ReportError("AOL2008", "Expected 'allow', 'deny' or 'require approval' in a rule block", Current.Span);
+                Advance();
+            }
+        }
+        Expect(SyntaxKind.CloseBrace, "to close the policy body");
+        return new PolicyDecl(name, rules, SpanTo(start), attemptsLimit);
+    }
+
+    private bool IsAttemptsLimitStart() =>
+        Is(SyntaxKind.Identifier) && Current.Text == "attempts"
+        && PeekAt(1).Kind == SyntaxKind.Identifier && PeekAt(1).Text == "max";
+
+    private AttemptsLimitDecl ParseAttemptsLimit()
+    {
+        int start = Current.Span.Start;
+        Advance(); // 'attempts'
+        Advance(); // 'max'
+        var negative = false;
+        if (Is(SyntaxKind.Minus))
+        {
+            negative = true;
+            Advance();
+        }
+        var number = Expect(SyntaxKind.IntLiteral, "as the maximum attempts after 'attempts max'");
+        long raw = number.Value switch
+        {
+            long value => value,
+            int value => value,
+            _ => 0,
+        };
+        if (negative) raw = -raw;
+        if (raw is < int.MinValue or > int.MaxValue)
+        {
+            _diagnostics.ReportError("AOL3054", $"Attempt limit must be a whole number from 1 to {int.MaxValue}, found {raw}", SpanTo(start));
+            raw = 0;
+        }
+        return new AttemptsLimitDecl((int)raw, SpanTo(start));
+    }
+
+    private AutonomyRule ParseSingleAutonomyRule()
+    {
+        int start = Current.Span.Start;
+        AutonomyVerdict verdict;
+        if (Is(SyntaxKind.AllowKeyword)) verdict = AutonomyVerdict.Allow;
+        else if (Is(SyntaxKind.DenyKeyword)) verdict = AutonomyVerdict.Deny;
+        else
+        {
+            verdict = AutonomyVerdict.RequireApproval;
+            Advance(); // 'require'; the Advance() below consumes 'approval'
+        }
+        Advance();
+
+        var actionTokens = new System.Text.StringBuilder();
+        while (!Is(SyntaxKind.WhereKeyword) && !Is(SyntaxKind.CloseBrace) && !Is(SyntaxKind.EndOfFile)
+               && !(Is(SyntaxKind.AllowKeyword) || Is(SyntaxKind.DenyKeyword) || Is(SyntaxKind.RequireKeyword))
+               && !IsAttemptsLimitStart())
+        {
+            if (actionTokens.Length > 0) actionTokens.Append(' ');
+            actionTokens.Append(Advance().Text);
+        }
+
+        Expr? where = null;
+        if (Is(SyntaxKind.WhereKeyword)) { Advance(); where = ParseExpression(); }
+
+        return new AutonomyRule(verdict, actionTokens.ToString(), where, SpanTo(start));
     }
 
     private ReactionDecl ParseReaction()
@@ -1080,9 +1163,20 @@ public sealed class Parser
         var reactions = new List<ReactionDecl>();
         var policies = new List<PolicyDecl>();
         var requires = new List<RequiresDecl>();
+        AttemptsLimitDecl? attemptsLimit = null;
 
         while (!Is(SyntaxKind.CloseBrace) && !Is(SyntaxKind.EndOfFile))
         {
+            if (IsAttemptsLimitStart())
+            {
+                var parsed = ParseAttemptsLimit();
+                if (attemptsLimit is not null)
+                    _diagnostics.ReportError("AOL3055", $"Application '{name}' declares 'attempts max' more than once", parsed.Span);
+                else
+                    attemptsLimit = parsed;
+                continue;
+            }
+
             switch (Current.Kind)
             {
                 case SyntaxKind.OnKeyword:
@@ -1122,7 +1216,7 @@ public sealed class Parser
         Expect(SyntaxKind.CloseBrace, "to close the application body");
 
         return new ApplicationDecl(name, inputs, outputs, configs, budget, spaces, objectives, reactions, policies, requires,
-            ConsumeDocCommentBefore(), SpanTo(start));
+            ConsumeDocCommentBefore(), SpanTo(start), attemptsLimit);
     }
 
     private RequiresDecl ParseRequiresDecl()

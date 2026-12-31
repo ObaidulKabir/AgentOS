@@ -34,7 +34,8 @@ public sealed record WorkStep(
     IReadOnlyList<RunnableCommand>? Commands = null,
     bool WithApplicationInput = false,
     DeclaredAnswer? Result = null,
-    decimal? AgentReserveUsd = null);
+    decimal? AgentReserveUsd = null,
+    int? MaxFailedAttempts = null);
 
 /// <summary>
 /// The command that opens the execution. Every run re-sends it with the same key, which the
@@ -312,7 +313,7 @@ public sealed partial class StandardLoop
             }
 
             // Also after a crash between recording the last failed attempt and failing the execution.
-            if (journal.FailedAttempts >= _maxFailedAttempts)
+            if (journal.FailedAttempts >= MaxAttemptsFor(step))
             {
                 var next = NextFallback(chain, journal.OfferingId);
                 if (next is null)
@@ -375,7 +376,7 @@ public sealed partial class StandardLoop
                     continue;
                 }
 
-                return (null, null, journal.FailedAttempts >= _maxFailedAttempts
+                return (null, null, journal.FailedAttempts >= MaxAttemptsFor(step)
                     ? GaveUp(start, journal, state)
                     : new LocalRunResult(false, start, null, null, ex.Message, state));
             }
@@ -477,6 +478,8 @@ public sealed partial class StandardLoop
 
         return index >= 0 && index + 1 < chain.Count ? chain[index + 1] : null;
     }
+
+    private int MaxAttemptsFor(WorkStep step) => step.MaxFailedAttempts ?? _maxFailedAttempts;
 
     private static LocalRunResult GaveUp(AdmissionResult start, ModelCallJournal call, ExecutionState state) =>
         new(false, start, null, null,

@@ -260,7 +260,7 @@ public sealed partial class StandardLoop
             return (null, Failure(start, state, "The journaled model call does not match this run."));
         }
 
-        if (open.FailedAttempts >= _maxFailedAttempts)
+        if (open.FailedAttempts >= MaxAttemptsFor(step))
         {
             if (NextFallback(chain, open.OfferingId) is { } exhaustedFallback)
             {
@@ -303,7 +303,7 @@ public sealed partial class StandardLoop
                     fallback, counted.OfferingId, Shorten(ex.Message)).ConfigureAwait(false);
             }
 
-            return (null, counted.FailedAttempts >= _maxFailedAttempts
+            return (null, counted.FailedAttempts >= MaxAttemptsFor(step)
                 ? GaveUp(start, counted, recorded.State)
                 : new LocalRunResult(false, start, null, null, ex.Message, recorded.State));
         }

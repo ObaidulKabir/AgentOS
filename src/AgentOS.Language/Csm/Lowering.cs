@@ -138,12 +138,12 @@ public sealed class Lowering
         var reactions = app.Reactions.Select(r => new CsmReaction(
             r.EventType, r.Where is null ? null : Slice(r.Where),
             r.Commands.Select(c => new CsmCommand(c.Kind, c.Args)).ToList())).ToList();
-        var policies = app.Policies.Select(p => new CsmPolicy(p.Name, LowerRules(p.Rules))).ToList();
+        var policies = app.Policies.Select(p => new CsmPolicy(p.Name, LowerRules(p.Rules), p.AttemptsLimit?.MaxAttempts)).ToList();
         var requires = app.Requires.Select(r => new CsmRequires(r.Kind.ToString(), r.Name, r.Type is null ? null : LowerTypeRef(r.Type))).ToList();
         var spaces = app.Spaces.Select(space => new CsmSpace(space.Name, space.Pattern, space.Members)).ToList();
 
         return new ApplicationVersionCsm(Id(module, "application", app.Name), app.Name, inputs, budgetLimits, objectives, reactions, policies, requires,
-            app.Budget?.WarnAt is { } warnAt ? Slice(warnAt) : null, spaces);
+            app.Budget?.WarnAt is { } warnAt ? Slice(warnAt) : null, spaces, app.AttemptsLimit?.MaxAttempts);
     }
 
     private CsmObjective LowerObjective(string module, ObjectiveDecl o)

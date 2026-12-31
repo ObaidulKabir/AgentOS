@@ -631,6 +631,13 @@ public sealed class Checker
 
     private void CheckApplication(ApplicationDecl app)
     {
+        if (app.AttemptsLimit is { } appAttempts && appAttempts.MaxAttempts < 1)
+            _diagnostics.ReportError("AOL3054", $"Attempt limit must be at least 1, found {appAttempts.MaxAttempts}", appAttempts.Span);
+
+        foreach (var policy in app.Policies)
+            if (policy.AttemptsLimit is { } policyAttempts && policyAttempts.MaxAttempts < 1)
+                _diagnostics.ReportError("AOL3054", $"Attempt limit in policy '{policy.Name}' must be at least 1, found {policyAttempts.MaxAttempts}", policyAttempts.Span);
+
         foreach (var policy in app.Policies)
         {
             CheckAskRules($"policy '{policy.Name}'", policy.Rules.Where(rule => rule.Verdict == AutonomyVerdict.RequireApproval).ToArray());

@@ -45,7 +45,11 @@ public sealed class ExecutionWorker : BackgroundService
         IModelOutputRelay? output = null, IQuestionResumeStore? questions = null)
     {
         _application = application ?? throw new ArgumentNullException(nameof(application));
-        _runner = new LocalWorkRunner(pipeline ?? throw new ArgumentNullException(nameof(pipeline)), application.Gateway, output: output);
+        _runner = new LocalWorkRunner(
+            pipeline ?? throw new ArgumentNullException(nameof(pipeline)),
+            application.Gateway,
+            application.Deployment.MaxModelCallAttempts,
+            output: output);
         _logger = logger ?? throw new ArgumentNullException(nameof(logger));
         _questions = questions;
     }

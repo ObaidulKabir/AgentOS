@@ -598,7 +598,8 @@ public sealed class LocalWorkRunner
             _sandbox is null ? null : item.Commands,
             workInput.WithApplicationInput,
             item.Result,
-            item.AgentReserveUsd);
+            item.AgentReserveUsd,
+            item.MaxFailedAttempts);
         var ran = await RunWithSplitsAsync(tenant, issuer, executionId, correlationId, workStep, workInput.Text, opening, cancellationToken).ConfigureAwait(false);
         return await ReactAsync(tenant, issuer, executionId, correlationId, ran, dispatcher, cancellationToken).ConfigureAwait(false);
     }
@@ -727,7 +728,8 @@ public sealed class LocalWorkRunner
             OutputLimits: parent.OutputLimits,
             Commands: parent.Commands,
             WithApplicationInput: split.After.Count == 0 && parent.WithApplicationInput,
-            AgentReserveUsd: parent.AgentReserveUsd), text);
+            AgentReserveUsd: parent.AgentReserveUsd,
+            MaxFailedAttempts: parent.MaxFailedAttempts), text);
     }
 
     /// <summary>The versions a step pinned when it began, by work item name (ADR-0041 decision 4).</summary>
@@ -835,6 +837,7 @@ public sealed class LocalWorkRunner
 /// <param name="Result">How the item's answer is checked against its declared type (ADR-0065), or null for plain text.</param>
 /// <param name="InputTypes">The declared types of the results its arguments can read a field of, by work item name.</param>
 /// <param name="AgentReserveUsd">Overrides the default reservation for the assignee's calls only. Judges still use the application's estimate.</param>
+/// <param name="MaxFailedAttempts">How many failed attempts a model call of this item gets (ADR-0068), or null for the host default.</param>
 public sealed record PlannedWork(
     string ApplicationName,
     string WorkItemName,
@@ -857,7 +860,8 @@ public sealed record PlannedWork(
     IReadOnlyList<string>? TextInputs = null,
     DeclaredAnswer? Result = null,
     IReadOnlyDictionary<string, IDeclaredResult>? InputTypes = null,
-    decimal? AgentReserveUsd = null);
+    decimal? AgentReserveUsd = null,
+    int? MaxFailedAttempts = null);
 
 /// <summary>Choose each work item's offering from <paramref name="Catalog"/> instead of pinning one.</summary>
 public sealed record ModelSelection(AgentOS.Resources.OfferingCatalog Catalog, ModelNeeds Needs);

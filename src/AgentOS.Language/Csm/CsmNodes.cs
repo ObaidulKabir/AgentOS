@@ -60,7 +60,9 @@ public sealed record CsmProfile(string Name, IReadOnlyList<CsmModelRequirement> 
 
 public sealed record CsmCommand(string Kind, IReadOnlyList<string> Args);
 public sealed record CsmReaction(string EventType, string? WhereSource, IReadOnlyList<CsmCommand> Commands);
-public sealed record CsmPolicy(string Name, IReadOnlyList<CsmAutonomyRule> Rules);
+public sealed record CsmPolicy(
+    string Name, IReadOnlyList<CsmAutonomyRule> Rules,
+    [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] int? MaxModelCallAttempts = null);
 
 /// <param name="ReplacedTraitToolRules">
 /// The 'deny' and 'require approval' rules about tools that a trait brings and the agent does not keep, because it keeps one rule for each
@@ -104,7 +106,8 @@ public sealed record CsmSpace(string Name, string Pattern, IReadOnlyList<string>
 public sealed record ApplicationVersionCsm(
     string Id, string Name, IReadOnlyList<CsmInput> Inputs, IReadOnlyList<CsmBudgetLimit> BudgetLimits,
     IReadOnlyList<CsmObjective> Objectives, IReadOnlyList<CsmReaction> Reactions, IReadOnlyList<CsmPolicy> Policies,
-    IReadOnlyList<CsmRequires> Requires, string? BudgetWarnAtSource = null, IReadOnlyList<CsmSpace>? Spaces = null)
+    IReadOnlyList<CsmRequires> Requires, string? BudgetWarnAtSource = null, IReadOnlyList<CsmSpace>? Spaces = null,
+    [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] int? MaxModelCallAttempts = null)
     : CsmNode(Id, "application", Name);
 
 /// <summary>An isolated workspace declared in AOL (ADR-0058, decision 2).</summary>
