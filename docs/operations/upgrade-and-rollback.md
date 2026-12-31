@@ -8,12 +8,18 @@ The commands below use `infra/compose.yaml`. Replace the Compose commands with y
 
 ## Changes that can stop an application
 
-Check your AOL files for these before you upgrade. They are listed until the release after the one that brings them.
+Check your AOL files for these before you upgrade. They are listed until the release after the one that brings them. All of these came with v0.2.0.
 
 | Change | What to do |
 |---|---|
 | **A rule for one tool is now enforced.** `allow call X`, `deny call X` and `require approval call X` only gave a warning before. Now `deny call X` refuses the call, and `require approval call X` makes it wait | Check that each such rule says what you want. After an approval, a tool that only reads is called, and one that writes is held for review: that part is not finished yet |
 | **A `deny` or `require approval` rule about tools that would not protect now stops the application from starting.** Before, it only gave a warning. This is a rule with `tools with effects …`, one in an agent's `profile`, or one that the agent loses to another rule for the same action | The message names the rule. Write `deny tools`, or one `deny call X` for each tool, in the agent's own `autonomy` |
+| **A `run`, `read` or `write` rule must name something that is declared** (`AOL3046`). Before, `deny run Shell` compiled without a command called `Shell`, and denied nothing | Correct the name, declare the [command or workspace](../language/aol-reference.md#workspaces-and-commands), or remove the rule |
+| **An argument of `accept` must be the output of another work item, or the application's only input without a default** (`AOL3048`). Before, fixed text, an input with a default and the item's own output compiled too | Write fixed text into the evaluator's rubric. For the item's own draft, use `subject` in the contract |
+| **An `outcome` must be the output of a work item** (`AOL3047`) | Write `outcome report = compose.output` |
+| **A work item now waits for every item whose output its `accept` reads.** Two items that wait for each other are refused as a cycle (`AOL3005`) | Remove one of the two references |
+| **A work item now receives every input its arguments name.** Before, it was sent only the first one, so its model calls were shorter | Check the application's `tokens` and `money` limits |
+| **A package that is built again gets a new identity**, because the compiler's version changed. A server does not resume an unfinished execution with it (`409`) | Keep the package you have until its executions have finished. Packages built by v0.1.0 still run |
 | **A refused tool call no longer fails the step.** The model is told that the call was refused and that nothing was sent, and it can go on | Nothing, unless you relied on the run failing. A denied tool is also no longer offered to the model |
 | **An answer must now fit its declared type.** When a capability returns anything but `Text`, the model is told the type and has to answer with JSON that fits it. Before, any text was published under the type's name. An application that declares a type and gets prose now fails after two more tries, and publishes nothing | Choose one. Keep the type, and take layout instructions out of the agent's `role`: the model then answers in that shape. Or declare `-> Text`, and the answer is published as before. `aos check` lists the work items that are checked |
 | **`aos check` refuses types and arguments that it accepted before**: a field that does not exist, such as `read.output.totl`; an argument that calculates with a result; a field named twice; a `where` rule that nothing can meet; and a result type with a `Ref` or a `Map` whose keys are not text | The codes AOL3049 to AOL3053 name the place. The [reference](../language/aol-reference.md#aol3049) says how to correct each. A package built earlier still runs, with a warning |
@@ -24,7 +30,7 @@ An execution that is running during the upgrade goes on. A step that had begun i
 
 The migration adds one column that may be empty. Results published before the upgrade can still be read.
 
-To see the messages without a server, run the application once with `aos run --local` and a recording.
+To see the messages without a server, run `aos check` on each file, then run the application once with `aos run --local` and a recording.
 
 ## Before you upgrade
 

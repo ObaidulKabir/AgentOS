@@ -7,7 +7,7 @@ public static class AolCompiler
     /// The compiler's version, pinned in every package lock. It changes whenever lowering or the canonical form changes what a
     /// build produces, so a lock says which compiler made its CSM.
     /// </summary>
-    public const string Version = "0.1.0";
+    public const string Version = "0.2.0";
 
     /// <summary>
     /// The language edition this compiler reads (AOL §3.4). A manifest records it until <c>package.aol</c> is parsed and
