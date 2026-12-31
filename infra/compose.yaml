@@ -24,7 +24,8 @@ services:
     volumes:
       - postgres-data:/var/lib/postgresql
     healthcheck:
-      test: ["CMD-SHELL", "pg_isready -U postgres -d agentos"]
+      # Ask over TCP: on first start a temporary server answers on the socket only, before the real one.
+      test: ["CMD-SHELL", "pg_isready -h 127.0.0.1 -U postgres -d agentos"]
       interval: 2s
       timeout: 3s
       retries: 15
