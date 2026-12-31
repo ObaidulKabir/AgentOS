@@ -28,6 +28,14 @@ public static class Functions
         _ => throw new EvaluationException($"Unknown function '{name}'", span),
     };
 
+    /// <summary>How many steps a call takes, for <see cref="EvalSteps"/>: what it reads, and for <c>distinct</c> what it compares.</summary>
+    internal static long Steps(string name, IReadOnlyList<object?> args) => name switch
+    {
+        "size" => 0,
+        "distinct" when args is [List<object?> list, ..] && !IsUniform(list) => (long)list.Count * list.Count / 2,
+        _ => args.Sum(Evaluator.Length),
+    };
+
     private static object? Arg(IReadOnlyList<object?> args, int i, string fn, TextSpan span) =>
         i < args.Count ? args[i] : throw new EvaluationException($"'{fn}' needs an argument", span);
 
@@ -79,8 +87,18 @@ public static class Functions
         _ => throw new EvaluationException($"Expected a number in the list, found {Evaluator.Describe(v)}", span),
     };
 
+    /// <summary>Items whose equality a hash set decides just as <see cref="Evaluator.ValuesEqual"/> does.</summary>
+    private static bool IsUniform(List<object?> items) =>
+        items.All(i => i is long or decimal) || items.All(i => i is string) || items.All(i => i is Quantity);
+
     private static List<object?> Distinct(List<object?> items)
     {
+        if (IsUniform(items))
+        {
+            var known = new HashSet<object>();
+            return items.Where(item => known.Add(item is long l ? (decimal)l : item!)).ToList();
+        }
+
         var result = new List<object?>();
         foreach (var item in items)
             if (!result.Any(existing => Evaluator.ValuesEqual(existing, item)))

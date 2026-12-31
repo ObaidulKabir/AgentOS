@@ -22,8 +22,15 @@ public sealed class EvaluationException(string message, Syntax.TextSpan span) : 
 /// <c>filter</c>/<c>map</c>) bind their loop variable in a child scope over the enclosing one,
 /// so an inner expression can still see outer variables (ordinary lexical scoping).
 /// </summary>
-public sealed class EvalContext(IReadOnlyDictionary<string, object?> variables, EvalContext? parent = null)
+/// <param name="variables">The names of this scope.</param>
+/// <param name="parent">The enclosing scope.</param>
+/// <param name="steps">Limits the work of one evaluation. Taken from <paramref name="parent"/> when left out; without one there is no limit.</param>
+public sealed class EvalContext(IReadOnlyDictionary<string, object?> variables, EvalContext? parent = null, EvalSteps? steps = null)
 {
+    private readonly EvalSteps? _steps = steps ?? parent?._steps;
+
+    internal void CountSteps(long steps, Syntax.TextSpan span) => _steps?.Count(steps, span);
+
     public static EvalContext Empty { get; } = new(new Dictionary<string, object?>());
 
     public bool TryGet(string name, out object? value)
@@ -34,4 +41,20 @@ public sealed class EvalContext(IReadOnlyDictionary<string, object?> variables, 
 
     public EvalContext WithVariable(string name, object? value) =>
         new(new Dictionary<string, object?> { [name] = value }, this);
+}
+
+/// <summary>
+/// How much work one evaluation may still do: a step for each expression node it visits and for each list item it reads. For a rule
+/// that is run on text somebody else wrote, such as a model's answer, where nested macros over a long list would otherwise take time
+/// without a useful limit. Use a new one for each evaluation.
+/// </summary>
+public sealed class EvalSteps(int limit)
+{
+    private long _left = limit;
+
+    internal void Count(long steps, Syntax.TextSpan span)
+    {
+        _left -= steps;
+        if (_left < 0) throw new EvaluationException("The expression takes too many steps", span);
+    }
 }
