@@ -81,6 +81,25 @@ jobs:
           fi
           echo "msi_runners=$MSI_RUNNERS" >> "$GITHUB_OUTPUT"
 
+      - uses: actions/checkout@v4
+
+      # The notes say what changed and what to do before an upgrade, so nothing is published without them.
+      - name: Find this version's release notes
+        env:
+          VERSION: ${{ steps.meta.outputs.version }}
+          SHOULD_PUBLISH: ${{ steps.meta.outputs.should_publish }}
+        run: |
+          set -euo pipefail
+          NOTES="docs/releases/v${VERSION%%-*}.md"
+          if [[ -s "$NOTES" ]]; then
+            echo "Release notes: $NOTES"
+          elif [[ "$SHOULD_PUBLISH" == "true" ]]; then
+            echo "::error::$NOTES is missing. Write the release notes before tagging this version (docs/releases/README.md)."
+            exit 1
+          else
+            echo "::warning::$NOTES is missing. A tag for this version would stop here."
+          fi
+
   build-tool:
     name: Build aos .NET tool package
     needs: prepare
@@ -811,8 +830,12 @@ jobs:
             TOOL_LINE="download \`AgentOS.Cli.${VERSION}.nupkg\` (attached below) into an empty \`packages\` directory, then \`dotnet tool install --global AgentOS.Cli --version ${VERSION} --add-source ./packages\`"
           fi
 
+          # The notes file without its first line, which is the title below.
+          CHANGES="$(tail -n +2 "docs/releases/v${VERSION%%-*}.md")"
+
           cat > release-notes.md <<EOF
-          # Agent OS ${TAG}
+          # Agent4World ${TAG}
+          ${CHANGES}
 
           Built from commit \`${{ needs.prepare.outputs.commit_sha }}\` and verified on clean runners before publication.
 
@@ -823,10 +846,6 @@ jobs:
           - **Windows installers:** MSI files are attached for \`win-x64\` and \`win-arm64\`. ${MSI_SIGNING_NOTE}
           - **Server container image:** \`${IMAGE}:${VERSION}\` (digest \`${DIGEST}\`)
           - **Single-machine Compose file:** \`compose.yaml\` attached below
-
-          ## Before you upgrade
-
-          Some changes can stop an application that ran before, such as a rule about tools that would not protect. Read [the list of changes and what to do](https://github.com/${REPO}/blob/${TAG}/docs/operations/upgrade-and-rollback.md#changes-that-can-stop-an-application).
 
           ## How to verify
 
@@ -863,7 +882,7 @@ jobs:
           fi
 
           gh release create "$TAG" release-files/* \
-            --title "Agent OS ${TAG}" \
+            --title "Agent4World ${TAG}" \
             --notes-file release-notes.md \
             --verify-tag \
             $PRERELEASE_FLAG

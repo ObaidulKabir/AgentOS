@@ -26,16 +26,16 @@ cd AgentOS
 
 ### Or start from a release, without building
 
-Download the source code of a release from its GitHub Release page, for example [v0.1.0 (.zip)](https://github.com/ObaidulKabir/AgentOS/archive/refs/tags/v0.1.0.zip), extract it, and open a terminal in the extracted folder, such as `AgentOS-0.1.0`. The Compose files need the `infra` folder from it, not only `compose.yaml`.
+Download the source code of a release from its GitHub Release page, for example [v0.2.0 (.zip)](https://github.com/ObaidulKabir/AgentOS/archive/refs/tags/v0.2.0.zip), extract it, and open a terminal in the extracted folder, such as `AgentOS-0.2.0`. The Compose files need the `infra` folder from it, not only `compose.yaml`.
 
 Then pull that release's published server image, and give it the name the Compose files use. Use the same version as the source code:
 
 ```powershell
-docker pull ghcr.io/obaidulkabir/agentos-api:0.1.0
+docker pull ghcr.io/obaidulkabir/agentos-api:0.2.0
 ```
 
 ```powershell
-docker tag ghcr.io/obaidulkabir/agentos-api:0.1.0 agentos-api:local
+docker tag ghcr.io/obaidulkabir/agentos-api:0.2.0 agentos-api:local
 ```
 
 In step 3, write `--no-build` instead of `--build`, so Compose uses that image instead of building one.
