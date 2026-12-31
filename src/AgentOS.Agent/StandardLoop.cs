@@ -62,6 +62,8 @@ public sealed record ExecutionStart(Principal Issuer, string IdempotencyKey, str
 /// <summary>
 /// <see cref="ModelCallGaveUp"/> is true when the work item's model call has used up its failed
 /// attempts: it will never answer, so the execution cannot finish.
+/// <see cref="QuestionPending"/> and <see cref="ApprovalPending"/> are true when the step waits for a person: it has not failed, and it goes
+/// on when it is run again after the answer, the decision or the deadline (ADR-0056, ADR-0064).
 /// </summary>
 public sealed record LocalRunResult(
     bool Completed,
@@ -75,7 +77,8 @@ public sealed record LocalRunResult(
     bool Infeasible = false,
     bool IntegrityFailed = false,
     bool SplitPending = false,
-    bool QuestionPending = false);
+    bool QuestionPending = false,
+    bool ApprovalPending = false);
 
 /// <summary>
 /// The T0 reasoning loop for one work item. It admits a step, journals the model call before

@@ -67,6 +67,21 @@ public interface IApprovalRecoveryStore
         TenantId tenant, string applicationName, PackageRef? package, int limit, CancellationToken cancellationToken = default);
 }
 
+/// <summary>When a commit ends a person's wait for an approval, so that the waiting step must run again (ADR-0056, ADR-0064, point 7).</summary>
+public static class ApprovalWakeup
+{
+    /// <summary>
+    /// True when a deadline passed, or a decided command was carried out or refused. False when it only went on to wait for a second approval.
+    /// </summary>
+    public static bool IsDue(CommitRequest request)
+    {
+        ArgumentNullException.ThrowIfNull(request);
+        return request is EndTimerCommit { Expiry: not null }
+            || (request.Idempotency.Key.StartsWith(ApprovalRequest.ResolutionKeyPrefix, StringComparison.Ordinal)
+                && request.Idempotency.RejectionCode != "approval-required");
+    }
+}
+
 public sealed record PendingApprovalResolution(ExecutionId ExecutionId, string ApprovalId);
 
 public sealed record DueTimer(ExecutionId ExecutionId, DurableTimer Timer);
@@ -163,6 +178,16 @@ public sealed record InvokeCapabilityCommit(
     PendingEvent Event,
     long ExpectedRevision,
     CapabilityCallJournal Call) : CommitRequest(Tenant, ExecutionId, Idempotency, Event);
+
+/// <summary>Marks an admitted call as being sent. It fits only a call whose mark is still false (ADR-0064, point 3).</summary>
+public sealed record BeginCapabilityInvocationCommit(
+    TenantId Tenant,
+    ExecutionId ExecutionId,
+    IdempotencyRecord Idempotency,
+    PendingEvent Event,
+    long ExpectedRevision,
+    string WorkItemName,
+    string IdempotencyKey) : CommitRequest(Tenant, ExecutionId, Idempotency, Event);
 
 public sealed record CompleteCapabilityInvocationCommit(
     TenantId Tenant,

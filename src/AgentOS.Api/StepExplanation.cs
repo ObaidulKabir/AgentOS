@@ -42,8 +42,11 @@ public sealed record QuestionSummary(string Id, string Asker, string Role, bool 
 /// <param name="Status"><c>pending</c>, <c>approved</c>, <c>refused</c> or <c>expired</c>.</param>
 /// <param name="DecidedAt">The sequence of the <c>Approval.Decided</c> event; its time is on that event. Null until decided.</param>
 /// <param name="Readmitted">For an approved request, whether the command passed admission again; null otherwise, or until it was checked.</param>
+/// <param name="Tool">The tool, when the command is a tool call.</param>
+/// <param name="ArgumentsWithheld">True for a tool call that has arguments, because they are left out here (ADR-0064, point 6).</param>
 public sealed record ApprovalSummary(
-    string Id, string CommandType, string Stage, string Rule, string Role, string Status, string? Decider, long? DecidedAt, string? Reason, bool? Readmitted);
+    string Id, string CommandType, string Stage, string Rule, string Role, string Status, string? Decider, long? DecidedAt, string? Reason, bool? Readmitted,
+    string? Tool = null, bool ArgumentsWithheld = false);
 
 public sealed record ArtifactVersion(string WorkItem, int Version, string ContentHash);
 
@@ -61,7 +64,9 @@ public sealed record ModelCallSummary(
 public sealed record MessageRead(string Space, int Sequence, string? Sender);
 
 /// <param name="Tool">Null when the model asked for something that is not a tool's name, because that is its own text.</param>
-public sealed record ToolCallSummary(string? Tool, string EffectClass, int? Status);
+/// <param name="Approval">The id of the newest approval the call asked for, if any; it is in the list of approvals.</param>
+/// <param name="ArgumentsWithheld">True when the arguments are recorded. Only holders of the approver's role see them, through the approvals list (ADR-0064, point 6).</param>
+public sealed record ToolCallSummary(string? Tool, string EffectClass, int? Status, string? Approval = null, bool ArgumentsWithheld = false);
 
 /// <summary>One command about the step and the kernel's decision on it.</summary>
 /// <param name="Sequence">Its event in the execution's log; null for one refused before the execution was read.</param>
@@ -100,6 +105,7 @@ public static partial class StepExplainer
         [EventTypes.AllocationMade] = CommandTypes.Allocate,
         [EventTypes.AllocationInfeasible] = CommandTypes.Allocate,
         [EventTypes.CapabilityInvocationRecorded] = CommandTypes.InvokeCapability,
+        [EventTypes.CapabilityInvocationStarted] = CommandTypes.BeginCapabilityInvocation,
         [EventTypes.CapabilityInvocationCompleted] = CommandTypes.CompleteCapabilityInvocation,
         [EventTypes.SpaceInteractionPosted] = CommandTypes.PostInteraction,
         [EventTypes.QualityVerdictRecorded] = CommandTypes.RecordQualityVerdict,
@@ -137,7 +143,7 @@ public static partial class StepExplainer
         ArgumentException.ThrowIfNullOrWhiteSpace(workItem);
 
         // Events committed after the state was read are left for the next call, so one answer describes one revision.
-        var about = events.Where(item => item.Sequence <= state.Revision).Where(item => IsAbout(item, state.Id, workItem)).ToArray();
+        var about = events.Where(item => item.Sequence <= state.Revision).Where(item => IsAbout(item, state, workItem)).ToArray();
         var split = state.SplitItems?.FirstOrDefault(item => item.WorkItemName == workItem);
         if (about.Length == 0 && split is null)
         {
@@ -148,7 +154,7 @@ public static partial class StepExplainer
         var agent = step?.Agent ?? split?.Agent;
         var decisions = about.Select(item => Decision(item, item.Sequence))
             .Concat(tenantRejections
-                .Where(item => item.ExecutionId == state.Id && agent is not null && item.Actor.Id.Value == agent && IsAbout(item, state.Id, workItem))
+                .Where(item => item.ExecutionId == state.Id && agent is not null && item.Actor.Id.Value == agent && IsAbout(item, state, workItem))
                 .Select(item => Decision(item, null)))
             .ToArray();
 
@@ -163,7 +169,11 @@ public static partial class StepExplainer
             Offering(state, about, workItem),
             Calls(state, workItem),
             (state.CapabilityCalls ?? []).Where(call => call.WorkItemName == workItem)
-                .Select(call => new ToolCallSummary(ToolName().IsMatch(call.Capability) ? call.Capability : null, call.EffectClass, call.Status)).ToArray(),
+                .Select(call => new ToolCallSummary(
+                    Named(call.Capability), call.EffectClass, call.Status,
+                    (state.Approvals ?? []).LastOrDefault(approval => approval.Command.Payload is InvokeCapabilityPayload parked
+                        && parked.WorkItemName == workItem && parked.IdempotencyKey == call.IdempotencyKey)?.Id,
+                    call.ArgumentsJson is not null)).ToArray(),
             decisions,
             Gates(state, workItem),
             state.Artifacts.Where(artifact => artifact.WorkItemName == workItem)
@@ -198,9 +208,14 @@ public static partial class StepExplainer
                     : null;
             return new ApprovalSummary(
                 approval.Id, approval.Command.Type, approval.Stage, approval.Rule, approval.Role, ExecutionApi.StatusName(approval.Status),
-                approval.Decider, decidedAt, approval.Reason, readmitted);
+                approval.Decider, decidedAt, approval.Reason, readmitted,
+                (approval.Command.Payload as InvokeCapabilityPayload)?.Capability is { } tool ? Named(tool) : null,
+                approval.Command.Payload is InvokeCapabilityPayload { ArgumentsJson: not null });
         }).ToArray();
     }
+
+    /// <summary>A tool's name, or null for what is not one: a model may put its own text there.</summary>
+    private static string? Named(string tool) => ToolName().IsMatch(tool) ? tool : null;
 
     private static string? ApprovalWorkItem(ApprovalRequest approval)
     {
@@ -212,11 +227,19 @@ public static partial class StepExplainer
 
     /// <summary>
     /// Whether an event is about a work item: its payload names the item, or a model evaluation of its gate. A rejection's
-    /// payload names only its command, whose id the runtime ends with the execution and the work item.
+    /// payload names only its command, whose id the runtime ends with the execution and the work item. A request for approval names the
+    /// approval, whose command names the item.
     /// </summary>
-    private static bool IsAbout(EventEnvelope item, ExecutionId execution, string workItem)
+    private static bool IsAbout(EventEnvelope item, ExecutionState state, string workItem)
     {
+        var execution = state.Id;
         using var payload = JsonDocument.Parse(item.PayloadJson);
+        if (item.Type == EventTypes.ApprovalRequested && Text(payload.RootElement, "approvalId") is { } asked
+            && state.Approvals?.FirstOrDefault(approval => approval.Id == asked) is { } request)
+        {
+            return ApprovalWorkItem(request) == workItem;
+        }
+
         var named = Text(payload.RootElement, "workItemName") ?? Text(payload.RootElement, "workItem") ?? Text(payload.RootElement, "parent");
         return named is not null
             ? named == workItem || named.StartsWith(workItem + "#gate:", StringComparison.Ordinal)

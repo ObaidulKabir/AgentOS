@@ -41,6 +41,93 @@ public class ApprovalCliTests
         Assert.Contains("""arguments: {"workItemName":"compose","content":"Release notes v1"}""", text, StringComparison.Ordinal);
     }
 
+    [Theory]
+    [InlineData("""{"order":"7","to":"রহিম","note":"a\u202eb"}""", """  arguments: {"order":"7","to":"রহিম","note":"a\u202eb"}""")]
+    [InlineData(null, "  arguments: not known. The call was asked for before AgentOS kept them;")]
+    public async Task ApprovalsCommandShowsAToolCallWithEverythingThatWouldBeSent(string? arguments, string line)
+    {
+        var body = new JsonObject
+        {
+            ["executionId"] = "exec-1",
+            ["revision"] = 6,
+            ["approvals"] = new JsonArray(new JsonObject
+            {
+                ["id"] = "approval-1", ["workItemName"] = "refund", ["requester"] = "Clerk", ["commandType"] = "InvokeCapability", ["target"] = "execution:exec-1",
+                ["arguments"] = new JsonObject { ["workItemName"] = "refund", ["capability"] = "IssueRefund", ["effectClass"] = "write.external", ["argumentsJson"] = arguments },
+                ["stage"] = "Autonomy", ["rule"] = "require-approval", ["role"] = "manager", ["status"] = "pending",
+            }),
+        };
+        using var http = new HttpClient(new FakeApiHandler(HttpStatusCode.OK, body.ToJsonString())) { BaseAddress = new Uri("http://localhost:5000") };
+        var stdout = new StringWriter();
+
+        Assert.Equal(0, await ApprovalsCommand.RunListAsync(["exec-1"], stdout, new StringWriter(), http));
+
+        Assert.Contains("  tool: IssueRefund (write.external)", stdout.ToString(), StringComparison.Ordinal);
+        Assert.Contains(line, stdout.ToString(), StringComparison.Ordinal);
+    }
+
+    /// <summary>The arguments of other commands are readable in every language too, and what a reader cannot see is a code.</summary>
+    [Fact]
+    public async Task ApprovalsCommandShowsHiddenCharactersOfAnyCommandAsCodes()
+    {
+        using var http = new HttpClient(new FakeApiHandler(HttpStatusCode.OK, """
+            {"executionId":"exec-1","revision":6,"approvals":[
+              {"id":"approval-1","workItemName":"compose","requester":"Writer","commandType":"PublishArtifact","target":"execution:exec-1",
+               "arguments":{"content":"রহিম a\u202eb\u001b[2J"},"stage":"Policy","rule":"require-approval","role":"reviewer","status":"pending"}
+            ]}
+            """)) { BaseAddress = new Uri("http://localhost:5000") };
+        var stdout = new StringWriter();
+
+        Assert.Equal(0, await ApprovalsCommand.RunListAsync(["exec-1"], stdout, new StringWriter(), http));
+
+        Assert.Contains("""arguments: {"content":"রহিম a\u202eb\u001B[2J"}""", stdout.ToString(), StringComparison.Ordinal);
+    }
+
+    /// <summary>A run that waits for a person has not failed, and says how to go on (ADR-0064, point 4).</summary>
+    [Fact]
+    public async Task ALocalRunThatWaitsForAnApprovalSaysSo()
+    {
+        var folder = Directory.CreateTempSubdirectory("aos-waits-").FullName;
+        try
+        {
+            File.WriteAllText(Path.Combine(folder, "desk.aol"), """
+                module demo.refunds
+                capability Answer(order: Text) -> Text { effects none }
+                capability IssueRefund(order: Text) -> Text { effects write.external }
+                agent Clerk {
+                  role "You handle refunds."
+                  provides Answer
+                  uses IssueRefund
+                  autonomy { allow call allow publish require approval call IssueRefund by role manager }
+                }
+                application RefundDesk {
+                  requires role manager
+                  input order: Text
+                  objective Main achievement { work refund = Answer(order) by Clerk }
+                }
+                """);
+            File.WriteAllText(Path.Combine(folder, "tools.json"),
+                """{ "tools": { "IssueRefund": { "effect": "write.external", "method": "POST", "baseUrl": "http://127.0.0.1:1", "path": "/refund" } } }""");
+            File.WriteAllText(Path.Combine(folder, "turns.json"),
+                """{ "workItems": { "refund": [ { "toolCalls": [ { "id": "c1", "name": "IssueRefund", "arguments": "{\"order\":\"7\"}" } ] } ] } }""");
+            var stderr = new StringWriter();
+
+            var exit = await Cli.RunAsync(
+                ["run", "--local", Path.Combine(folder, "desk.aol"), "--offering", "o1", "--input", "7", "--turns", Path.Combine(folder, "turns.json"),
+                    "--tools", Path.Combine(folder, "tools.json"), "--execution", "desk-1"], new StringWriter(), stderr, new AgentOS.Kernel.State.InMemoryExecutionStore());
+
+            Assert.Equal(1, exit);
+            Assert.Contains("aos: progress of execution desk-1 so far:", stderr.ToString(), StringComparison.Ordinal);
+            Assert.Contains("waiting for a person — 'refund' is waiting for approval 'approval-1' from role 'manager' to call the tool 'IssueRefund'.", stderr.ToString(), StringComparison.Ordinal);
+            Assert.Contains("this run is not stored, so it cannot go on", stderr.ToString(), StringComparison.Ordinal);
+            Assert.DoesNotContain("failed", stderr.ToString(), StringComparison.Ordinal);
+        }
+        finally
+        {
+            Directory.Delete(folder, recursive: true);
+        }
+    }
+
     [Fact]
     public async Task ApprovalsCommandPassesStateAndShowsDecider()
     {
