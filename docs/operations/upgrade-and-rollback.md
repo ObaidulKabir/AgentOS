@@ -12,7 +12,7 @@ Check your AOL files for these before you upgrade. They are listed until the rel
 
 | Change | What to do |
 |---|---|
-| **A rule for one tool is now enforced.** `allow call X`, `deny call X` and `require approval call X` only gave a warning before. Now `deny call X` refuses the call, and `require approval call X` makes it wait | Check that each such rule says what you want. After an approval, a tool that only reads is called, and one that writes is held for review: that part is not finished yet |
+| **A rule for one tool is now enforced.** `allow call X`, `deny call X` and `require approval call X` only gave a warning before. Now `deny call X` refuses the call, and `require approval call X` makes it wait | Check that each such rule says what you want. After an approval, the tool gets that one call, with the arguments the approver saw |
 | **A `deny` or `require approval` rule about tools that would not protect now stops the application from starting.** Before, it only gave a warning. This is a rule with `tools with effects …`, one in an agent's `profile`, or one that the agent loses to another rule for the same action | The message names the rule. Write `deny tools`, or one `deny call X` for each tool, in the agent's own `autonomy` |
 | **A `run`, `read` or `write` rule must name something that is declared** (`AOL3046`). Before, `deny run Shell` compiled without a command called `Shell`, and denied nothing | Correct the name, declare the [command or workspace](../language/aol-reference.md#workspaces-and-commands), or remove the rule |
 | **An argument of `accept` must be the output of another work item, or the application's only input without a default** (`AOL3048`). Before, fixed text, an input with a default and the item's own output compiled too | Write fixed text into the evaluator's rubric. For the item's own draft, use `subject` in the contract |
@@ -21,6 +21,8 @@ Check your AOL files for these before you upgrade. They are listed until the rel
 | **A work item now receives every input its arguments name.** Before, it was sent only the first one, so its model calls were shorter | Check the application's `tokens` and `money` limits |
 | **A package that is built again gets a new identity**, because the compiler's version changed. A server does not resume an unfinished execution with it (`409`) | Keep the package you have until its executions have finished. Packages built by v0.1.0 still run |
 | **A refused tool call no longer fails the step.** The model is told that the call was refused and that nothing was sent, and it can go on | Nothing, unless you relied on the run failing. A denied tool is also no longer offered to the model |
+| **The key a tool receives has changed.** It is now 64 characters, and differs between executions. Before, it was `tool:<turn>:<request id>`, and two executions could send the same key | Nothing, unless a tool reads meaning from the key. A read that was cut off by the upgrade is sent again with the new key |
+| **A tool call has one more event**, `Capability.InvocationStarted`, and an approval event of a tool call no longer has a `commandHash` | Change a program that counts events or reads that hash |
 | **An answer must now fit its declared type.** When a capability returns anything but `Text`, the model is told the type and has to answer with JSON that fits it. Before, any text was published under the type's name. An application that declares a type and gets prose now fails after two more tries, and publishes nothing | Choose one. Keep the type, and take layout instructions out of the agent's `role`: the model then answers in that shape. Or declare `-> Text`, and the answer is published as before. `aos check` lists the work items that are checked |
 | **`aos check` refuses types and arguments that it accepted before**: a field that does not exist, such as `read.output.totl`; an argument that calculates with a result; a field named twice; a `where` rule that nothing can meet; and a result type with a `Ref` or a `Map` whose keys are not text | The codes AOL3049 to AOL3053 name the place. The [reference](../language/aol-reference.md#aol3049) says how to correct each. A package built earlier still runs, with a warning |
 | **A judge reads a typed result as text with a heading for each field.** Its calibration record was made with the subject as the model wrote it | Compare the subjects in your gold set with what `aos run` prints for the result. If they differ, change the set and [calibrate again](calibration.md). That makes one model call for each example |
@@ -28,7 +30,11 @@ Check your AOL files for these before you upgrade. They are listed until the rel
 
 An execution that is running during the upgrade goes on. A step that had begun is finished by the old rule, and its answer is not checked. If a later step names one field of such an answer, the execution fails and says so: start a new one.
 
-The migration adds one column that may be empty. Results published before the upgrade can still be read.
+A tool call that waited for approval before the upgrade can still be decided, but its arguments are not known. If it is approved and it writes, it is held for review and not sent. You can decide such calls before you upgrade.
+
+Never run an old server beside a new one on the same database. An old server does not send a write that a person approved on the new one, and holds it for review.
+
+The migrations add columns that may be empty. Results and tool calls from before the upgrade can still be read.
 
 To see the messages without a server, run `aos check` on each file, then run the application once with `aos run --local` and a recording.
 

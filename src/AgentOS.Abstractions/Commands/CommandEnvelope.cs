@@ -38,6 +38,7 @@ public static class CommandTypes
     public const string SwitchAgentProfile = "SwitchAgentProfile";
     public const string Allocate = "Allocate";
     public const string InvokeCapability = "InvokeCapability";
+    public const string BeginCapabilityInvocation = "BeginCapabilityInvocation";
     public const string CompleteCapabilityInvocation = "CompleteCapabilityInvocation";
     public const string DefineSpace = "DefineSpace";
     public const string PostInteraction = "PostInteraction";
@@ -81,6 +82,7 @@ public static class EventTypes
     public const string AllocationMade = "Allocation.Made";
     public const string AllocationInfeasible = "Allocation.Infeasible";
     public const string CapabilityInvocationRecorded = "Capability.InvocationRecorded";
+    public const string CapabilityInvocationStarted = "Capability.InvocationStarted";
     public const string CapabilityInvocationCompleted = "Capability.InvocationCompleted";
     public const string SpaceDefined = "Space.Defined";
     public const string SpaceInteractionPosted = "Space.InteractionPosted";
@@ -197,8 +199,18 @@ public sealed record ModelToolRequest(string Id, string Name, string ArgumentsJs
 /// <summary>
 /// Records the intent to call a capability (a tool) for one work item, before the Tool Gateway sends anything (ADR-0039).
 /// <see cref="IdempotencyKey"/> identifies the call within the work item, so a re-sent intent cannot be journaled twice.
+/// <see cref="ArgumentsJson"/> is what the tool will be sent, as <see cref="ToolArguments"/> writes it, so a person approves exactly that
+/// (ADR-0064, point 2). A call asked for before arguments were kept has none, and its stored text and its hash stay as they were.
 /// </summary>
-public sealed record InvokeCapabilityPayload(string WorkItemName, string Capability, string EffectClass, string IdempotencyKey) : CommandPayload;
+public sealed record InvokeCapabilityPayload(
+    string WorkItemName, string Capability, string EffectClass, string IdempotencyKey,
+    [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] string? ArgumentsJson = null) : CommandPayload;
+
+/// <summary>
+/// The runtime is about to send an admitted call (ADR-0064, point 3). It is accepted once for each call, in its own commit, so only one host
+/// sends it, and a call that was never sent can be told from one that may have been.
+/// </summary>
+public sealed record BeginCapabilityInvocationPayload(string WorkItemName, string IdempotencyKey) : CommandPayload;
 
 /// <summary>Records what the tool answered for a journaled capability call. Recovery reuses this and never sends the call again.</summary>
 public sealed record CompleteCapabilityInvocationPayload(string WorkItemName, string Capability, string IdempotencyKey, int Status, string Body) : CommandPayload;

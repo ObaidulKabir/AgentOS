@@ -539,8 +539,46 @@ deny call DeleteOrder
 
 - Both kinds of rule apply to a call, and the strictest one holds: `deny`, then `require approval`, then `allow`. A tool that no rule allows is denied, so `allow call FindOrder` alone allows that tool and no other. After `deny tools`, an `allow call X` has no effect.
 - A denied tool is not offered to the model. If the model asks for it anyway, the call is refused, nothing is sent, and the model is told so and can go on.
-- A call that needs approval waits, and nothing is sent. The other tool calls of the same turn are sent. The rule for the tool names who approves. **Not finished yet:** after an approval, a tool that only reads is called, but one that writes is held for review and not called.
+- A call that needs approval waits, and nothing is sent. The other tool calls of the same turn are sent. The rule for the tool names who approves. See [approve one tool call](#approve-one-tool-call).
 - A `deny` or `require approval` rule about tools that would not protect stops `aos run` and the server, with a message that names the rule. That is one with an effect filter (`tools with effects …`), one in a `profile`, or one that the agent does not keep because it keeps one rule for each action, unless the agent's other rules are as strict. An `allow` that cannot be used is a warning, because it only gives less.
+
+### Approve one tool call
+
+With the rule `require approval call IssueRefund by role manager within 2h`, a model that asks for a refund stops that step until a manager decides.
+
+Tools work in `aos run --local` only: a server does not offer them yet. An approval therefore needs both, on one PostgreSQL database (`AGENTOS_POSTGRES`):
+
+1. Run the application with `aos run --local`, `--tools` and `--execution exec-1`. It stops with `waiting for a person`.
+2. A server that [hosts the same application](#run-it) takes the decision. Its [access file](#callers-and-tokens) binds the role `manager` to people, and grants them `execution.read` and `approval.decide`.
+3. After the decision, run the same `aos run` command again. The step goes on where it stopped. After a refusal or a passed deadline the server may finish the step itself, because nothing has to be sent.
+
+The manager sees the tool and everything that would be sent:
+
+```text
+aos approvals exec-1 --principal alice
+approval-1 [refund, role=manager, from=Clerk, pending until 2026-12-31 11:00 UTC]: InvokeCapability on execution:exec-1 (Autonomy: require-approval)
+  tool: IssueRefund (write.external)
+  arguments: {"order":"7","amount":120.50}
+```
+
+**Approved.** The step goes on, and the tool gets one call with those arguments. The model then reads the tool's answer.
+
+```text
+aos approve exec-1 approval-1 --principal alice
+```
+
+**Refused.** Nothing is sent. The model is told so, with your reason, and can choose another way:
+
+```text
+aos refuse exec-1 approval-1 "Too much. Offer a voucher." --principal alice
+```
+
+- An approval is for one request. If the model asks again, even with the same arguments, the new request waits for its own approval.
+- If nobody decides in time, nothing is sent, and the model is told that the call was not approved in time.
+- Only people who hold the role see the arguments. Events, explanations and logs never contain them. The tool's answer is in the events, as before.
+- Characters that cannot be seen, or that change the reading direction, are shown as codes such as `\u202e`.
+- If the computer stops while a call that writes is being sent, Agent OS cannot know whether it arrived. It holds the step for review and does not send the call again. A call that only reads is sent again.
+- Every tool call has a key that stays the same if it is sent again. Set `idempotencyHeader` on an HTTP tool to send it, so that the tool can ignore a call it already has.
 
 ### Let agents run commands
 

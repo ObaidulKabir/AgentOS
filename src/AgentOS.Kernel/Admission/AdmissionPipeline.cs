@@ -156,6 +156,12 @@ public sealed class AdmissionPipeline
             return await RejectAsync(epoch, command, AdmissionStage.StateValidity, limitProblem.Rule, "conflict", limitProblem.Message, trace, appendToExecution: true, cancellationToken).ConfigureAwait(false);
         }
 
+        if (command.Payload is RecordToolAnswerPayload told && await IsStillForAPersonAsync(visible!, told, cancellationToken).ConfigureAwait(false))
+        {
+            return await RejectAsync(epoch, command, AdmissionStage.StateValidity, "tool-approval-open", "conflict",
+                "This tool call waits for a person's decision, or was approved.", trace, appendToExecution: true, cancellationToken).ConfigureAwait(false);
+        }
+
         trace.Add(new StageTrace(AdmissionStage.StateValidity, "state-allows", StageOutcome.Passed));
 
         // One command or one tool is checked under its own action, together with the rules for all of them (ADR-0058, ADR-0064).
@@ -597,7 +603,22 @@ public sealed class AdmissionPipeline
                     idempotencyKey = invoke.IdempotencyKey,
                 })),
                 command.ExpectedRevision ?? throw new InvalidOperationException("State stage requires a revision."),
-                new CapabilityCallJournal(invoke.WorkItemName, invoke.Capability, invoke.EffectClass, invoke.IdempotencyKey)),
+                // Without arguments it is a call from before they were kept. It has no mark, so a run treats it as before (ADR-0064, point 5).
+                new CapabilityCallJournal(invoke.WorkItemName, invoke.Capability, invoke.EffectClass, invoke.IdempotencyKey,
+                    ArgumentsJson: invoke.ArgumentsJson, Sending: invoke.ArgumentsJson is null ? null : false)),
+            BeginCapabilityInvocationPayload sending => new BeginCapabilityInvocationCommit(
+                command.Tenant,
+                command.ExecutionId,
+                record,
+                EventFor(command, EventTypes.CapabilityInvocationStarted, JsonSerializer.Serialize(new
+                {
+                    workItemName = sending.WorkItemName,
+                    capability = visible!.CapabilityCallOf(sending.WorkItemName, sending.IdempotencyKey)!.Capability,
+                    idempotencyKey = sending.IdempotencyKey,
+                })),
+                command.ExpectedRevision ?? throw new InvalidOperationException("State stage requires a revision."),
+                sending.WorkItemName,
+                sending.IdempotencyKey),
             CompleteCapabilityInvocationPayload answer => new CompleteCapabilityInvocationCommit(
                 command.Tenant,
                 command.ExecutionId,
@@ -1408,9 +1429,18 @@ public sealed class AdmissionPipeline
                     return false;
                 }
 
+                if (invoke.ArgumentsJson is not null && !ToolArguments.TryRead(invoke.ArgumentsJson, out _, out var unreadable))
+                {
+                    problem = new CheckProblem("arguments", unreadable);
+                    return false;
+                }
+
                 return CheckText(invoke.WorkItemName, "work-item-name", "Work item name", MaxNameLength, out problem)
                     && CheckText(invoke.Capability, "capability", "Capability name", MaxNameLength, out problem)
                     && CheckText(invoke.IdempotencyKey, "idempotency-key", "Capability call idempotency key", MaxIdempotencyKeyLength, out problem);
+            case CommandTypes.BeginCapabilityInvocation when command.Payload is BeginCapabilityInvocationPayload sending:
+                return CheckText(sending.WorkItemName, "work-item-name", "Work item name", MaxNameLength, out problem)
+                    && CheckText(sending.IdempotencyKey, "idempotency-key", "Capability call idempotency key", MaxIdempotencyKeyLength, out problem);
             case CommandTypes.CompleteCapabilityInvocation when command.Payload is CompleteCapabilityInvocationPayload answer:
                 if (answer.Status is < 100 or > 599)
                 {
@@ -1499,6 +1529,7 @@ public sealed class AdmissionPipeline
             case CommandTypes.DefineSpace:
             case CommandTypes.PostInteraction:
             case CommandTypes.InvokeCapability:
+            case CommandTypes.BeginCapabilityInvocation:
             case CommandTypes.CompleteCapabilityInvocation:
             case CommandTypes.Allocate:
             case CommandTypes.RecordArtifactIntegrityFailure:
@@ -1678,7 +1709,7 @@ public sealed class AdmissionPipeline
     /// <summary>
     /// State rules for a recorded tool answer (ADR-0043 decision 9): a built-in tool whose effect is an admitted command, for an open step,
     /// and once per call. For any other tool, only an error for a call that was never admitted, so no one can invent an answer for a call
-    /// that was not made, or replace one a person is still deciding or has approved (ADR-0064, point 7).
+    /// that was not made (ADR-0064, point 7). <see cref="IsStillForAPersonAsync"/> is the rule for one that asked for an approval.
     /// </summary>
     private static bool TryCheckToolAnswer(CommandEnvelope command, ExecutionState? visible, RecordToolAnswerPayload answer, out CheckProblem problem)
     {
@@ -1688,20 +1719,10 @@ public sealed class AdmissionPipeline
             return false;
         }
 
-        if (!BuiltInTools.AnswersByRecord(answer.Tool))
+        if (!BuiltInTools.AnswersByRecord(answer.Tool) && answer.Status < 400)
         {
-            if (answer.Status < 400)
-            {
-                problem = new CheckProblem("tool-not-recorded", "Without an admitted call, only the refusal of a tool is recorded, never a result.");
-                return false;
-            }
-
-            if ((visible!.Approvals ?? []).Any(approval => approval.Status is ApprovalStatus.Pending or ApprovalStatus.Approved
-                && approval.Command.Payload is InvokeCapabilityPayload parked && parked.WorkItemName == answer.WorkItemName && parked.IdempotencyKey == answer.CallKey))
-            {
-                problem = new CheckProblem("tool-approval-open", "This tool call waits for a person's decision, or was approved.");
-                return false;
-            }
+            problem = new CheckProblem("tool-not-recorded", "Without an admitted call, only the refusal of a tool is recorded, never a result.");
+            return false;
         }
 
         if (!visible!.Steps.Any(step => step.WorkItemName == answer.WorkItemName && step.Outcome is null))
@@ -1726,6 +1747,21 @@ public sealed class AdmissionPipeline
 
         return true;
     }
+
+    /// <summary>
+    /// Whether a tool call still waits for a person, or was approved, so that the runtime may not answer it itself. The exception is an
+    /// approved call that was refused when it was checked again: nothing will ever send it (ADR-0064, point 7). The newest request counts,
+    /// because one approval can lead to a second one at the policy stage.
+    /// </summary>
+    private async Task<bool> IsStillForAPersonAsync(ExecutionState state, RecordToolAnswerPayload answer, CancellationToken cancellationToken) =>
+        (state.Approvals ?? []).LastOrDefault(approval => approval.Command.Payload is InvokeCapabilityPayload parked
+            && parked.WorkItemName == answer.WorkItemName && parked.IdempotencyKey == answer.CallKey) switch
+        {
+            { Status: ApprovalStatus.Pending } => true,
+            { Status: ApprovalStatus.Approved } approved =>
+                await _store.FindIdempotencyAsync(state.Tenant, approved.ResolutionKey, cancellationToken).ConfigureAwait(false) is not { Accepted: false, RejectionCode: not "approval-required" },
+            _ => false,
+        };
 
     private static bool TryCheckChoices(IReadOnlyList<string>? choices, out CheckProblem problem)
     {
@@ -1849,7 +1885,7 @@ public sealed class AdmissionPipeline
             {
                 approvalId,
                 commandType = command.Type,
-                commandHash = hash,
+                commandHash = HashForReaders(command, hash),
                 stage = requestingStage.ToString(),
                 rule,
                 role,
@@ -1868,6 +1904,12 @@ public sealed class AdmissionPipeline
             _ => throw new InvalidOperationException($"Unexpected commit outcome {outcome.Kind}."),
         };
     }
+
+    /// <summary>
+    /// The hash of a parked command for the event stream, which is read more widely than the approver's role. A tool call has none: a short
+    /// argument, such as an amount, can be guessed from its hash (ADR-0064, point 6).
+    /// </summary>
+    private static string? HashForReaders(CommandEnvelope command, string hash) => command.Payload is InvokeCapabilityPayload ? null : hash;
 
     /// <summary>
     /// State rules for deciding a parked approval (ADR-0056, decision 3): an agent never decides, the execution runs, the
@@ -1936,7 +1978,7 @@ public sealed class AdmissionPipeline
                 approved = decide.Approved,
                 decider = command.Issuer!.Id.Value,
                 reason = decide.Reason,
-                commandHash = approval.CommandHash,
+                commandHash = HashForReaders(approval.Command, approval.CommandHash),
             })),
             command.ExpectedRevision ?? throw new InvalidOperationException("State stage requires a revision."),
             approval.Id,
@@ -1968,6 +2010,9 @@ public sealed class AdmissionPipeline
 
     /// <summary>The workspace a declared command runs in, or null when the application does not declare the command (ADR-0058).</summary>
     public string? WorkspaceOf(string commandName) => _catalog.Command(commandName)?.Workspace;
+
+    /// <summary>Whether an agent may ask for a tool, perhaps with an approval. Admission still decides each call (ADR-0064).</summary>
+    public bool MayCall(PrincipalId agent, string toolName) => _catalog.MayCall(agent, toolName);
 
     /// <summary>Finishes a decision that committed before the host stopped. Re-read state and use the same result key as the deciding call.</summary>
     public async Task RecoverApprovalResolutionAsync(TenantId tenant, PendingApprovalResolution pending, CancellationToken cancellationToken = default)
@@ -2286,6 +2331,9 @@ public sealed class AdmissionPipeline
                 return false;
             case CompleteCapabilityInvocationPayload answer when visible.CapabilityCallOf(answer.WorkItemName, answer.IdempotencyKey)!.Status is not null:
                 problem = new CheckProblem("capability-call-completed", "This capability call already has a recorded answer.");
+                return false;
+            case CompleteCapabilityInvocationPayload answer when visible.CapabilityCallOf(answer.WorkItemName, answer.IdempotencyKey)!.Sending == false:
+                problem = new CheckProblem("capability-call-not-started", "This capability call was not marked as being sent, so it has no answer.");
                 return false;
             case PublishArtifactPayload when visible is null:
                 problem = new CheckProblem("execution-missing", "Execution does not exist.");
@@ -3016,6 +3064,11 @@ public sealed class AdmissionPipeline
             return TryCheckRunCommand(command, visible, runCmd, out problem);
         }
 
+        if (command.Payload is BeginCapabilityInvocationPayload sending)
+        {
+            return TryCheckBeginInvocation(command, visible, sending, out problem);
+        }
+
         if (command.Payload is BeginCommandRunPayload starting)
         {
             return TryCheckCommandRecord(command, visible, starting.WorkItemName, starting.CallKey, started: false, out problem);
@@ -3444,6 +3497,35 @@ public sealed class AdmissionPipeline
         return true;
     }
 
+    /// <summary>The runtime marks an admitted call as being sent, once (ADR-0064, point 3). A call from before the mark was kept never gets one.</summary>
+    private static bool TryCheckBeginInvocation(CommandEnvelope command, ExecutionState? visible, BeginCapabilityInvocationPayload sending, out CheckProblem problem)
+    {
+        if (command.Issuer!.Origin != CommandOrigin.System)
+        {
+            problem = new CheckProblem("capability-record-not-runtime", "Only the runtime records that a tool call is being sent.");
+            return false;
+        }
+
+        if (!TryCheckRunning(command, visible, out problem))
+        {
+            return false;
+        }
+
+        if (visible!.CapabilityCallOf(sending.WorkItemName, sending.IdempotencyKey) is not { } call)
+        {
+            problem = new CheckProblem("capability-call-missing", "No capability call is journaled under this key.");
+            return false;
+        }
+
+        if (call is not { Status: null, Sending: false })
+        {
+            problem = new CheckProblem("capability-call-started", "This capability call was already sent, or never had a mark; it is not marked again.");
+            return false;
+        }
+
+        return true;
+    }
+
     /// <summary>
     /// State rules for the runtime's own record of a command (ADR-0058, decision 5): it was admitted, it starts once, and its result is
     /// recorded once, after it started. Only the runtime writes this record, so an agent can never claim a result.
@@ -3583,6 +3665,7 @@ public sealed class AdmissionPipeline
         CommandTypes.Allocate => AdmissionActions.Allocate,
         CommandTypes.InvokeCapability => AdmissionActions.CapabilityInvoke,
         // The rule for a tool decides whether a call is made, never whether the answer that came back is kept (ADR-0064, point 3).
+        CommandTypes.BeginCapabilityInvocation => AdmissionActions.RecordStep,
         CommandTypes.CompleteCapabilityInvocation => AdmissionActions.RecordStep,
         CommandTypes.DefineSpace => AdmissionActions.DefineSpace,
         CommandTypes.PostInteraction => AdmissionActions.Message,

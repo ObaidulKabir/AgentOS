@@ -123,7 +123,11 @@ public sealed class ExecutionWorker : BackgroundService
                 await _questions.AcknowledgeQuestionResumeAsync(run.ExecutionId, revision, stoppingToken).ConfigureAwait(false);
             }
 
-            if (!result.Completed)
+            if (result.QuestionPending || result.ApprovalPending)
+            {
+                _logger.LogInformation("Execution {ExecutionId} waits for a person: {Waiting}", run.ExecutionId.Value, result.Failure);
+            }
+            else if (!result.Completed)
             {
                 _logger.LogWarning("Execution {ExecutionId} stopped: {Failure}", run.ExecutionId.Value, result.Failure);
             }

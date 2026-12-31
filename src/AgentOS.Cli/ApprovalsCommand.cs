@@ -1,4 +1,6 @@
+using System.Text.Encodings.Web;
 using System.Text.Json;
+using AgentOS.Abstractions;
 using AgentOS.Client;
 
 namespace AgentOS.Cli;
@@ -10,6 +12,8 @@ namespace AgentOS.Cli;
 /// </summary>
 public static class ApprovalsCommand
 {
+    private static readonly JsonSerializerOptions Readable = new() { Encoder = JavaScriptEncoder.UnsafeRelaxedJsonEscaping };
+
     private const string ListUsage =
         "aos: usage: aos approvals <execution> [--state pending|decided|all] [--api <url>] [--token <token>] [--tenant <id>] [--principal <id>]";
 
@@ -50,7 +54,18 @@ public static class ApprovalsCommand
                 };
                 stdout.WriteLine(
                     $"{approval.Id} [{step}role={approval.Role}, from={approval.Requester}, {status}]: {approval.CommandType} on {approval.Target} ({approval.Stage}: {approval.Rule})");
-                stdout.WriteLine($"  arguments: {JsonSerializer.Serialize(approval.Arguments)}");
+                if (approval.ToolCall is { } call)
+                {
+                    stdout.WriteLine($"  tool: {Shown(call.Tool)} ({Shown(call.EffectClass)})");
+                    stdout.WriteLine(call.ArgumentsJson is { } sent
+                        ? $"  arguments: {ToolArguments.ShowHidden(sent)}"
+                        : "  arguments: not known. The call was asked for before AgentOS kept them; if you approve it and it writes, it is held for review and not sent.");
+                }
+                else
+                {
+                    stdout.WriteLine($"  arguments: {Shown(approval.Arguments)}");
+                }
+
                 if (!string.IsNullOrWhiteSpace(approval.Reason))
                 {
                     stdout.WriteLine($"  reason: {approval.Reason}");
@@ -65,6 +80,9 @@ public static class ApprovalsCommand
             return 1;
         }
     }
+
+    /// <summary>Letters of every language as they are, and what a reader cannot see as codes (ADR-0064, point 6).</summary>
+    private static string Shown<T>(T value) => ToolArguments.ShowHidden(value is string text ? text : JsonSerializer.Serialize(value, Readable));
 
     public static Task<int> RunApproveAsync(
         string[] args, TextWriter stdout, TextWriter stderr, HttpClient? httpClient = null, CancellationToken cancellationToken = default) =>
