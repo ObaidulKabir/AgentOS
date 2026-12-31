@@ -2,7 +2,7 @@
 
 | Field | Value |
 |---|---|
-| Status | Accepted (2026-12-30), with the answers under "Questions decided". The first of the three build items is built: see "Built so far". The other two stay on hold until the owner accepts their risk and lifts the hold |
+| Status | Accepted (2026-12-30), with the answers under "Questions decided". The first two of the three build items are built: see "Built so far". AOS-W-SERVER-TOOLS stays on hold until the owner accepts its risk and lifts the hold |
 | Date | 2026-12-30 |
 | Affects | AOL §4.2 (`call <Capability>` in autonomy and policy); Runtime §9.3 (Tool Gateway), §10.3; Domain Model §11.4 (approval), §13 (commands and events) |
 | Amends | [ADR-0039](0039-tool-gateway-and-capability-invocation.md): what an admitted call carries, when it is marked as sent, who records its answer, and the key a tool receives. [ADR-0056](0056-approvals-and-questions-to-people.md): what an approver sees of a tool call, and how a waiting step wakes up |
@@ -214,8 +214,6 @@ Rules about other actions, such as `read` and `write`, keep their warnings.
 | AOS-W-APPROVE-TOOL-CALL | 2 to 7, except what the first item builds |
 | AOS-W-SERVER-TOOLS | None of these points. It needs both, so that a server never offers a tool whose rule is not enforced |
 
-After the first item alone, an approved write is still held for review. That is safe.
-
 ## Built so far
 
 AOS-W-TOOL-RULES-ENFORCED built its points with these details:
@@ -226,6 +224,20 @@ AOS-W-TOOL-RULES-ENFORCED built its points with these details:
 - **At least as strict** means that adding the rule to the agent's own would change nothing: the same verdict, the same approver and the same deadline for every tool it is about.
 - **Delegation.** "May not have more than its delegator" (ADR-0051, rule 3) is now compared tool by tool. An agent that may call every tool is wider than one that is denied X.
 - **Commands** use the same code for "one, and all of them". Their rules did not change.
+
+AOS-W-APPROVE-TOOL-CALL built its points with these details:
+
+- **Hidden characters** are turned into codes when the arguments are read (point 2), not only when they are shown. In JSON a code means the same character, so the approver, the journal and the tool have one text. A number keeps the digits the model wrote.
+- **The kernel checks the arguments too.** It refuses a call whose arguments are not one readable object, whoever issues it.
+- **A call without arguments is a call from before.** It gets no `sending` mark, so a host that resumes it treats it by the first row of point 5.
+- **An answer needs the mark.** `CompleteCapabilityInvocation` is refused for a call that was never marked as being sent.
+- **Two approvals for one call.** An agent's rule and the application's policy can each ask. The newest request decides what the step waits for and what the model is told.
+- **Requests with one id** get `-2`, `-3` and so on after it (point 4), before the turn is recorded.
+- **An explanation** also lists the request that waits, and links a tool call to its approval.
+- **The in-memory store** now wakes a waiting step and finishes an interrupted decision, as PostgreSQL did.
+- **A host without the tool.** A decision wakes the step on whichever host is up, and today a server offers no tools. Such a host does not mark an approved call, so the approval is kept for a host that can send it.
+- **Waiting is not failing.** `aos run` says that it waits for a person and how to go on, and the server logs it as information.
+- **Old approvals.** `aos approvals` says that the arguments of a call asked for before the change are not known, and that an approved write is then held.
 
 ## How each criterion is met
 

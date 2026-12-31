@@ -64,9 +64,12 @@ public sealed record ModelCallJournal(
 /// <summary>
 /// A capability (tool) call for one work item. <see cref="Status"/> and <see cref="Body"/> are null until the
 /// answer is recorded. Recovery reuses a recorded answer and does not send the call again (ADR-0014, ADR-0039).
+/// <see cref="ArgumentsJson"/> is what is sent, and <see cref="Sending"/> says whether sending has begun (ADR-0064, points 2 and 3). Both
+/// are null for a call the runtime answered itself, and for one admitted before they were kept.
 /// </summary>
 public sealed record CapabilityCallJournal(
-    string WorkItemName, string Capability, string EffectClass, string IdempotencyKey, int? Status = null, string? Body = null);
+    string WorkItemName, string Capability, string EffectClass, string IdempotencyKey, int? Status = null, string? Body = null,
+    string? ArgumentsJson = null, bool? Sending = null);
 
 /// <summary>A collaboration space for one execution: its name, its pattern and its members (ADR-0042).</summary>
 public sealed record SpaceDefinition(string Name, string Pattern, IReadOnlyList<string> Members);

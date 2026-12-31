@@ -373,7 +373,7 @@ public abstract class TypedResultScenarios
         await Assert.ThrowsAsync<HostStoppedException>(() => Run(new Script(Fitting()), stopsBefore: request => request is BeginStepCommit begin && begin.Step.WorkItemName == "pay"));
 
         // 'total' is now inside a record that the published result does not have.
-        var changed = Deploy(Source
+        var changed = Deploy(Source.ReplaceLineEndings("\n")
             .Replace("total: Decimal }\nartifact Payment", "sum: Sum }\ntype Sum { total: Decimal }\nartifact Payment", StringComparison.Ordinal)
             .Replace("read.output.total", "read.output.sum.total", StringComparison.Ordinal));
         var (result, state) = await Run(new Script(Fitting()), changed);

@@ -189,6 +189,11 @@ public sealed class PostgresExecutionStore : IExecutionStore, ITimerStore, IExte
         if (await ScalarAsync(connection, modelCallRequesterColumn, cancellationToken).ConfigureAwait(false) is null)
             await ApplyAsync("0037_model_call_requester.sql").ConfigureAwait(false);
 
+        const string sendingColumn =
+            "select 1 from information_schema.columns where table_schema = 'kernel' and table_name = 'capability_call' and column_name = 'sending'";
+        if (await ScalarAsync(connection, sendingColumn, cancellationToken).ConfigureAwait(false) is null)
+            await ApplyAsync("0038_tool_call_arguments.sql").ConfigureAwait(false);
+
         const string failureColumn =
             "select 1 from information_schema.columns where table_schema = 'kernel' and table_name = 'model_call' and column_name = 'failed_attempts'";
         if (await ScalarAsync(connection, failureColumn, cancellationToken).ConfigureAwait(false) is null)
@@ -431,10 +436,7 @@ public sealed class PostgresExecutionStore : IExecutionStore, ITimerStore, IExte
 
         // The API already drains revision-fenced wakeups for people waiting on questions. A
         // finished approval uses the same durable wakeup so it can also continue after a restart.
-        if (outcome.State is { Phase: ExecutionPhase.Running } runnable
-            && (request is EndTimerCommit { Expiry: not null }
-                || (request.Idempotency.Key.StartsWith(ApprovalRequest.ResolutionKeyPrefix, StringComparison.Ordinal)
-                    && request.Idempotency.RejectionCode != "approval-required")))
+        if (outcome.State is { Phase: ExecutionPhase.Running } runnable && ApprovalWakeup.IsDue(request))
         {
             await MarkQuestionResumeAsync(connection, tx, runnable.Id, runnable.Revision, cancellationToken).ConfigureAwait(false);
         }
@@ -569,13 +571,26 @@ public sealed class PostgresExecutionStore : IExecutionStore, ITimerStore, IExte
 
                 await ExecuteAsync(connection, tx, ct,
                     """
-                    insert into kernel.capability_call (execution_id, ordinal, work_item_name, capability, effect_class, idempotency_key, status, body)
-                    values ($1, $2, $3, $4, $5, $6, $7, $8)
+                    insert into kernel.capability_call (execution_id, ordinal, work_item_name, capability, effect_class, idempotency_key, status, body, arguments_json, sending)
+                    values ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10)
                     """,
                     invoke.ExecutionId.Value, (invoking.CapabilityCalls?.Count ?? 0) + 1, invoke.Call.WorkItemName, invoke.Call.Capability,
-                    invoke.Call.EffectClass, invoke.Call.IdempotencyKey, invoke.Call.Status, invoke.Call.Body).ConfigureAwait(false);
+                    invoke.Call.EffectClass, invoke.Call.IdempotencyKey, invoke.Call.Status, invoke.Call.Body, invoke.Call.ArgumentsJson, invoke.Call.Sending).ConfigureAwait(false);
                 await AdvanceAsync(connection, tx, invoke, invoking.Phase, invoking.Revision + 1, ct).ConfigureAwait(false);
                 return await CommittedAsync(connection, tx, invoke, ct).ConfigureAwait(false);
+
+            case BeginCapabilityInvocationCommit begin:
+                var starting = await LockExecutionAsync(connection, tx, begin.ExecutionId, ct).ConfigureAwait(false);
+                if (starting is null || starting.Tenant != begin.Tenant || starting.Revision != begin.ExpectedRevision
+                    || starting.Phase != ExecutionPhase.Running
+                    || starting.CapabilityCallOf(begin.WorkItemName, begin.IdempotencyKey) is not { Status: null, Sending: false })
+                    return new CommitOutcome(CommitOutcomeKind.Conflict, null, null);
+
+                await ExecuteAsync(connection, tx, ct,
+                    "update kernel.capability_call set sending = true where execution_id = $1 and work_item_name = $2 and idempotency_key = $3",
+                    begin.ExecutionId.Value, begin.WorkItemName, begin.IdempotencyKey).ConfigureAwait(false);
+                await AdvanceAsync(connection, tx, begin, starting.Phase, starting.Revision + 1, ct).ConfigureAwait(false);
+                return await CommittedAsync(connection, tx, begin, ct).ConfigureAwait(false);
 
             case CompleteCapabilityInvocationCommit answer:
                 var answering = await LockExecutionAsync(connection, tx, answer.ExecutionId, ct).ConfigureAwait(false);
@@ -1307,7 +1322,7 @@ public sealed class PostgresExecutionStore : IExecutionStore, ITimerStore, IExte
     {
         await using var command = new NpgsqlCommand(
             """
-            select work_item_name, capability, effect_class, idempotency_key, status, body
+            select work_item_name, capability, effect_class, idempotency_key, status, body, arguments_json, sending
             from kernel.capability_call where execution_id = $1 order by ordinal
             """,
             connection, tx);
@@ -1319,7 +1334,9 @@ public sealed class PostgresExecutionStore : IExecutionStore, ITimerStore, IExte
             items.Add(new CapabilityCallJournal(
                 reader.GetString(0), reader.GetString(1), reader.GetString(2), reader.GetString(3),
                 await reader.IsDBNullAsync(4, ct).ConfigureAwait(false) ? null : reader.GetInt32(4),
-                await reader.IsDBNullAsync(5, ct).ConfigureAwait(false) ? null : reader.GetString(5)));
+                await reader.IsDBNullAsync(5, ct).ConfigureAwait(false) ? null : reader.GetString(5),
+                await reader.IsDBNullAsync(6, ct).ConfigureAwait(false) ? null : reader.GetString(6),
+                await reader.IsDBNullAsync(7, ct).ConfigureAwait(false) ? null : reader.GetBoolean(7)));
         }
 
         return items.ToArray();

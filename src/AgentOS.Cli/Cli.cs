@@ -808,11 +808,21 @@ public static class Cli
 
         if (!result.Completed || state is null)
         {
+            var waits = result.QuestionPending || result.ApprovalPending;
             // Many failures carry no state, so the store is asked. The reason comes last, where it is seen after long work.
             state = await store.FindExecutionAsync(executionId, cancellationToken).ConfigureAwait(false) ?? state;
             if (state is not null && state.Tenant == deployment.Tenant)
             {
-                RunProgress.Write(state, await store.ExecutionEventsAsync(executionId, cancellationToken: cancellationToken).ConfigureAwait(false), deployment.Results, stderr);
+                RunProgress.Write(state, await store.ExecutionEventsAsync(executionId, cancellationToken: cancellationToken).ConfigureAwait(false), deployment.Results, stderr, waits);
+            }
+
+            if (waits)
+            {
+                stderr.WriteLine($"aos: waiting for a person — {result.Failure}");
+                stderr.WriteLine(store is InMemoryExecutionStore
+                    ? "aos: this run is not stored, so it cannot go on. Set AGENTOS_POSTGRES to keep a run that waits"
+                    : $"aos: after the decision, run the same command with --execution {executionId.Value} to go on");
+                return 1;
             }
 
             stderr.WriteLine($"aos: run failed — {result.Failure}");

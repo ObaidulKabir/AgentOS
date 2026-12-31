@@ -196,7 +196,25 @@ public sealed record ExecutionApproval(
 {
     /// <summary>Whether it still waits for a decision.</summary>
     public bool IsPending => Status == "pending";
+
+    /// <summary>The tool call asked for, when the command is one: the tool and everything it will be sent. Null for any other command.</summary>
+    [JsonIgnore]
+    public RequestedToolCall? ToolCall =>
+        CommandType == "InvokeCapability" && Arguments.ValueKind == JsonValueKind.Object && Text("capability") is { } tool
+            ? new RequestedToolCall(tool, Text("effectClass") ?? "", Text("argumentsJson"))
+            : null;
+
+    private string? Text(string name) => Arguments.TryGetProperty(name, out var value) && value.ValueKind == JsonValueKind.String ? value.GetString() : null;
 }
+
+/// <summary>A tool call that waits, or waited, for a person's approval.</summary>
+/// <param name="Tool">The tool's name.</param>
+/// <param name="EffectClass">What the tool is declared to do, such as <c>write.external</c>.</param>
+/// <param name="ArgumentsJson">
+/// The arguments, as the one JSON object that is sent if the call is approved. Characters that a reader cannot see are written as codes.
+/// Null for a call that was asked for before arguments were kept: they are not known.
+/// </param>
+public sealed record RequestedToolCall(string Tool, string EffectClass, string? ArgumentsJson);
 
 /// <summary>The approvals of an execution that the calling principal may decide.</summary>
 public sealed record ApprovalList(string ExecutionId, long Revision, IReadOnlyList<ExecutionApproval> Approvals);

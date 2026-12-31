@@ -7,7 +7,7 @@ namespace AgentOS.Kernel.State;
 /// processes an execution's commits serially (ADR-0003). PostgreSQL replaces this behind the
 /// same port; callers should not depend on it being in memory.
 /// </summary>
-public sealed class InMemoryExecutionStore : IExecutionStore, ITimerStore, IExternalDelegationStore, IQuestionResumeStore
+public sealed class InMemoryExecutionStore : IExecutionStore, ITimerStore, IExternalDelegationStore, IQuestionResumeStore, IApprovalRecoveryStore
 {
     private readonly object _gate = new();
     private long _epoch = 1;
@@ -93,6 +93,24 @@ public sealed class InMemoryExecutionStore : IExecutionStore, ITimerStore, IExte
         return Task.CompletedTask;
     }
 
+    public Task<IReadOnlyList<PendingApprovalResolution>> PendingApprovalResolutionsAsync(
+        TenantId tenant, string applicationName, PackageRef? package, int limit, CancellationToken cancellationToken = default)
+    {
+        lock (_gate)
+        {
+            IReadOnlyList<PendingApprovalResolution> pending = _executions.Values
+                .Where(state => state.Phase == ExecutionPhase.Running && state.Tenant == tenant && state.ApplicationName == applicationName && Equals(state.Package, package))
+                .SelectMany(state => (state.Approvals ?? [])
+                    .Where(approval => approval.Status is ApprovalStatus.Approved or ApprovalStatus.Refused && !_idempotency.ContainsKey((tenant, approval.ResolutionKey)))
+                    .Select(approval => (approval.Deadline, Resolution: new PendingApprovalResolution(state.Id, approval.Id))))
+                .OrderBy(entry => entry.Deadline)
+                .Take(limit)
+                .Select(entry => entry.Resolution)
+                .ToArray();
+            return Task.FromResult(pending);
+        }
+    }
+
     public Task<IReadOnlyList<EventEnvelope>> TenantRejectionsAsync(TenantId tenant, CancellationToken cancellationToken = default)
     {
         lock (_gate)
@@ -138,7 +156,16 @@ public sealed class InMemoryExecutionStore : IExecutionStore, ITimerStore, IExte
     {
         ArgumentNullException.ThrowIfNull(request);
         cancellationToken.ThrowIfCancellationRequested();
-        return Task.FromResult(Commit(expectedEpoch, request));
+        lock (_gate)
+        {
+            var outcome = Commit(expectedEpoch, request);
+            if (outcome is { Kind: CommitOutcomeKind.Committed, State: { Phase: ExecutionPhase.Running } runnable } && ApprovalWakeup.IsDue(request))
+            {
+                _questionResumes[runnable.Id] = runnable.Revision;
+            }
+
+            return Task.FromResult(outcome);
+        }
     }
 
     private CommitOutcome Commit(long expectedEpoch, CommitRequest request)
@@ -290,6 +317,28 @@ public sealed class InMemoryExecutionStore : IExecutionStore, ITimerStore, IExte
                     _executions[invoked.Id] = invoked;
                     _idempotency[idemKey] = invoke.Idempotency;
                     return new CommitOutcome(CommitOutcomeKind.Committed, invoke.Idempotency, invoked);
+
+                case BeginCapabilityInvocationCommit begin:
+                    if (!_executions.TryGetValue(begin.ExecutionId, out var starting)
+                        || starting.Tenant != begin.Tenant
+                        || starting.Revision != begin.ExpectedRevision
+                        || starting.Phase != ExecutionPhase.Running
+                        || starting.CapabilityCallOf(begin.WorkItemName, begin.IdempotencyKey) is not { Status: null, Sending: false })
+                    {
+                        return new CommitOutcome(CommitOutcomeKind.Conflict, null, null);
+                    }
+
+                    var sending = starting with
+                    {
+                        CapabilityCalls = starting.CapabilityCalls!
+                            .Select(c => c.WorkItemName == begin.WorkItemName && c.IdempotencyKey == begin.IdempotencyKey ? c with { Sending = true } : c)
+                            .ToArray(),
+                        Revision = starting.Revision + 1,
+                    };
+                    AppendExecution(sending, begin.Event, sending.Revision);
+                    _executions[sending.Id] = sending;
+                    _idempotency[idemKey] = begin.Idempotency;
+                    return new CommitOutcome(CommitOutcomeKind.Committed, begin.Idempotency, sending);
 
                 case CompleteCapabilityInvocationCommit answer:
                     var journaled = _executions.TryGetValue(answer.ExecutionId, out var answering)

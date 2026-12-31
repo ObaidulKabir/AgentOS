@@ -34,6 +34,7 @@ public class ApprovalClientTests
         Assert.Equal("PublishArtifact", approval.CommandType);
         Assert.Equal("execution:exec-sdk-a1", approval.Target);
         Assert.Equal("Release notes v1", approval.Arguments.GetProperty("content").GetString());
+        Assert.Null(approval.ToolCall);
         Assert.Equal("reviewer", approval.Role);
         Assert.True(approval.IsPending);
         Assert.NotNull(approval.Deadline);
@@ -62,6 +63,20 @@ public class ApprovalClientTests
         Assert.Equal("approved", done.Status);
         Assert.Equal("alice", done.Decider);
         Assert.Equal("Fine.", done.Reason);
+    }
+
+    [Theory]
+    [InlineData("""{"order":"7","amount":120.50}""")]
+    [InlineData(null)]
+    public async Task AToolCallIsReadFromAnApprovalWithTheArgumentsThatWouldBeSent(string? arguments)
+    {
+        await using var host = await Host.StartAsync();
+        await host.ParkToolCallAsync("exec-sdk-tool", arguments);
+
+        var approval = Assert.Single((await host.ClientFor("alice").ListApprovalsAsync("exec-sdk-tool")).Approvals);
+
+        Assert.Equal(new RequestedToolCall("IssueRefund", "write.external", arguments), approval.ToolCall);
+        Assert.Empty((await host.ClientFor("bob").ListApprovalsAsync("exec-sdk-tool")).Approvals);
     }
 
     private sealed class Host : IAsyncDisposable
@@ -102,9 +117,18 @@ public class ApprovalClientTests
                 [
                     new Grant(Acme, HostPrincipal.Id, AdmissionActions.StartExecution),
                     new Grant(Acme, Writer.Id, AdmissionActions.PublishArtifact),
+                    new Grant(Acme, Writer.Id, AdmissionActions.CapabilityInvoke),
                 ],
-                autonomy: [new AutonomyConstraint(Writer.Id, AdmissionActions.PublishArtifact, AutonomyVerdict.Allow)],
-                policies: [new PolicyConstraint(AdmissionActions.PublishArtifact, AutonomyVerdict.RequireApproval, Role: "reviewer")])
+                autonomy:
+                [
+                    new AutonomyConstraint(Writer.Id, AdmissionActions.PublishArtifact, AutonomyVerdict.Allow),
+                    new AutonomyConstraint(Writer.Id, AdmissionActions.CapabilityInvoke, AutonomyVerdict.Allow),
+                ],
+                policies:
+                [
+                    new PolicyConstraint(AdmissionActions.PublishArtifact, AutonomyVerdict.RequireApproval, Role: "reviewer"),
+                    new PolicyConstraint(AdmissionActions.InvokeTool("IssueRefund"), AutonomyVerdict.RequireApproval, Role: "reviewer"),
+                ])
                 .WithAccess(registry);
             var store = new InMemoryExecutionStore();
             var pipeline = new AdmissionPipeline(store, catalog);
@@ -120,6 +144,17 @@ public class ApprovalClientTests
             Assert.True(started.Accepted, started.Message);
             var parked = await Pipeline.SubmitAsync(Cmd($"publish-{executionId}-compose", started.State!.Revision, CommandTypes.PublishArtifact, Writer, executionId,
                 new PublishArtifactPayload("compose", "text", "offering-1", content)));
+            Assert.Equal("approval-required", parked.RejectionCode);
+        }
+
+        /// <summary>Starts an execution and has the agent ask for the tool <c>IssueRefund</c>, which the policy parks for a reviewer.</summary>
+        public async Task ParkToolCallAsync(string executionId, string? argumentsJson)
+        {
+            var started = await Pipeline.SubmitAsync(Cmd($"start-{executionId}", null, CommandTypes.StartExecution, HostPrincipal, executionId,
+                new StartExecutionPayload(App, "Refund")));
+            Assert.True(started.Accepted, started.Message);
+            var parked = await Pipeline.SubmitAsync(Cmd($"invoke:{executionId}:compose:tool:1:c1", started.State!.Revision, CommandTypes.InvokeCapability, Writer, executionId,
+                new InvokeCapabilityPayload("compose", "IssueRefund", "write.external", "tool:1:c1", argumentsJson)));
             Assert.Equal("approval-required", parked.RejectionCode);
         }
 

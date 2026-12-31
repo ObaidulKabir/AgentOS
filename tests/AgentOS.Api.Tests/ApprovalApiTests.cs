@@ -135,6 +135,53 @@ public class ApprovalApiTests
         Assert.Null(summary.Readmitted);
     }
 
+    /// <summary>ADR-0064, point 6: a role holder sees everything that is sent. Everyone who may read the execution sees only that it was withheld.</summary>
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task TheArgumentsOfAToolCallAreShownToARoleHolderAndWithheldEverywhereElse(bool approved)
+    {
+        await using var host = await ApprovalHost.StartAsync();
+        const string id = "exec-appr-tool";
+        const string marker = "ZEBRA-4711";
+        const string arguments = $$"""{"order":"{{marker}}","amount":120.50}""";
+        await host.ParkToolCallAsync(id, arguments);
+
+        var list = await host.ClientFor(Acme, "alice").GetFromJsonAsync<ApprovalListResponse>($"/v1/executions/{id}/approvals", Json);
+        var shown = Assert.Single(list!.Approvals).Arguments;
+        Assert.Equal(("IssueRefund", "write.external", arguments),
+            (shown.GetProperty("capability").GetString(), shown.GetProperty("effectClass").GetString(), shown.GetProperty("argumentsJson").GetString()));
+        var refusedLook = await host.ClientFor(Acme, "bob").GetStringAsync($"/v1/executions/{id}/approvals?state=all");
+        Assert.Contains("\"approvals\":[]", refusedLook, StringComparison.Ordinal);
+
+        var decided = await host.ClientFor(Acme, "alice").PostAsJsonAsync($"/v1/executions/{id}/approvals/approval-1/decision", new { approved }, Json);
+        Assert.Equal(HttpStatusCode.OK, decided.StatusCode);
+
+        var hash = Assert.Single((await host.Store.FindExecutionAsync(new ExecutionId(id)))!.Approvals!).CommandHash;
+        var alice = host.ClientFor(Acme, "alice");
+        var explained = await alice.GetFromJsonAsync<StepExplanation>($"/v1/executions/{id}/explanation?workItem=compose", Json);
+        var approval = Assert.Single(explained!.Approvals!);
+        Assert.Equal(("IssueRefund", true, approved ? "approved" : "refused"), (approval.Tool, approval.ArgumentsWithheld, approval.Status));
+        Assert.Contains(explained.Commands, c => c.Command == CommandTypes.InvokeCapability && !c.Admitted && c.DecidingStage == nameof(AdmissionStage.ApprovalRouting));
+        if (approved)
+        {
+            Assert.Equal(new ToolCallSummary("IssueRefund", "write.external", null, "approval-1", ArgumentsWithheld: true), Assert.Single(explained.ToolCalls));
+        }
+
+        foreach (var text in new[]
+        {
+            refusedLook,
+            await decided.Content.ReadAsStringAsync(),
+            await alice.GetStringAsync($"/v1/executions/{id}"),
+            await alice.GetStringAsync($"/v1/executions/{id}/events"),
+            await alice.GetStringAsync($"/v1/executions/{id}/explanation?workItem=compose"),
+        })
+        {
+            Assert.DoesNotContain(marker, text, StringComparison.Ordinal);
+            Assert.DoesNotContain(hash, text, StringComparison.Ordinal);
+        }
+    }
+
     [Fact]
     public async Task BadRequestsAndCallersWithoutGrantsAreRefused()
     {
@@ -203,9 +250,18 @@ public class ApprovalApiTests
                 [
                     new Grant(Acme, HostPrincipal.Id, AdmissionActions.StartExecution),
                     new Grant(Acme, Writer.Id, AdmissionActions.PublishArtifact),
+                    new Grant(Acme, Writer.Id, AdmissionActions.CapabilityInvoke),
                 ],
-                autonomy: [new AutonomyConstraint(Writer.Id, AdmissionActions.PublishArtifact, AutonomyVerdict.Allow)],
-                policies: [new PolicyConstraint(AdmissionActions.PublishArtifact, AutonomyVerdict.RequireApproval, Role: "reviewer")])
+                autonomy:
+                [
+                    new AutonomyConstraint(Writer.Id, AdmissionActions.PublishArtifact, AutonomyVerdict.Allow),
+                    new AutonomyConstraint(Writer.Id, AdmissionActions.CapabilityInvoke, AutonomyVerdict.Allow),
+                ],
+                policies:
+                [
+                    new PolicyConstraint(AdmissionActions.PublishArtifact, AutonomyVerdict.RequireApproval, Role: "reviewer"),
+                    new PolicyConstraint(AdmissionActions.InvokeTool("IssueRefund"), AutonomyVerdict.RequireApproval, Role: "reviewer"),
+                ])
                 .WithAccess(registry);
             var store = new InMemoryExecutionStore();
             var pipeline = new AdmissionPipeline(store, catalog);
@@ -225,6 +281,17 @@ public class ApprovalApiTests
             var parked = await Pipeline.SubmitAsync(Cmd($"publish-{executionId}-compose", started.State!.Revision, CommandTypes.PublishArtifact, Writer, executionId,
                 new PublishArtifactPayload("compose", "text", "offering-1", content)));
             Assert.False(parked.Accepted);
+            Assert.Equal("approval-required", parked.RejectionCode);
+        }
+
+        /// <summary>Starts an execution and has the agent ask for the tool <c>IssueRefund</c>, which the policy parks for a reviewer.</summary>
+        public async Task ParkToolCallAsync(string executionId, string? argumentsJson)
+        {
+            var started = await Pipeline.SubmitAsync(Cmd($"start-{executionId}", null, CommandTypes.StartExecution, HostPrincipal, executionId,
+                new StartExecutionPayload(App, "Refund")));
+            Assert.True(started.Accepted, started.Message);
+            var parked = await Pipeline.SubmitAsync(Cmd($"invoke:{executionId}:compose:tool:1:c1", started.State!.Revision, CommandTypes.InvokeCapability, Writer, executionId,
+                new InvokeCapabilityPayload("compose", "IssueRefund", "write.external", "tool:1:c1", argumentsJson)));
             Assert.Equal("approval-required", parked.RejectionCode);
         }
 

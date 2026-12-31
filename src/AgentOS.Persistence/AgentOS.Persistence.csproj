@@ -114,6 +114,9 @@
     <EmbeddedResource Include="..\..\db\migrations\0037_model_call_requester.sql">
       <LogicalName>AgentOS.Persistence.0037_model_call_requester.sql</LogicalName>
     </EmbeddedResource>
+    <EmbeddedResource Include="..\..\db\migrations\0038_tool_call_arguments.sql">
+      <LogicalName>AgentOS.Persistence.0038_tool_call_arguments.sql</LogicalName>
+    </EmbeddedResource>
   </ItemGroup>
 
 </Project>

@@ -92,7 +92,7 @@ public sealed partial class StandardLoop
             {
                 if (approval.IsPending)
                 {
-                    return (null, Failure(start, state, $"'{step.WorkItemName}' is waiting for approval '{approval.Id}' from role '{approval.Role}' to run the command '{name}'."));
+                    return (null, WaitingForApproval(start, step, state, callKey, $"run the command '{name}'"));
                 }
 
                 // The host may have stopped between the decision and its effect; finishing it again changes nothing if it was done.
@@ -102,7 +102,7 @@ public sealed partial class StandardLoop
                 {
                     var last = ApprovalOf(state, step.WorkItemName, callKey)!;
                     return last.IsPending
-                        ? (null, Failure(start, state, $"'{step.WorkItemName}' is waiting for approval '{last.Id}' from role '{last.Role}' to run the command '{name}'."))
+                        ? (null, WaitingForApproval(start, step, state, callKey, $"run the command '{name}'"))
                         : await Refuse(403, last.Status == ApprovalStatus.Approved
                             ? $"The command '{name}' was approved, and then refused when it was checked again."
                             : $"The command '{name}' was not approved." + (string.IsNullOrWhiteSpace(last.Reason) ? "" : " The reason given: " + last.Reason), state).ConfigureAwait(false);

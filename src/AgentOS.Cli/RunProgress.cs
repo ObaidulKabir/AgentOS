@@ -7,14 +7,14 @@ using AgentOS.Runtime.Services;
 namespace AgentOS.Cli;
 
 /// <summary>
-/// What a failed run got done: its events, the work that finished, the work that did not, and the reported cost. A
+/// What a run that failed, or that waits for a person, got done: its events, the work that finished, the work that did not, and the reported cost. A
 /// local run without PostgreSQL is gone when the process ends, so paid work that is not printed here is lost.
 /// </summary>
 internal static class RunProgress
 {
-    public static void Write(ExecutionState state, IReadOnlyList<EventEnvelope> events, IReadOnlyDictionary<string, DeclaredResult> results, TextWriter output)
+    public static void Write(ExecutionState state, IReadOnlyList<EventEnvelope> events, IReadOnlyDictionary<string, DeclaredResult> results, TextWriter output, bool waits = false)
     {
-        output.WriteLine($"aos: progress of execution {state.Id.Value} before it failed:");
+        output.WriteLine($"aos: progress of execution {state.Id.Value} {(waits ? "so far" : "before it failed")}:");
         foreach (var happened in events)
         {
             output.WriteLine($"event {happened.Sequence} {happened.Type}");

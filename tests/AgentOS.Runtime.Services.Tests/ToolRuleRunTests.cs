@@ -41,9 +41,9 @@ public class ToolRuleRunTests
     }
 
     [Theory]
-    [InlineData("FindOrder", true)]
-    [InlineData("IssueRefund", false)]
-    public async Task AfterAnApprovalAReadIsSentAndAWriteIsStillHeldForReview(string tool, bool sent)
+    [InlineData("FindOrder")]
+    [InlineData("IssueRefund")]
+    public async Task AfterAnApprovalUnderARuleForAllToolsTheCallIsSentOnce(string tool)
     {
         var gateway = new Script([Ask(("c1", tool)), Say("done")]);
         var (deployment, pipeline, runner, tools) = await Setup(gateway, "require approval tools by role manager");
@@ -56,14 +56,10 @@ public class ToolRuleRunTests
 
         var result = await Run(runner, deployment);
 
-        // The answer of the sent read is recorded without a second approval. AOS-W-APPROVE-TOOL-CALL sends the approved write.
-        Assert.Equal(sent, result.Completed);
-        Assert.Equal(sent ? [tool] : [], tools.Sent);
+        // Its answer is recorded without a second approval.
+        Assert.True(result.Completed, result.Failure);
+        Assert.Equal([tool], tools.Sent);
         Assert.Single((await pipeline.FindExecutionAsync(Execution))!.Approvals!);
-        if (!sent)
-        {
-            Assert.Contains("held for review", result.Failure, StringComparison.Ordinal);
-        }
     }
 
     [Theory]
