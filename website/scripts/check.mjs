@@ -3,6 +3,7 @@ import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { escapeHtml } from "./html.mjs";
 import { privacyContact, retentionDays } from "./contact.mjs";
+import { serviceOrigin, statsScript, statsTag } from "./services.mjs";
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const rootDir = path.resolve(__dirname, "..");
@@ -44,9 +45,11 @@ if (!siteUrl || siteUrl.protocol !== "https:" || siteUrl.pathname !== "/" || sit
   || siteUrl.hostname.endsWith(".invalid") || `${siteUrl.origin}` !== config.domain) {
   fail("site.config.json 'domain' must be the site's https origin, such as https://agent4world.com, with no path or trailing slash.");
 }
+let service = null;
 try {
   privacyContact(config.contactAddress);
   retentionDays(config.leadRetentionDays);
+  service = serviceOrigin(config);
 } catch (error) {
   fail(error.message);
 }
@@ -213,8 +216,16 @@ for (const [route, htmlPath] of htmlRoutes) {
     fail(`sitemap.xml is missing entry for ${route} (${expectedLoc})`);
   }
 
-  if (/<script\b/i.test(html)) {
-    fail(`${route}: contains a <script> tag; static placeholder site must have zero scripts/third-party trackers.`);
+  const expectedScript = service ? statsTag(service, route) : "";
+  const remainingHtml = expectedScript ? html.replace(expectedScript, "") : html;
+  if ((expectedScript && remainingHtml === html) || /<script\b/i.test(remainingHtml)) {
+    fail(`${route}: only the configured first-party page counter script is permitted.`);
+  }
+  const forms = [...html.matchAll(/<form\b[^>]*>/gi)].map(([tag]) => tag);
+  const expectedForm = service && route === "/contact/"
+    ? `<form method="post" action="${service}/contact" aria-describedby="contact-use">` : null;
+  if (expectedForm ? forms.length !== 1 || forms[0] !== expectedForm : forms.length > 0) {
+    fail(`${route}: only the configured first-party contact form is permitted.`);
   }
 
   if (/document\.cookie|Set-Cookie/i.test(html)) {
@@ -256,6 +267,12 @@ for (const [route, htmlPath] of htmlRoutes) {
 }
 
 for (const loc of sitemapLocations) fail(`sitemap.xml lists an unbuilt page: ${loc}`);
+const builtStats = path.join(distDir, statsScript.slice(1));
+const sourceStats = path.join(rootDir, "src", statsScript.slice(1));
+if (service && (!fs.existsSync(builtStats) || !fs.readFileSync(builtStats).equals(fs.readFileSync(sourceStats)))
+  || !service && fs.existsSync(builtStats)) {
+  fail("The built page counter script does not match the website service configuration.");
+}
 
 if (errors.length > 0) {
   console.error("Website verification FAILED:");
@@ -263,4 +280,4 @@ if (errors.length > 0) {
   process.exit(1);
 }
 
-console.log(`Website verification PASSED: ${htmlRoutes.size} pages, metadata, sitemap, internal links, logo and icons, link previews, and zero scripts/cookies verified.`);
+console.log(`Website verification PASSED: ${htmlRoutes.size} pages, metadata, sitemap, internal links, logo and icons, link previews, approved scripts and form, and no cookie references.`);

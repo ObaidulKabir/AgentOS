@@ -1,6 +1,6 @@
 # Agent4World website
 
-The public website of Agent4World, the public name of Agent OS (the code, packages and commands keep the AgentOS names), served at <https://agent4world.com>. It is a static site built with zero external runtime dependencies, zero cookies, and zero third-party scripts (`AOS-W-WEBSITE-BUILD-WITH-PLACEHOLDERS`, `AOS-W-WEBSITE-SKELETON`, ADR-0054). It is in English only, and it has no news or pilot sign-up: the Contact page is the way in.
+The public website of Agent4World, the public name of Agent OS (the code, packages and commands keep the AgentOS names), served at <https://agent4world.com>. It is a static site with zero cookies and zero third-party scripts (`AOS-W-WEBSITE-BUILD-WITH-PLACEHOLDERS`, `AOS-W-WEBSITE-SKELETON`, ADR-0054). The optional contact relay and page counter run separately on a business-controlled host. It is in English only, and it has no news or pilot sign-up: the Contact page is the way in.
 
 ## Build and verify
 
@@ -12,7 +12,7 @@ npm run build
 npm run check
 ```
 
-The default preview writes eight pages, `styles.css`, the three icons, the link-preview picture `social-card.png`, `sitemap.xml`, and `robots.txt` to `website/dist/` without a release or network access at build time. `npm run check` verifies all generated pages, their metadata, sitemap entries, internal links, the logo and icons, the link-preview tags, and the absence of scripts and external assets.
+The default preview writes eight pages, `styles.css`, the three icons, the link-preview picture `social-card.png`, `sitemap.xml`, and `robots.txt` to `website/dist/` without a release or network access at build time. `npm run check` verifies all generated pages, metadata, sitemap entries, links, images, and that only the configured first-party form and script are present.
 
 ## Logo and icons
 
@@ -62,9 +62,22 @@ Then check that every page in `https://agent4world.com/sitemap.xml` answers `200
 
 ## Contact routing and lead tracker
 
-The Contact page follows ADR-0054. Sales and pilot inquiries go through the Talk to us form when it is connected; private security reports and privacy requests are separate routes. No public form is enabled by this change.
+The Contact page follows ADR-0054. Sales and pilot inquiries go through the Talk to us form when connected; private security reports and privacy requests are separate routes. The approved privacy address and inbox is `hello@agent4world.com`.
 
-On the private contact-service host, use Node 22 and one SQLite database in a persistent directory writable only by the contact-service/operator account. Set `AOS_LEADS_DB` to its absolute path **outside the repository and public site**. Set `leadRetentionDays` in `site.config.json` to the owner's approved number of days and use that same config for the website build and tracker. `null` shows an undecided notice and prevents the tracker from opening. Set `contactAddress` to the privacy contact in the notice.
+### Deploy the optional form and page counter
+
+The static site stays on GitHub Pages. `websiteServiceOrigin: null` ships no form or analytics script. To enable them:
+
+1. Provision a business-controlled HTTPS subdomain (for example `forms.agent4world.com`) and proxy it to the service on `127.0.0.1:8787`. Use a service account, exclude request bodies, cookie headers and visitor data from proxy access logs, and disable cookie-based edge features. Keep the port private. The service checks the browser's `Origin` header against the configured site and caps outgoing mail separately because automated clients can send their own headers.
+2. Set `AOS_WEBSITE_SENDMAIL` to the absolute path of a sendmail-compatible **SMTP submission client that does not keep a local spool**, such as `msmtp`. Configure it outside the repository to use authenticated TLS and your business mail account. Set `AOS_WEBSITE_FROM` to a verified business sender on that account. The application uses `contactAddress` as the fixed recipient and does not store submissions. Do not configure recipient overrides, request logging, or a retained copy in the relay.
+3. Give `AOS_WEBSITE_COUNTS_DB` a private, persistent SQLite file path, separate from the lead tracker; give `AOS_WEBSITE_SITEMAP` an absolute path to the build's `sitemap.xml`. Refresh it and restart the service when publishing a changed sitemap so newly added pages count. Run `node --experimental-sqlite service/server.mjs` in `website/` under the service account. `PORT` can override `8787`.
+4. Once the service is ready, set `websiteServiceOrigin` to the HTTPS subdomain origin in `site.config.json`, build, check and deploy. Submit a synthetic inquiry on the deployed site and confirm it arrives in the inbox and displays a confirmation. With a clean browser profile, visit every page in the deployed sitemap and check storage and network logs for cookies and third-party requests. Confirm the counts increase for the tested pages and that a test visit from an external site increments its referrer hostname. Verify both steps before announcing availability. Set `websiteServiceOrigin` back to `null` and redeploy if either integration needs to be disabled.
+
+The counter stores only day (UTC), published page path, referring hostname if present, and count. It neither records full referrer URLs nor tries to identify people or count unique visitors. Internal, missing, or invalid referrers have an empty label; overflow labels roll up into `(other)`. Operators can query `page_views` directly from the private database, for example `SELECT page, referrer, SUM(count) AS views FROM page_views GROUP BY page, referrer;`.
+
+### Separate lead tracker rollout
+
+The relay does not write to the lead tracker. The owner approved 30-day lead retention; do not activate tracker intake until routing owners are assigned and the integration, matching privacy notice, and purge schedule are in place. On the private tracker host, use Node 22 and a SQLite database in a persistent directory writable only by the operator account. Set `AOS_LEADS_DB` to its absolute path **outside the repository and public site**. At tracker rollout, set `leadRetentionDays` in `site.config.json` to 30. `null` prevents the tracker from opening.
 
 After authenticating a delivery from the sales/pilot form, the contact-service adapter runs `npm run --silent leads -- record <delivery-id>` and writes a JSON object with `name`, `email` and `message` to standard input. Pass the provider's stable per-request ID as a process argument. On exit zero, the lead was stored or was already present; retry the same ID on failure. The tracker stores those three submitted fields, the delivery ID, when it was first received, and the lead's state (initially `new`). It does not record delivery headers, IP addresses, or analytics. Other forms must not use this adapter. Inbox delivery is configured separately with the contact service.
 
@@ -83,11 +96,15 @@ Expired records are hidden immediately and deleted at the next purge. Make sure 
 All public settings live in one file, [`site.config.json`](site.config.json). Decided:
 
 - `productName`: Agent4World, and `domain`: `https://agent4world.com` (AOS-Q-NAME-DOMAIN-POSITIONING)
+- `contactAddress`: `hello@agent4world.com`
+
+Not activated yet:
+
+- `websiteServiceOrigin`: `null` until the form and counter backend is ready
+- `leadRetentionDays`: `null` until the separate tracker rollout (30 days approved)
 
 Still marked `[owner's decision]`:
 
-- `contactAddress`
-- `leadRetentionDays` (`null` until approved)
 - `pilotPrice`
 - `supportPeriod`
 
