@@ -134,7 +134,7 @@ export function renderDocs(release, productName = "Agent4World") {
   });
 }
 
-function resolveLink(release, from, href) {
+export function resolveLink(release, from, href) {
   if (!href || href.startsWith("#") || /^[a-z][a-z0-9+.-]*:|^\/\//i.test(href)) return href;
   const [, file, suffix] = /^([^?#]*)(.*)$/.exec(href);
   if (!file) return `${release.routes.get(from)}${suffix}`;
@@ -149,7 +149,7 @@ function resolveLink(release, from, href) {
   return route ? `${route}${suffix}` : `${release.repositoryUrl}/blob/${release.commit}/${encodePath(target)}${suffix}`;
 }
 
-export function getStarted(release) {
+export function getStarted(release, aolAddress = null) {
   if (!release) return `<p class="notice">The no-clone quickstart will be available after the first published release. See <a href="/download/">Download</a> for release status.</p>`;
   const { version, tag, tool, assetUrl, onNuGet } = release;
   const fromNuGet = onNuGet
@@ -172,6 +172,10 @@ export function getStarted(release) {
     </ul>
     <p>Ask the agent to read the reference's <code>keywords</code> section using <code>aol_read_section</code> and check <code>summarize.aol</code> using
       <code>aol_check</code>. Upgrading <code>aos</code> updates the bundled rules; restart the MCP connection after an upgrade.</p>` : "";
+  const forAgents = aolAddress ? `
+    <h2 id="ai-agents">Give AOL to an AI agent</h2>
+    <p>This one address has the whole language as plain text, for ${tag}: what AOL can do, the guide, the grammar and every error code.</p>
+    <p><a href="${escapeHtml(new URL(aolAddress).pathname)}">${escapeHtml(aolAddress)}</a></p>` : "";
   return `
     <h2>1. Install <code>aos</code> ${version}</h2>
     <p>On Windows, the simplest way is the <a href="/download/#windows-installer">Windows installer</a>: it puts <code>aos</code> on
@@ -185,7 +189,7 @@ export function getStarted(release) {
     <p>In an empty directory, save these two files from ${tag}. No repository clone, model account, or API key is needed.</p>
     ${quickstartFiles(release).map(([file, text]) => `<h3><code>${file}</code></h3>\n    <pre><code>${escapeHtml(text)}</code></pre>`).join("\n    ")}
     <pre><code>${escapeHtml(quickstartCommand)}</code></pre>
-    <p>The output includes the recorded answer and <code>Execution.Completed</code>. No model calls are sent or billed.</p>${mcp}`;
+    <p>The output includes the recorded answer and <code>Execution.Completed</code>. No model calls are sent or billed.</p>${mcp}${forAgents}`;
 }
 
 export function downloads(release, repositoryUrl, productName = "Agent4World") {

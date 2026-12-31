@@ -3,6 +3,7 @@ import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { escapeHtml } from "./html.mjs";
 import { downloads, findOnNuGet, getStarted, loadRelease, renderDocs } from "./release.mjs";
+import { aolRoute, aolText } from "./aol.mjs";
 import { contactDetails, securityReporting } from "./contact.mjs";
 import { iconLinks, linkPreview, markSvg, siteFiles } from "./brand.mjs";
 
@@ -136,7 +137,7 @@ const sitePages = (release) => [
       "Run an AOL application locally with recorded answers at zero cost, or start the single-machine HTTPS server with Docker Compose.",
     body: `
       <h1>Get started</h1>
-      ${getStarted(release)}
+      ${getStarted(release, aolText(release, config) && new URL(aolRoute, config.domain).toString())}
       <p>For server setup with Docker Compose, see the <a href="/documentation/">documentation</a>.</p>
     `,
   },
@@ -317,6 +318,9 @@ export function buildSite({ release, distDir }) {
     fs.mkdirSync(outDir, { recursive: true });
     fs.writeFileSync(path.join(outDir, "index.html"), renderPage(page), "utf8");
   }
+
+  const aol = aolText(release, config);
+  if (aol) fs.writeFileSync(path.join(distDir, aolRoute.slice(1)), aol, "utf8");
 
   const sitemapEntries = pages
     .map((page) => `  <url><loc>${escapeHtml(new URL(page.route, config.domain).toString())}</loc></url>`)
