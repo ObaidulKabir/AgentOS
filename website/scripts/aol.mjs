@@ -12,6 +12,7 @@ const abilities = [
   ["Data", "Records, artifacts, enums, lists, sets, maps and optional values, with conditions a value must meet (`where`)."],
   ["Unions and match", "Values that are one of several cases, and a `match` that must cover every case."],
   ["Capabilities and agents", "Typed capabilities with declared effects, and agents with a role, tools, model requirements and rules for what they may do (`allow`, `deny`, `require approval`)."],
+  ["Answers that must fit their type", "An answer is published only when it fits the type its capability declares, and a later step can use one field of it."],
   ["Traits", "Rules and model requirements that several agents share."],
   ["Evaluators and contracts", "Quality gates: checks by code or by a model judge that a result must pass, and what may happen after a failure."],
   ["Declaring an outcome contract", "A contract on the final result, which must pass before the execution completes."],

@@ -53,7 +53,7 @@ test("the current guide still has every section the page can name", () => {
   const text = aolText(released(docs), site);
   const source = fs.readFileSync(fileURLToPath(new URL("./aol.mjs", import.meta.url)), "utf8");
   const named = Array.from(source.matchAll(/^ {2}\["([^"]+)", "/gm), (match) => match[1]);
-  assert.equal(named.length, 11);
+  assert.equal(named.length, 12);
   for (const section of named) assert.ok(text.includes(`- **${section}.** `), `The guide has no section '${section}'.`);
   assert.ok(text.includes("What is not in the compiler yet"));
 });
